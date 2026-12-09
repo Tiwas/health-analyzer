@@ -791,11 +791,17 @@ def parse_tcx_bytes(raw: bytes, filename: str = "upload.tcx") -> dict[str, Any]:
     points: list[dict[str, Any]] = []
     sport = "other"
     start_time = None
+    total_calories: int | None = None
 
     for act in root.iter():
-        if act.tag.lower().endswith("activity"):
+        tag = act.tag.lower()
+        if tag.endswith("activity") and sport == "other":
             sport = (act.attrib.get("Sport") or "other").lower()
-            break
+        elif tag.endswith("calories") and act.text:
+            try:
+                total_calories = (total_calories or 0) + int(float(act.text.strip()))
+            except ValueError:
+                pass
 
     for tp in root.iter():
         if not tp.tag.lower().endswith("trackpoint"):
@@ -856,6 +862,7 @@ def parse_tcx_bytes(raw: bytes, filename: str = "upload.tcx") -> dict[str, Any]:
         filename=filename,
         tracks=tracks,
         primary_stats=stats,
+        calories=total_calories,
     )
 
 

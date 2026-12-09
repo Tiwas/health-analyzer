@@ -7,7 +7,7 @@ from fastapi import APIRouter
 from starlette.concurrency import run_in_threadpool
 
 from .. import config
-from ..db import get_conn, replace_own_activity_tracks, upsert_activity
+from ..db import get_conn, replace_own_activity_tracks, upsert_parsed_activity
 from ..errors import api_error
 from ..models import ApiKeyUpdateIn, PrivacySettingsIn, SyncRequest
 from ..services.garmin_api import GarminPersonalApiService
@@ -126,26 +126,10 @@ async def scan_alpha_folder(force: bool = False) -> dict[str, Any]:
                 start_estimated = bool(parsed.get("start_time_estimated"))
                 if start_estimated:
                     warnings.append(f"{path.name}: mangler starttid – estimert tid brukt.")
-                act_id = upsert_activity(
+                act_id = upsert_parsed_activity(
                     conn,
+                    parsed,
                     external_id=ext_id,
-                    source="alpha_gpx",
-                    device_name=parsed.get("device_name", "Garmin Alpha"),
-                    device_type=parsed.get("device_type", "alpha"),
-                    name=parsed["name"],
-                    activity_type=parsed.get("activity_type", "hunting_dog_track"),
-                    start_time=parsed["start_time"],
-                    start_time_estimated=start_estimated,
-                    duration_sec=parsed.get("duration_sec", 0.0),
-                    moving_duration_sec=parsed.get("moving_duration_sec", 0.0),
-                    distance_m=parsed.get("distance_m", 0.0),
-                    elevation_gain_m=parsed.get("elevation_gain_m", 0.0),
-                    elevation_loss_m=parsed.get("elevation_loss_m", 0.0),
-                    avg_speed_mps=parsed.get("avg_speed_mps", 0.0),
-                    max_speed_mps=parsed.get("max_speed_mps", 0.0),
-                    avg_hr=parsed.get("avg_hr"),
-                    max_hr=parsed.get("max_hr"),
-                    has_gps=bool(parsed.get("has_gps")),
                     preserve_name_on_update=True,
                     reset_corrections_on_update=bool(exists),
                 )

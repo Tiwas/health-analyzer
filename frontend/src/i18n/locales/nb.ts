@@ -282,6 +282,7 @@ export const nb: TranslationDict = {
     sendGarminOpenConnect: 'Last ned GPX og åpne Garmin Connect',
     sendGarminOpenExplore: 'Last ned GPX og åpne Garmin Explore',
     sendGarminWebDone: 'Lastet ned GPX og åpnet {{target}}. Velg Importer og dra inn filen for å synke til enheten.',
+    defaultFileName: 'rute',
     close: 'Lukk',
   },
   settings: {
@@ -429,6 +430,7 @@ export const nb: TranslationDict = {
     FILE_PARSE_FAILED: 'Kunne ikke lese filen: {{reason}}',
     SEGMENT_MIN_POINTS: 'Velg minst 2 punkter i segmentet.',
     SELF_MERGE_NOT_ALLOWED: 'Kan ikke slå sammen en aktivitet med seg selv.',
+    MERGE_CYCLE: 'Kan ikke slå sammen aktiviteter som danner en gjensidig sammenslåing.',
     ROUTE_NOT_FOUND: 'Planlagt rute ikke funnet.',
     UNKNOWN_PROVIDER: 'Ukjent leverandør ({{provider}}).',
     INVALID_FRONTEND_ORIGIN: 'Ugyldig frontend-origin.',

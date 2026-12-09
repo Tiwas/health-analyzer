@@ -524,6 +524,48 @@ def upsert_activity(
     return int(cur.lastrowid)
 
 
+def upsert_parsed_activity(
+    conn: sqlite3.Connection,
+    parsed: dict[str, Any],
+    *,
+    external_id: str,
+    preserve_name_on_update: bool = False,
+    reset_corrections_on_update: bool = False,
+) -> int:
+    """Persist a parsed activity dict consistently across uploads and folder scans."""
+    device_type = parsed.get("device_type", "watch")
+    source = "alpha_gpx" if device_type == "alpha" else "manual_upload"
+    return upsert_activity(
+        conn,
+        external_id=external_id,
+        source=source,
+        device_name=parsed.get("device_name", ""),
+        device_type=device_type,
+        name=parsed["name"],
+        activity_type=parsed.get("activity_type", "other"),
+        start_time=parsed["start_time"],
+        start_time_estimated=bool(parsed.get("start_time_estimated")),
+        duration_sec=parsed.get("duration_sec", 0.0),
+        moving_duration_sec=parsed.get("moving_duration_sec", 0.0),
+        distance_m=parsed.get("distance_m", 0.0),
+        elevation_gain_m=parsed.get("elevation_gain_m", 0.0),
+        elevation_loss_m=parsed.get("elevation_loss_m", 0.0),
+        avg_speed_mps=parsed.get("avg_speed_mps", 0.0),
+        max_speed_mps=parsed.get("max_speed_mps", 0.0),
+        avg_hr=parsed.get("avg_hr"),
+        max_hr=parsed.get("max_hr"),
+        calories=parsed.get("calories"),
+        avg_cadence=parsed.get("avg_cadence"),
+        avg_power=parsed.get("avg_power"),
+        training_effect_aerobic=parsed.get("training_effect_aerobic"),
+        training_effect_anaerobic=parsed.get("training_effect_anaerobic"),
+        has_gps=bool(parsed.get("has_gps")),
+        raw_metadata=parsed.get("raw_metadata", {}),
+        preserve_name_on_update=preserve_name_on_update,
+        reset_corrections_on_update=reset_corrections_on_update,
+    )
+
+
 def replace_own_activity_tracks(
     conn: sqlite3.Connection,
     activity_id: int,

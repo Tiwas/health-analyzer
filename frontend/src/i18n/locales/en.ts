@@ -280,6 +280,7 @@ export const en = {
     sendGarminOpenConnect: 'Download GPX & Open Garmin Connect',
     sendGarminOpenExplore: 'Download GPX & Open Garmin Explore',
     sendGarminWebDone: 'Downloaded GPX and opened {{target}}. Click Import and drop the file to sync wirelessly.',
+    defaultFileName: 'route',
     close: 'Close',
   },
   settings: {
@@ -427,6 +428,7 @@ export const en = {
     FILE_PARSE_FAILED: 'Could not read file: {{reason}}',
     SEGMENT_MIN_POINTS: 'Select at least 2 points in the segment.',
     SELF_MERGE_NOT_ALLOWED: 'Cannot merge an activity with itself.',
+    MERGE_CYCLE: 'Cannot merge activities that would create a circular merge.',
     ROUTE_NOT_FOUND: 'Planned route not found.',
     UNKNOWN_PROVIDER: 'Unknown provider ({{provider}}).',
     INVALID_FRONTEND_ORIGIN: 'Disallowed frontend origin.',

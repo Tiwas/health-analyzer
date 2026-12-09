@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -160,8 +161,31 @@ def discover_garmin_usb_devices() -> list[dict[str, str]]:
     return found
 
 
+_TRANSLIT_TABLE = str.maketrans({
+    "æ": "ae",
+    "Æ": "Ae",
+    "ø": "o",
+    "Ø": "O",
+    "å": "a",
+    "Å": "A",
+    "ä": "a",
+    "Ä": "A",
+    "ö": "o",
+    "Ö": "O",
+    "ü": "u",
+    "Ü": "U",
+    "ß": "ss",
+})
+
+
+def _sanitize_gpx_stem(route_name: str) -> str:
+    translit = (route_name or "").translate(_TRANSLIT_TABLE)
+    ascii_str = unicodedata.normalize("NFKD", translit).encode("ascii", "ignore").decode("ascii")
+    return re.sub(r"[^A-Za-z0-9_-]+", "_", ascii_str).strip("_")[:64] or "route"
+
+
 def write_gpx_to_garmin_device(target_dir_str: str, route_name: str, gpx_xml: str) -> dict[str, Any]:
-    """Write a GPX file into a verified connected Garmin USB device directory."""
+    """Write a GPX file into a verified connected Garmin USB device directory without overwriting existing files."""
     requested = str(Path(target_dir_str).resolve())
     devices = discover_garmin_usb_devices()
     matched = next((d for d in devices if d["target_dir"] == requested), None)
@@ -170,10 +194,22 @@ def write_gpx_to_garmin_device(target_dir_str: str, route_name: str, gpx_xml: st
 
     target_dir = Path(matched["target_dir"])
     target_dir.mkdir(parents=True, exist_ok=True)
-    safe_stem = re.sub(r"[^A-Za-z0-9_-]+", "_", route_name or "").strip("_")[:64] or "route"
-    filename = f"{safe_stem}.gpx"
-    dest = target_dir / filename
-    dest.write_text(gpx_xml, encoding="utf-8")
+    safe_stem = _sanitize_gpx_stem(route_name)
+
+    payload = gpx_xml.encode("utf-8")
+    suffix = 1
+    while True:
+        filename = f"{safe_stem}.gpx" if suffix == 1 else f"{safe_stem}_{suffix}.gpx"
+        dest = target_dir / filename
+        try:
+            with dest.open("xb") as fh:
+                fh.write(payload)
+            break
+        except FileExistsError:
+            suffix += 1
+            if suffix > 999:
+                raise OSError("Too many colliding route files on Garmin device.")
+
     return {
         "ok": True,
         "device_name": matched["name"],

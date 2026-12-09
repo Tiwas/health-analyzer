@@ -823,6 +823,7 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
       }
     }
     commitState({ anchors: revAnchors, segments: revSegs });
+    setElevStats((prev) => ({ gain: prev.loss, loss: prev.gain }));
     if (elevationProfile.length > 1) {
       const totalDist = elevationProfile[elevationProfile.length - 1].dist_m;
       setElevationProfile(
@@ -831,7 +832,6 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
           .reverse()
           .map((p) => ({ ...p, dist_m: Number(Math.max(0, totalDist - p.dist_m).toFixed(1)) })),
       );
-      setElevStats((prev) => ({ gain: prev.loss, loss: prev.gain }));
     }
   };
 
@@ -881,21 +881,24 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
     estimated_duration_sec: estimatedDurationSec,
   });
 
-  const handleExportGpx = async () => {
-    if (flatCoordinates.length < 2) return;
-    const payload = buildCurrentRoutePayload(APP_CONFIG.appName);
-    const resp = await fetch('/api/routes/export-preview-gpx', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const blob = await resp.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${(routeName || 'rute').replace(/[^a-z0-9_-]+/gi, '_')}.gpx`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const handleExportGpx = async (): Promise<boolean> => {
+    if (flatCoordinates.length < 2) return false;
+    try {
+      const payload = buildCurrentRoutePayload(APP_CONFIG.appName);
+      const blob = await api.exportPreviewGpx(payload);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${(routeName || t.planner.defaultFileName).replace(/[^a-z0-9_-]+/gi, '_')}.gpx`;
+      a.click();
+      URL.revokeObjectURL(url);
+      return true;
+    } catch (err) {
+      const msg = fmt(t.common.errorPrefix, { error: (err as Error).message });
+      setStatusMsg(msg);
+      setGarminModalMsg({ kind: 'err', text: msg });
+      return false;
+    }
   };
 
   const scanGarminDevices = async () => {
@@ -938,7 +941,8 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
   };
 
   const handleDownloadAndOpenGarminWeb = async (target: 'connect' | 'explore') => {
-    await handleExportGpx();
+    const ok = await handleExportGpx();
+    if (!ok) return;
     const url = target === 'connect' ? garminLinks.connect : garminLinks.explore;
     const label = target === 'connect' ? 'Garmin Connect' : 'Garmin Explore';
     window.open(url, '_blank', 'noopener,noreferrer');
@@ -955,6 +959,7 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
     setState({ anchors: r.anchors, segments: r.segments });
     setHistory([]);
     setRedoStack([]);
+    setElevationProfile([]);
     setElevStats({ gain: r.elevation_gain_m, loss: r.elevation_loss_m });
     if (r.coordinates.length && mapRef.current) {
       const bounds = new maplibregl.LngLatBounds();

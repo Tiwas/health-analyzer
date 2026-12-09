@@ -799,6 +799,7 @@ export function RouteViewer3D({
       start_idx: segStart,
       end_idx: segEnd,
       use_snapped: useSnapped,
+      apply_privacy: privacyMode,
     });
     setSegStats(res);
   };

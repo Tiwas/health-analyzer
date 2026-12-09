@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from ..db import get_conn
+from ..errors import DomainError
 from ..models import SourceId
 
 logger = logging.getLogger(__name__)
@@ -367,12 +368,12 @@ def detect_and_resolve_overlaps(
 def merge_activities_tracks(conn: sqlite3.Connection, primary_id: int, secondary_id: int) -> dict[str, Any]:
     """Attach tracks/waypoints from a concurrent activity (e.g. Alpha dog collars) onto primary_id."""
     if primary_id == secondary_id:
-        raise ValueError("Kan ikke slå sammen en aktivitet med seg selv.")
+        raise DomainError("SELF_MERGE_NOT_ALLOWED", "Cannot merge an activity with itself.")
 
     prim = conn.execute("SELECT * FROM activities WHERE id = ?", (primary_id,)).fetchone()
     sec = conn.execute("SELECT * FROM activities WHERE id = ?", (secondary_id,)).fetchone()
     if not prim or not sec:
-        raise LookupError("Aktivitet ikke funnet")
+        raise LookupError("Activity not found")
 
     try:
         merged_ids = [int(x) for x in json.loads(prim["merged_from_ids_json"] or "[]")]
@@ -382,6 +383,31 @@ def merge_activities_tracks(conn: sqlite3.Connection, primary_id: int, secondary
     if secondary_id in merged_ids:
         conn.execute("UPDATE activities SET is_duplicate_hidden = 1 WHERE id = ?", (secondary_id,))
         return {"primary_id": primary_id, "secondary_id": secondary_id, "tracks_copied": 0, "already_merged": True}
+
+    try:
+        sec_merged_ids = [int(x) for x in json.loads(sec["merged_from_ids_json"] or "[]")]
+    except Exception:
+        sec_merged_ids = []
+
+    if primary_id in sec_merged_ids:
+        raise DomainError(
+            "MERGE_CYCLE",
+            "Cannot merge these activities because the target activity is already merged into the source activity.",
+        )
+
+    other_merges = conn.execute(
+        "SELECT id, merged_from_ids_json FROM activities WHERE merged_from_ids_json IS NOT NULL AND merged_from_ids_json != '[]'"
+    ).fetchall()
+    for row in other_merges:
+        try:
+            ids = [int(x) for x in json.loads(row["merged_from_ids_json"] or "[]")]
+        except Exception:
+            continue
+        if primary_id in ids:
+            raise DomainError(
+                "MERGE_CYCLE",
+                "Cannot merge into an activity that has already been merged into another activity.",
+            )
 
     sec_tracks = conn.execute(
         "SELECT * FROM activity_tracks WHERE activity_id = ? ORDER BY (merged_from_activity_id IS NOT NULL) ASC, id ASC",

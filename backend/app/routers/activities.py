@@ -5,12 +5,12 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, Response, UploadFile
 from starlette.concurrency import run_in_threadpool
 
 from .. import config
-from ..db import get_conn, replace_own_activity_tracks, upsert_activity
-from ..errors import api_error
+from ..db import get_conn, replace_own_activity_tracks, upsert_parsed_activity
+from ..errors import DomainError, api_error
 from ..uploads import read_upload_bytes
 from ..models import CorrectionRequest, SegmentStatsRequest
 from ..services.elevation import correct_track_elevations
@@ -39,13 +39,41 @@ def _row_to_summary(r: Any) -> dict[str, Any]:
     return d
 
 
+def _load_privacy_config(conn: Any) -> dict[str, Any]:
+    priv_row = conn.execute("SELECT value FROM app_settings WHERE key = 'privacy_settings'").fetchone()
+    return json.loads(priv_row["value"]) if priv_row else {}
+
+
+def _mask_track_payload(
+    pts: list[dict[str, Any]],
+    snapped: list[dict[str, Any]] | None,
+    wpts: list[dict[str, Any]],
+    privacy_cfg: dict[str, Any],
+    apply_privacy: bool | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]] | None, list[dict[str, Any]]]:
+    """Apply consistent privacy-zone masking shared by activity detail and segment stats."""
+    privacy_enabled = bool(privacy_cfg.get("enabled"))
+    if not (privacy_enabled and (apply_privacy is not False)):
+        return pts, snapped, wpts
+    r_m = float(privacy_cfg.get("radius_m", 300.0))
+    home_lat = privacy_cfg.get("home_lat")
+    home_lon = privacy_cfg.get("home_lon")
+    anchors = privacy_anchors(pts, home_lat, home_lon)
+    masked_pts = apply_privacy_mask(pts, home_lat, home_lon, r_m, anchors=anchors)
+    masked_snapped = apply_privacy_mask(snapped, home_lat, home_lon, r_m, anchors=anchors) if snapped else None
+    masked_wpts = apply_privacy_mask(wpts, home_lat, home_lon, r_m, anchors=anchors)
+    return masked_pts, masked_snapped, masked_wpts
+
+
 @router.get("")
 def list_activities(
+    response: Response,
     device_type: str | None = Query(default=None),
     activity_type: str | None = Query(default=None),
     search: str | None = Query(default=None),
     include_duplicates: bool = Query(default=False),
     limit: int = Query(default=500, ge=1, le=2000),
+    offset: int = Query(default=0, ge=0),
 ) -> list[dict[str, Any]]:
     clauses: list[str] = []
     params: list[Any] = []
@@ -62,6 +90,7 @@ def list_activities(
         params.extend([f"%{search}%", f"%{search}%", f"%{search}%"])
 
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    count_sql = f"SELECT COUNT(*) AS cnt FROM activities {where}"
     sql = f"""
         SELECT id, external_id, source, device_name, device_type, name, activity_type,
                start_time, start_time_estimated, duration_sec, moving_duration_sec, distance_m,
@@ -73,11 +102,12 @@ def list_activities(
         FROM activities
         {where}
         ORDER BY start_time DESC
-        LIMIT ?
+        LIMIT ? OFFSET ?
     """
-    params.append(limit)
     with get_conn() as conn:
-        rows = conn.execute(sql, params).fetchall()
+        total = int(conn.execute(count_sql, params).fetchone()["cnt"])
+        rows = conn.execute(sql, [*params, limit, offset]).fetchall()
+    response.headers["X-Total-Count"] = str(total)
     return [_row_to_summary(r) for r in rows]
 
 
@@ -94,11 +124,8 @@ def get_activity_detail(
             "SELECT * FROM activity_tracks WHERE activity_id = ? ORDER BY (merged_from_activity_id IS NOT NULL) ASC, id ASC",
             (activity_id,),
         ).fetchall()
-        priv_row = conn.execute("SELECT value FROM app_settings WHERE key = 'privacy_settings'").fetchone()
+        privacy_cfg = _load_privacy_config(conn)
 
-    privacy_cfg = json.loads(priv_row["value"]) if priv_row else {}
-    privacy_enabled = bool(privacy_cfg.get("enabled"))
-    should_mask = privacy_enabled and (apply_privacy is not False)
     summary = _row_to_summary(act)
     raw_meta = {}
     try:
@@ -111,15 +138,7 @@ def get_activity_detail(
         pts = json.loads(tr["points_json"])
         snapped = json.loads(tr["snapped_points_json"]) if tr["snapped_points_json"] else None
         wpts = json.loads(tr["waypoints_json"] or "[]")
-        if should_mask:
-            r_m = float(privacy_cfg.get("radius_m", 300.0))
-            home_lat = privacy_cfg.get("home_lat")
-            home_lon = privacy_cfg.get("home_lon")
-            anchors = privacy_anchors(pts, home_lat, home_lon)
-            pts = apply_privacy_mask(pts, home_lat, home_lon, r_m, anchors=anchors)
-            if snapped:
-                snapped = apply_privacy_mask(snapped, home_lat, home_lon, r_m, anchors=anchors)
-            wpts = apply_privacy_mask(wpts, home_lat, home_lon, r_m, anchors=anchors)
+        pts, snapped, wpts = _mask_track_payload(pts, snapped, wpts, privacy_cfg, apply_privacy)
         tracks.append({
             "id": tr["id"],
             "track_name": tr["track_name"],
@@ -143,7 +162,6 @@ async def upload_activity_file(file: UploadFile = File(...)) -> dict[str, Any]:
         raise api_error(400, "FILE_PARSE_FAILED", f"Could not parse file: {exc}", reason=str(exc)) from exc
 
     ext_id = f"upload_{uuid.uuid4().hex[:12]}"
-    source = "alpha_gpx" if parsed["device_type"] == "alpha" else "manual_upload"
     start_estimated = bool(parsed.get("start_time_estimated"))
     warnings = (
         [f"{parsed['name']}: Mangler starttid i filen – estimert tidspunkt brukt."]
@@ -152,33 +170,7 @@ async def upload_activity_file(file: UploadFile = File(...)) -> dict[str, Any]:
     )
 
     with get_conn() as conn:
-        act_id = upsert_activity(
-            conn,
-            external_id=ext_id,
-            source=source,
-            device_name=parsed.get("device_name", ""),
-            device_type=parsed.get("device_type", "watch"),
-            name=parsed["name"],
-            activity_type=parsed.get("activity_type", "other"),
-            start_time=parsed["start_time"],
-            start_time_estimated=start_estimated,
-            duration_sec=parsed.get("duration_sec", 0.0),
-            moving_duration_sec=parsed.get("moving_duration_sec", 0.0),
-            distance_m=parsed.get("distance_m", 0.0),
-            elevation_gain_m=parsed.get("elevation_gain_m", 0.0),
-            elevation_loss_m=parsed.get("elevation_loss_m", 0.0),
-            avg_speed_mps=parsed.get("avg_speed_mps", 0.0),
-            max_speed_mps=parsed.get("max_speed_mps", 0.0),
-            avg_hr=parsed.get("avg_hr"),
-            max_hr=parsed.get("max_hr"),
-            calories=parsed.get("calories"),
-            avg_cadence=parsed.get("avg_cadence"),
-            avg_power=parsed.get("avg_power"),
-            training_effect_aerobic=parsed.get("training_effect_aerobic"),
-            training_effect_anaerobic=parsed.get("training_effect_anaerobic"),
-            has_gps=bool(parsed.get("has_gps")),
-            raw_metadata=parsed.get("raw_metadata", {}),
-        )
+        act_id = upsert_parsed_activity(conn, parsed, external_id=ext_id)
         replace_own_activity_tracks(conn, act_id, parsed.get("tracks", []))
         detect_and_resolve_overlaps(conn)
 
@@ -199,8 +191,8 @@ def merge_overlapping_activity(primary_id: int, secondary_id: int) -> dict[str, 
             return merge_activities_tracks(conn, primary_id, secondary_id)
         except LookupError as exc:
             raise api_error(404, "ACTIVITY_NOT_FOUND", "Activity not found.") from exc
-        except ValueError as exc:
-            raise api_error(400, "SELF_MERGE_NOT_ALLOWED", str(exc), reason=str(exc)) from exc
+        except DomainError as exc:
+            raise api_error(exc.status_code, exc.code, exc.message, **exc.params) from exc
 
 
 @router.post("/{activity_id}/promote")
@@ -398,17 +390,26 @@ async def correct_activity(activity_id: int, req: CorrectionRequest) -> dict[str
 
 
 @router.post("/{activity_id}/segment-stats")
-def compute_segment_stats(activity_id: int, req: SegmentStatsRequest) -> dict[str, Any]:
+def compute_segment_stats(
+    activity_id: int,
+    req: SegmentStatsRequest,
+    apply_privacy: bool | None = Query(default=None),
+) -> dict[str, Any]:
     with get_conn() as conn:
         tracks = conn.execute(
             "SELECT points_json, snapped_points_json FROM activity_tracks WHERE activity_id = ? ORDER BY (merged_from_activity_id IS NOT NULL) ASC, id ASC",
             (activity_id,),
         ).fetchall()
+        privacy_cfg = _load_privacy_config(conn)
     if not tracks or req.track_index >= len(tracks):
         raise api_error(404, "TRACK_NOT_FOUND", "Track not found.")
 
     row = tracks[req.track_index]
-    raw_pts = json.loads(row["snapped_points_json"] if (req.use_snapped and row["snapped_points_json"]) else row["points_json"])
+    pts = json.loads(row["points_json"])
+    snapped = json.loads(row["snapped_points_json"]) if row["snapped_points_json"] else None
+    eff_apply_privacy = req.apply_privacy if req.apply_privacy is not None else apply_privacy
+    pts, snapped, _ = _mask_track_payload(pts, snapped, [], privacy_cfg, eff_apply_privacy)
+    raw_pts = snapped if (req.use_snapped and snapped) else pts
     i0 = max(0, min(req.start_idx, req.end_idx))
     i1 = min(len(raw_pts) - 1, max(req.start_idx, req.end_idx))
     sub = raw_pts[i0 : i1 + 1]

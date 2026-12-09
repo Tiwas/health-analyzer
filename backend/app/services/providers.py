@@ -639,6 +639,15 @@ async def _sync_strava(client: httpx.AsyncClient, token: str, start_d: date) -> 
         page += 1
     synced = 0
     warnings: list[str] = []
+    with get_conn() as conn:
+        existing_with_own_tracks = {
+            row["external_id"]
+            for row in conn.execute(
+                "SELECT DISTINCT a.external_id FROM activities a "
+                "JOIN activity_tracks t ON t.activity_id = a.id "
+                "WHERE a.external_id IS NOT NULL AND t.merged_from_activity_id IS NULL"
+            ).fetchall()
+        }
 
     for item in items:
         sid = item.get("id")
@@ -647,47 +656,49 @@ async def _sync_strava(client: httpx.AsyncClient, token: str, start_d: date) -> 
         start_time_utc, start_estimated = normalize_utc_iso(item.get("start_date"), label=ext_id)
         if start_estimated:
             warnings.append(f"Strava {ext_id}: mangler UTC start_date – bruker estimert tid.")
-        try:
-            sr = await client.get(
-                f"https://www.strava.com/api/v3/activities/{sid}/streams",
-                headers=headers,
-                params={"keys": "time,latlng,altitude,heartrate,cadence,watts,velocity_smooth", "key_by_type": "true"},
-            )
-            if sr.is_success:
-                streams = sr.json() or {}
-                latlng = (streams.get("latlng") or {}).get("data") or []
-                alt = (streams.get("altitude") or {}).get("data") or []
-                hr = (streams.get("heartrate") or {}).get("data") or []
-                cad = (streams.get("cadence") or {}).get("data") or []
-                watts = (streams.get("watts") or {}).get("data") or []
-                vel = (streams.get("velocity_smooth") or {}).get("data") or []
-                t_sec = (streams.get("time") or {}).get("data") or []
-                start_dt = datetime.fromisoformat(start_time_utc)
-                cum = 0.0
-                for idx, (lat, lon) in enumerate(latlng):
-                    if idx > 0:
-                        cum += haversine_m(latlng[idx - 1][0], latlng[idx - 1][1], lat, lon)
-                    pt_t = (start_dt + timedelta(seconds=int(t_sec[idx]))).isoformat() if idx < len(t_sec) else None
-                    points.append({
-                        "lat": round(lat, 6),
-                        "lon": round(lon, 6),
-                        "ele_raw": round(float(alt[idx]), 1) if idx < len(alt) else None,
-                        "ele_corrected": None,
-                        "time": pt_t,
-                        "speed_mps": round(float(vel[idx]), 2) if idx < len(vel) else None,
-                        "hr": int(hr[idx]) if idx < len(hr) else None,
-                        "cadence": float(cad[idx]) if idx < len(cad) else None,
-                        "power": float(watts[idx]) if idx < len(watts) else None,
-                        "dist_m": round(cum, 1),
-                    })
-            else:
-                msg = f"Strava streams hoppet over for {sid} (HTTP {sr.status_code})"
+        need_streams = ext_id not in existing_with_own_tracks
+        if need_streams:
+            try:
+                sr = await client.get(
+                    f"https://www.strava.com/api/v3/activities/{sid}/streams",
+                    headers=headers,
+                    params={"keys": "time,latlng,altitude,heartrate,cadence,watts,velocity_smooth", "key_by_type": "true"},
+                )
+                if sr.is_success:
+                    streams = sr.json() or {}
+                    latlng = (streams.get("latlng") or {}).get("data") or []
+                    alt = (streams.get("altitude") or {}).get("data") or []
+                    hr = (streams.get("heartrate") or {}).get("data") or []
+                    cad = (streams.get("cadence") or {}).get("data") or []
+                    watts = (streams.get("watts") or {}).get("data") or []
+                    vel = (streams.get("velocity_smooth") or {}).get("data") or []
+                    t_sec = (streams.get("time") or {}).get("data") or []
+                    start_dt = datetime.fromisoformat(start_time_utc)
+                    cum = 0.0
+                    for idx, (lat, lon) in enumerate(latlng):
+                        if idx > 0:
+                            cum += haversine_m(latlng[idx - 1][0], latlng[idx - 1][1], lat, lon)
+                        pt_t = (start_dt + timedelta(seconds=int(t_sec[idx]))).isoformat() if idx < len(t_sec) else None
+                        points.append({
+                            "lat": round(lat, 6),
+                            "lon": round(lon, 6),
+                            "ele_raw": round(float(alt[idx]), 1) if idx < len(alt) else None,
+                            "ele_corrected": None,
+                            "time": pt_t,
+                            "speed_mps": round(float(vel[idx]), 2) if idx < len(vel) else None,
+                            "hr": int(hr[idx]) if idx < len(hr) else None,
+                            "cadence": float(cad[idx]) if idx < len(cad) else None,
+                            "power": float(watts[idx]) if idx < len(watts) else None,
+                            "dist_m": round(cum, 1),
+                        })
+                else:
+                    msg = f"Strava streams hoppet over for {sid} (HTTP {sr.status_code})"
+                    logger.warning(msg)
+                    warnings.append(msg)
+            except Exception as exc:
+                msg = f"Strava streams hoppet over for {sid}: {exc}"
                 logger.warning(msg)
                 warnings.append(msg)
-        except Exception as exc:
-            msg = f"Strava streams hoppet over for {sid}: {exc}"
-            logger.warning(msg)
-            warnings.append(msg)
 
         with get_conn() as conn:
             act_id = upsert_activity(
@@ -712,6 +723,7 @@ async def _sync_strava(client: httpx.AsyncClient, token: str, start_d: date) -> 
                 avg_power=item.get("average_watts"),
                 has_gps=bool(points),
                 raw_metadata=item,
+                reset_corrections_on_update=bool(points),
             )
             if points:
                 replace_own_activity_tracks(
@@ -832,16 +844,28 @@ async def _sync_intervals(client: httpx.AsyncClient, api_key: str, start_s: str,
     acts = a_resp.json() or []
 
     warnings: list[str] = []
+    with get_conn() as conn:
+        existing_with_own_tracks = {
+            row["external_id"]
+            for row in conn.execute(
+                "SELECT DISTINCT a.external_id FROM activities a "
+                "JOIN activity_tracks t ON t.activity_id = a.id "
+                "WHERE a.external_id IS NOT NULL AND t.merged_from_activity_id IS NULL"
+            ).fetchall()
+        }
+
     act_records: list[tuple[dict[str, Any], str, bool, list[dict[str, Any]]]] = []
     for a in acts:
         ext_id = f"intervals_{a.get('id')}"
         start_utc, start_estimated = normalize_utc_iso(a.get("start_date"), label=ext_id)
         if start_estimated:
             warnings.append(f"Intervals {ext_id}: mangler UTC start_date – bruker estimert tid.")
-        pts, stream_warn = await _fetch_intervals_streams(client, headers, a.get("id"), start_utc)
-        if stream_warn:
-            logger.warning(stream_warn)
-            warnings.append(stream_warn)
+        pts: list[dict[str, Any]] = []
+        if ext_id not in existing_with_own_tracks:
+            pts, stream_warn = await _fetch_intervals_streams(client, headers, a.get("id"), start_utc)
+            if stream_warn:
+                logger.warning(stream_warn)
+                warnings.append(stream_warn)
         act_records.append((a, start_utc, start_estimated, pts))
 
     with get_conn() as conn:
@@ -915,6 +939,7 @@ async def _sync_intervals(client: httpx.AsyncClient, api_key: str, start_s: str,
                 avg_power=a.get("icu_average_watts"),
                 has_gps=bool(pts),
                 raw_metadata=a,
+                reset_corrections_on_update=bool(pts),
             )
             if pts:
                 replace_own_activity_tracks(
