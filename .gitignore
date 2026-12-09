@@ -20,10 +20,12 @@ frontend/.vite/
 *.sqlite3
 data/
 uploads/
-*.fit
-*.gpx
-*.kml
-*.kmz
+*.[fF][iI][tT]
+*.[gG][pP][xX]
+*.[tT][cC][xX]
+*.[kK][mM][lL]
+*.[kK][mM][zZ]
+*.[zZ][iI][pP]
 
 # OS & Editors
 .DS_Store

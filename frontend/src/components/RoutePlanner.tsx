@@ -650,10 +650,7 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
           handle.style.background = tool === 'curve' ? '#f97316' : '#38bdf8';
           handle.style.border = '2px solid #0a0f14';
           handle.style.cursor = 'move';
-          handle.title =
-            tool === 'curve'
-              ? 'Dra for å bøye vektoren ut i en bue'
-              : 'Dra for å forskyve vektoren rett (setter inn rette knekkpunkter uten bue)';
+          handle.title = tool === 'curve' ? t.planner.curveHandleHint : t.planner.offsetHandleHint;
 
           const m = new maplibregl.Marker({ element: handle, draggable: true })
             .setLngLat([midLon, midLat])
@@ -739,7 +736,7 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
       setElevStats({ gain: res.elevation_gain_m, loss: res.elevation_loss_m });
       setStatusMsg(fmt(t.planner.eleUpdated, { gain: res.elevation_gain_m, loss: res.elevation_loss_m }));
     } catch (e) {
-      setStatusMsg(`Kunne ikke hente høydeprofil: ${(e as Error).message}`);
+      setStatusMsg(fmt(t.planner.eleError, { error: (e as Error).message }));
     } finally {
       setBusy(false);
     }
@@ -865,7 +862,14 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
       initialCenteredRef.current = true;
       mapRef.current?.flyTo({ center: [pos.lon, pos.lat], zoom: 13 });
     } catch (e) {
-      setStatusMsg(fmt(t.planner.myLocationErr, { error: (e as Error).message }));
+      const rawMsg = (e as Error).message;
+      const errText =
+        rawMsg === 'GEOLOCATION_UNSUPPORTED'
+          ? t.common.geolocationUnsupported
+          : rawMsg === 'GEOLOCATION_FAILED'
+            ? t.common.geolocationFailed
+            : rawMsg;
+      setStatusMsg(fmt(t.planner.myLocationErr, { error: errText }));
     } finally {
       setGeoBusy(false);
     }
@@ -1092,7 +1096,7 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
                 >
                   {Object.keys(MAP_LAYERS).map((k) => (
                     <option key={k} value={k}>
-                      {t.mapLayers[k] || k}
+                      {(t.mapLayers as Record<string, string>)[k] || k}
                     </option>
                   ))}
                 </select>

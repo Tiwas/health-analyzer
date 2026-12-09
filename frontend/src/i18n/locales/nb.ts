@@ -1,6 +1,29 @@
 import type { TranslationDict } from './en';
 
 export const nb: TranslationDict = {
+  common: {
+    appSubtitle: 'Multi-kilde helse & GPS',
+    bodyBattery: 'Body Battery',
+    speedUnit: 'km/t',
+    hourShort: 't',
+    meterUnit: 'm',
+    kmUnit: 'km',
+    yearsShort: '{{val}} år',
+    daysShort: '{{val}}d',
+    errorPrefix: 'Feil: {{error}}',
+    geolocationUnsupported: 'Geolokasjon støttes ikke i denne nettleseren.',
+    geolocationFailed: 'Kunne ikke hente nettleserposisjon.',
+  },
+  sources: {
+    oura: 'Oura Ring',
+    garmin_api: 'Garmin Connect',
+    withings: 'Withings',
+    strava: 'Strava',
+    intervals: 'Intervals.icu',
+    alpha_gpx: 'Garmin Alpha',
+    manual_upload: 'GPX/FIT-opplasting',
+    demo: 'Demo',
+  },
   nav: {
     overview: 'Oversikt',
     training: 'Trening & Alpha',
@@ -185,6 +208,7 @@ export const nb: TranslationDict = {
     statusRawEle: 'Høyde: Rå GPS',
     statusSnapped: 'OSM-snappet',
     statusNotSnapped: 'Posisjon: Usnappet',
+    defaultWaypointLabel: 'Veipunkt',
   },
   planner: {
     title: 'Turplanlegger (Snapping, Bue & Vektor-redigering)',
@@ -229,6 +253,9 @@ export const nb: TranslationDict = {
     emptyHint: 'Klikk i kartet med Legg til punkt for å starte ruten. Bytt mellom Frihånd, Sti, Sykkel eller Vei når som helst mellom punkter.',
     leg: 'Strekk',
     savedRoutes: 'Lagrede ruter',
+    curveHandleHint: 'Dra for å bøye vektoren ut i en bue',
+    offsetHandleHint: 'Dra for å forskyve vektoren rett (setter inn rette knekkpunkter uten bue)',
+    eleError: 'Kunne ikke hente høydeprofil: {{error}}',
     plannedProfileTitle: 'Planlagt høydeprofil (Kartverket / DEM)',
     needTwoPoints: 'Legg til minst 2 punkter før lagring.',
     splitMsg: 'Delte vektoren i to rette del-vektorer med nytt punkt.',
@@ -280,6 +307,7 @@ export const nb: TranslationDict = {
     oauthProvidersTitle: 'Tilkoblede helse- og treningstjenester (OAuth 2.0 / API)',
     oauthProvidersHelp: 'Koble til Oura (søvn, readiness, temperatur, vaskulær alder), Withings (vekt, fett%, blodtrykk), Strava (aktiviteter) og Intervals.icu.',
     saveCreds: 'Lagre nøkler',
+    credsSavedOk: '{{provider}}: Nøkler lagret',
     connectOAuth: 'Koble til OAuth2',
     reconnectOAuth: 'Koble til på nytt',
     disconnect: 'Koble fra',
@@ -344,7 +372,7 @@ export const nb: TranslationDict = {
           'Lim inn nøkkelen her, trykk Lagre nøkler og deretter Synkroniser nå.',
         ],
       },
-    } as Record<string, { url: string; steps: string[] }>,
+    },
     domains: {
       sleep: 'Søvn & søvnstadier',
       recovery: 'Restitusjon, HRV & Temp',

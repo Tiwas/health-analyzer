@@ -32,19 +32,9 @@ interface SettingsSyncTabProps {
   onRefreshAll: () => Promise<void>;
 }
 
-const SOURCE_LABELS: Record<string, string> = {
-  oura: 'Oura Ring',
-  garmin_api: 'Garmin Connect',
-  withings: 'Withings',
-  strava: 'Strava',
-  intervals: 'Intervals.icu',
-  alpha_gpx: 'Garmin Alpha',
-  manual_upload: 'GPX/FIT Upload',
-  demo: 'Demo',
-};
-
 export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) {
   const { t, fmt } = useI18n();
+  const sourceLabel = (src: string) => (t.sources as Record<string, string>)[src] || src;
   const [apiKey, setApiKey] = useState('');
   const [clearDemoOnSave, setClearDemoOnSave] = useState(true);
   const [daysBack, setDaysBack] = useState(90);
@@ -94,7 +84,7 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
 
   const renderHelpBox = (guideKey: string, redirectUri?: string) => {
     if (!openHelp[guideKey]) return null;
-    const guide = t.settings.guides[guideKey];
+    const guide = (t.settings.guides as Record<string, { url: string; steps: string[] }>)[guideKey];
     if (!guide) return null;
     return (
       <div
@@ -221,7 +211,7 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
     try {
       await api.saveProviderCredentials(provider, inp);
       await loadProvidersAndPriorities();
-      const okText = `${SOURCE_LABELS[provider] || provider}: ${t.settings.saveCreds} OK`;
+      const okText = fmt(t.settings.credsSavedOk, { provider: sourceLabel(provider) });
       setMessage(okText);
       setProviderMsg((prev) => ({ ...prev, [provider]: { kind: 'ok', text: okText } }));
     } catch (e) {
@@ -264,7 +254,7 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
       const warns = Array.isArray(res.warnings) ? (res.warnings as string[]) : [];
       const issues = [...errs, ...warns];
       const okText =
-        fmt(t.settings.providerSynced, { provider: SOURCE_LABELS[provider] || provider }) +
+        fmt(t.settings.providerSynced, { provider: sourceLabel(provider) }) +
         (issues.length ? ` (${issues.join(' | ')})` : '');
       setMessage(okText);
       setProviderMsg((prev) => ({ ...prev, [provider]: { kind: 'ok', text: okText } }));
@@ -367,7 +357,14 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
       setHomeLat(pos.lat.toFixed(6));
       setHomeLon(pos.lon.toFixed(6));
     } catch (e) {
-      setError(fmt(t.settings.browserLocationErr, { error: (e as Error).message }));
+      const rawMsg = (e as Error).message;
+      const errText =
+        rawMsg === 'GEOLOCATION_UNSUPPORTED'
+          ? t.common.geolocationUnsupported
+          : rawMsg === 'GEOLOCATION_FAILED'
+            ? t.common.geolocationFailed
+            : rawMsg;
+      setError(fmt(t.settings.browserLocationErr, { error: errText }));
     } finally {
       setGeoBusy(false);
     }
@@ -477,7 +474,9 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
                 style={{ padding: '4px 8px', fontSize: 11.5 }}
                 onClick={() => setDaysBack(d)}
               >
-                {d >= 365 ? `${d / 365}y` : `${d}d`}
+                {d >= 365
+                  ? fmt(t.common.yearsShort, { val: d / 365 })
+                  : fmt(t.common.daysShort, { val: d })}
               </button>
             ))}
             <button
@@ -757,7 +756,7 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
               }}
             >
               <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 2 }}>
-                {t.settings.domains[domain] || domain}
+                {(t.settings.domains as Record<string, string>)[domain] || domain}
               </div>
               {list.map((src, idx) => (
                 <div
@@ -776,7 +775,7 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
                     <span className="mono" style={{ color: 'var(--muted)', marginRight: 8 }}>
                       #{idx + 1}
                     </span>
-                    {SOURCE_LABELS[src] || src}
+                    {sourceLabel(src)}
                   </span>
                   <div style={{ display: 'flex', gap: 4 }}>
                     <button

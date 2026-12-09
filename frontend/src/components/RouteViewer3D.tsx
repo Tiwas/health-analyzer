@@ -23,7 +23,7 @@ import {
   YAxis,
 } from 'recharts';
 import { api } from '../api/client';
-import { useI18n } from '../i18n';
+import { LOCALES, useI18n } from '../i18n';
 import type { ActivityDetail, ActivitySummary, TrackPoint } from '../types/garmin';
 import { formatDateTime, formatDistance, formatDuration, formatPace, formatSpeedKmh } from '../utils/format';
 import { buildMapStyle, MAP_LAYERS, type MapLayerKey } from '../utils/mapStyles';
@@ -569,7 +569,7 @@ export function RouteViewer3D({
       if (!feat || feat.geometry.type !== 'Point') return;
       const coords = feat.geometry.coordinates as [number, number];
       const props = feat.properties || {};
-      const title = String(props.label || 'Veipunkt');
+      const title = String(props.label || t.route3d.defaultWaypointLabel);
       const details: string[] = [];
       if (props.ele !== undefined && props.ele !== null && props.ele !== '') {
         details.push(`${Math.round(Number(props.ele))} m`);
@@ -1063,7 +1063,7 @@ export function RouteViewer3D({
       setCorrStatus(res.messages.join(' · '));
       await loadDetail(detail.id);
     } catch (e) {
-      setCorrStatus(`Feil: ${(e as Error).message}`);
+      setCorrStatus(fmt(t.common.errorPrefix, { error: (e as Error).message }));
     } finally {
       setCorrBusy(false);
     }
@@ -1151,10 +1151,13 @@ export function RouteViewer3D({
         const minV = Math.min(...vals);
         const maxV = Math.max(...vals);
         if (maxV - minV > 0.001) {
-          if (colorBy === 'speed') scaleLabel = `${minV.toFixed(1)} – ${maxV.toFixed(1)} km/h`;
-          else if (colorBy === 'elevation') scaleLabel = `${Math.round(minV)} – ${Math.round(maxV)} m`;
+          const intl = LOCALES[locale].intlLocale;
+          const fmtNum = (n: number, digits: number) =>
+            n.toLocaleString(intl, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+          if (colorBy === 'speed') scaleLabel = `${fmtNum(minV, 1)} – ${fmtNum(maxV, 1)} ${t.common.speedUnit}`;
+          else if (colorBy === 'elevation') scaleLabel = `${Math.round(minV)} – ${Math.round(maxV)} ${t.common.meterUnit}`;
           else if (colorBy === 'hr') scaleLabel = `${Math.round(minV)} – ${Math.round(maxV)} bpm`;
-          else if (colorBy === 'grade') scaleLabel = `${minV.toFixed(1)}% – ${maxV.toFixed(1)}%`;
+          else if (colorBy === 'grade') scaleLabel = `${fmtNum(minV, 1)}% – ${fmtNum(maxV, 1)}%`;
         }
       }
     }
@@ -1191,7 +1194,7 @@ export function RouteViewer3D({
           >
             {Object.keys(MAP_LAYERS).map((k) => (
               <option key={k} value={k}>
-                {t.mapLayers[k] || k}
+                {(t.mapLayers as Record<string, string>)[k] || k}
               </option>
             ))}
           </select>
@@ -1669,9 +1672,9 @@ export function RouteViewer3D({
               }}
             >
               <CartesianGrid stroke="#233140" strokeDasharray="3 3" />
-              <XAxis dataKey="distKm" stroke="#8b9bb0" fontSize={11} unit=" km" />
-              <YAxis yAxisId="ele" stroke="#8b9bb0" fontSize={11} unit=" m" domain={['auto', 'auto']} />
-              <YAxis yAxisId="spd" orientation="right" stroke="#38bdf8" fontSize={11} unit=" km/h" />
+              <XAxis dataKey="distKm" stroke="#8b9bb0" fontSize={11} unit={` ${t.common.kmUnit}`} />
+              <YAxis yAxisId="ele" stroke="#8b9bb0" fontSize={11} unit={` ${t.common.meterUnit}`} domain={['auto', 'auto']} />
+              <YAxis yAxisId="spd" orientation="right" stroke="#38bdf8" fontSize={11} unit={` ${t.common.speedUnit}`} />
               <Tooltip
                 contentStyle={{ background: '#111921', border: '1px solid #233140', borderRadius: 10 }}
               />

@@ -19,7 +19,7 @@ export function setBrowserGeolocationEnabled(enabled: boolean): void {
 export function getBrowserPosition(timeoutMs = 7000): Promise<{ lat: number; lon: number }> {
   return new Promise((resolve, reject) => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      reject(new Error('Geolocation unsupported'));
+      reject(new Error('GEOLOCATION_UNSUPPORTED'));
       return;
     }
     navigator.geolocation.getCurrentPosition(
@@ -30,7 +30,7 @@ export function getBrowserPosition(timeoutMs = 7000): Promise<{ lat: number; lon
         });
       },
       (err) => {
-        reject(new Error(err.message || 'Geolocation failed'));
+        reject(new Error(err.message || 'GEOLOCATION_FAILED'));
       },
       {
         enableHighAccuracy: false,

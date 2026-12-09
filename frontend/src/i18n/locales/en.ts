@@ -1,4 +1,27 @@
 export const en = {
+  common: {
+    appSubtitle: 'Multi-Source Health & GPS',
+    bodyBattery: 'Body Battery',
+    speedUnit: 'km/h',
+    hourShort: 'h',
+    meterUnit: 'm',
+    kmUnit: 'km',
+    yearsShort: '{{val}}y',
+    daysShort: '{{val}}d',
+    errorPrefix: 'Error: {{error}}',
+    geolocationUnsupported: 'Geolocation is not supported in this browser.',
+    geolocationFailed: 'Failed to retrieve location.',
+  },
+  sources: {
+    oura: 'Oura Ring',
+    garmin_api: 'Garmin Connect',
+    withings: 'Withings',
+    strava: 'Strava',
+    intervals: 'Intervals.icu',
+    alpha_gpx: 'Garmin Alpha',
+    manual_upload: 'GPX/FIT Upload',
+    demo: 'Demo',
+  },
   nav: {
     overview: 'Overview',
     training: 'Training & Alpha',
@@ -183,6 +206,7 @@ export const en = {
     statusRawEle: 'Elevation: Raw GPS',
     statusSnapped: 'OSM snapped',
     statusNotSnapped: 'Position: Unsnapped',
+    defaultWaypointLabel: 'Waypoint',
   },
   planner: {
     title: 'Route Planner (Snapping, Arcs & Vector Editing)',
@@ -227,6 +251,9 @@ export const en = {
     emptyHint: 'Click on the map with Add point to start your route. Switch between Freehand, Trail, Bike, or Road anytime between points.',
     leg: 'Leg',
     savedRoutes: 'Saved routes',
+    curveHandleHint: 'Drag to pull vector into an arc',
+    offsetHandleHint: 'Drag to offset vector straight (inserts straight bend points without curve)',
+    eleError: 'Could not load elevation profile: {{error}}',
     plannedProfileTitle: 'Planned elevation profile (Kartverket / DEM)',
     needTwoPoints: 'Add at least 2 points before saving.',
     splitMsg: 'Split vector into two straight sub-vectors.',
@@ -278,6 +305,7 @@ export const en = {
     oauthProvidersTitle: 'Connected Health & Training Providers (OAuth 2.0 / API)',
     oauthProvidersHelp: 'Connect Oura (sleep, readiness, temperature, cardiovascular age), Withings (weight, body fat, blood pressure), Strava (activities), and Intervals.icu.',
     saveCreds: 'Save credentials',
+    credsSavedOk: '{{provider}}: Credentials saved',
     connectOAuth: 'Connect OAuth2',
     reconnectOAuth: 'Reconnect',
     disconnect: 'Disconnect',
@@ -342,14 +370,14 @@ export const en = {
           'Paste the API Key here and click Save credentials, then click Sync now.',
         ],
       },
-    } as Record<string, { url: string; steps: string[] }>,
+    },
     domains: {
       sleep: 'Sleep & Stages',
       recovery: 'Recovery, HRV & Temp',
       body: 'Weight & Blood Pressure',
       daily_activity: 'Daily Steps & Stress',
       activities: 'Workouts & GPS',
-    } as Record<string, string>,
+    },
   },
   mapLayers: {
     kartverket_topo: 'Kartverket Topo',
@@ -359,7 +387,7 @@ export const en = {
     opentopomap: 'OpenTopoMap (Global)',
     satellite: 'Satellite (World Imagery)',
     satellite_hybrid: 'Satellite + Place Names',
-  } as Record<string, string>,
+  },
   activityTypes: {
     trail_running: 'Trail Running',
     running: 'Running',
@@ -370,7 +398,7 @@ export const en = {
     cross_country_skiing: 'Cross-Country Skiing',
     walking: 'Walking',
     other: 'Other',
-  } as Record<string, string>,
+  },
 };
 
 export type TranslationDict = typeof en;

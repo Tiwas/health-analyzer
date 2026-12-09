@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import httpx
+from starlette.concurrency import run_in_threadpool
 
 from ..config import settings
 from ..db import get_conn
@@ -63,12 +64,15 @@ class GarminPersonalApiService:
         try:
             from garmin_personal_api import PersonalApiAuthenticator
 
-            os.environ["GARMIN_PERSONAL_API_BASE_URL"] = self.base_url
-            with PersonalApiAuthenticator() as auth:
-                token_data = auth.obtain_token(self.api_key)
-                self._bearer_token = token_data.access_token
-                self._token_expires_at = datetime.fromtimestamp(token_data.expires_at, tz=timezone.utc)
-                return self._bearer_token
+            def _obtain_sync():
+                with PersonalApiAuthenticator() as auth:
+                    auth.base_url = self.base_url
+                    return auth.obtain_token(self.api_key)
+
+            token_data = await run_in_threadpool(_obtain_sync)
+            self._bearer_token = token_data.access_token
+            self._token_expires_at = datetime.fromtimestamp(token_data.expires_at, tz=timezone.utc)
+            return self._bearer_token
         except ImportError:
             pass
         except Exception as exc:

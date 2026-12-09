@@ -4,6 +4,7 @@ import logging
 import os
 import sys
 from contextlib import asynccontextmanager
+from html import escape
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
@@ -113,14 +114,16 @@ def serve_root():
     index_file = FRONTEND_DIST / "index.html"
     if index_file.is_file():
         return FileResponse(str(index_file))
+    safe_app = escape(config.settings.app_name)
+    safe_fe_url = escape(config.settings.frontend_url)
     return HTMLResponse(
-        content="""
+        content=f"""
         <!doctype html>
         <html lang="nb">
-          <head><meta charset="utf-8"><title>{settings.app_name} Backend</title></head>
+          <head><meta charset="utf-8"><title>{safe_app} Backend</title></head>
           <body style="font-family:system-ui;background:#0a0f14;color:#e6edf3;padding:40px;">
-            <h2>{settings.app_name} Backend</h2>
-            <p>Frontend dev-server: <a style="color:#22c55e" href="http://localhost:5173">http://localhost:5173</a></p>
+            <h2>{safe_app} Backend</h2>
+            <p>Frontend dev-server: <a style="color:#22c55e" href="{safe_fe_url}">{safe_fe_url}</a></p>
             <p>API-dokumentasjon: <a style="color:#38bdf8" href="/docs">/docs</a></p>
           </body>
         </html>
