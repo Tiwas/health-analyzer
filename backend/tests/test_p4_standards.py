@@ -70,3 +70,30 @@ def test_garmin_authenticator_runs_in_threadpool_without_mutating_os_environ(tmp
     assert "GARMIN_PERSONAL_API_BASE_URL" not in os.environ
     if prev_env is not None:
         os.environ["GARMIN_PERSONAL_API_BASE_URL"] = prev_env
+
+
+def test_backend_errors_return_structured_code_params_and_english_fallback(tmp_path: Path):
+    client = _make_client(tmp_path)
+    with client:
+        r_act = client.get("/api/activities/999999")
+        assert r_act.status_code == 404
+        d_act = r_act.json()["detail"]
+        assert isinstance(d_act, dict)
+        assert d_act["code"] == "ACTIVITY_NOT_FOUND"
+        assert "message" in d_act
+
+        r_rt = client.get("/api/routes/999999/export.gpx")
+        assert r_rt.status_code == 404
+        assert r_rt.json()["detail"]["code"] == "ROUTE_NOT_FOUND"
+
+        r_prov = client.post("/api/providers/unknown/credentials", json={"client_id": "x"})
+        assert r_prov.status_code == 404
+        assert r_prov.json()["detail"]["code"] == "UNKNOWN_PROVIDER"
+
+        r_sync = client.post("/api/settings/sync", json={"days_back": 7})
+        assert r_sync.status_code == 400
+        assert r_sync.json()["detail"]["code"] == "GARMIN_KEY_NOT_CONFIGURED"
+
+        r_empty = client.post("/api/activities/upload", files={"file": ("empty.gpx", b"", "application/gpx+xml")})
+        assert r_empty.status_code == 400
+        assert r_empty.json()["detail"]["code"] == "EMPTY_FILE"

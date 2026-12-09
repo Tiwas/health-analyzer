@@ -3,11 +3,12 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 from starlette.concurrency import run_in_threadpool
 
 from .. import config
 from ..db import get_conn
+from ..errors import api_error
 from ..models import ApiKeyUpdateIn, PrivacySettingsIn, SyncRequest
 from ..services.garmin_api import GarminPersonalApiService
 from ..services.parsers import parse_activity_file
@@ -71,14 +72,15 @@ def save_api_key(body: ApiKeyUpdateIn) -> dict[str, Any]:
 async def trigger_garmin_sync(req: SyncRequest) -> dict[str, Any]:
     svc = GarminPersonalApiService()
     if not svc.is_configured():
-        raise HTTPException(
-            status_code=400,
-            detail="Garmin Personal API-nøkkel er ikke konfigurert. Hent nøkkel fra Garmin Connect Web -> Kontoinnstillinger -> Personal API Key.",
+        raise api_error(
+            400,
+            "GARMIN_KEY_NOT_CONFIGURED",
+            "Garmin Personal API key is not configured.",
         )
     try:
         result = await svc.sync_recent_data(days_back=req.days_back, include_fit_files=req.include_fit_files)
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Garmin-synkronisering feilet: {exc}") from exc
+        raise api_error(502, "GARMIN_SYNC_FAILED", f"Garmin sync failed: {exc}", reason=str(exc)) from exc
     return result
 
 

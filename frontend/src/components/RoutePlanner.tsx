@@ -970,7 +970,7 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
                         <span>{hit.label}</span>
                       </div>
                       <div style={{ fontSize: 11.5, color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {hit.subtitle} · {hit.lat.toFixed(4)}, {hit.lon.toFixed(4)}
+                        {hit.source === 'coordinates' ? t.planner.coordsWgs84 : hit.subtitle} · {hit.lat.toFixed(4)}, {hit.lon.toFixed(4)}
                       </div>
                     </div>
                     <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>

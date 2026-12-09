@@ -1,3 +1,4 @@
+import { interpolate, LOCALES, type LocaleCode } from '../i18n';
 import type {
   ActivityDetail,
   ActivitySummary,
@@ -11,6 +12,24 @@ import type {
   SystemStatus,
 } from '../types/garmin';
 
+function resolveActiveLocale(): LocaleCode {
+  const lang = typeof document !== 'undefined' ? document.documentElement.lang : 'en';
+  return lang in LOCALES ? (lang as LocaleCode) : 'en';
+}
+
+function formatApiErrorDetail(detail: unknown, status: number): string {
+  if (detail && typeof detail === 'object' && 'code' in detail) {
+    const errObj = detail as { code: string; params?: Record<string, string | number>; message?: string };
+    const dict = LOCALES[resolveActiveLocale()].dict.errors as Record<string, string>;
+    const tpl = dict[errObj.code];
+    if (tpl) return interpolate(tpl, errObj.params);
+    if (errObj.message) return errObj.message;
+    return errObj.code;
+  }
+  if (typeof detail === 'string' && detail.trim()) return detail;
+  return `HTTP ${status}`;
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(url, {
     headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
@@ -18,7 +37,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   });
   if (!resp.ok) {
     const body = await resp.json().catch(() => ({}));
-    throw new Error(body.detail || `HTTP ${resp.status}`);
+    throw new Error(formatApiErrorDetail(body.detail, resp.status));
   }
   return resp.json() as Promise<T>;
 }
@@ -58,7 +77,7 @@ export const api = {
     const resp = await fetch('/api/activities/upload', { method: 'POST', body: fd });
     if (!resp.ok) {
       const body = await resp.json().catch(() => ({}));
-      throw new Error(body.detail || `HTTP ${resp.status}`);
+      throw new Error(formatApiErrorDetail(body.detail, resp.status));
     }
     return resp.json() as Promise<{
       id: number;

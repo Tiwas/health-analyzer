@@ -4,10 +4,11 @@ import json
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Query
 from fastapi.responses import Response
 
 from ..db import get_conn
+from ..errors import api_error
 from ..models import ElevationProfileRequest, PlannedRouteIn, SnapSegmentRequest
 from ..services.elevation import fetch_elevations_for_coords
 from ..services.geo import compute_elevation_stats, haversine_m
@@ -106,7 +107,7 @@ def update_planned_route(route_id: int, route: PlannedRouteIn) -> dict[str, Any]
             ),
         )
         if cur.rowcount == 0:
-            raise HTTPException(status_code=404, detail="Planlagt rute ikke funnet")
+            raise api_error(404, "ROUTE_NOT_FOUND", "Planned route not found.")
     return {"id": route_id, **route.model_dump(), "updated_at": now}
 
 
@@ -115,7 +116,7 @@ def delete_planned_route(route_id: int) -> dict[str, bool]:
     with get_conn() as conn:
         cur = conn.execute("DELETE FROM planned_routes WHERE id = ?", (route_id,))
         if cur.rowcount == 0:
-            raise HTTPException(status_code=404, detail="Planlagt rute ikke funnet")
+            raise api_error(404, "ROUTE_NOT_FOUND", "Planned route not found.")
     return {"deleted": True}
 
 
@@ -164,7 +165,7 @@ def export_saved_route_gpx(route_id: int) -> Response:
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM planned_routes WHERE id = ?", (route_id,)).fetchone()
     if not row:
-        raise HTTPException(status_code=404, detail="Planlagt rute ikke funnet")
+        raise api_error(404, "ROUTE_NOT_FOUND", "Planned route not found.")
 
     xml = export_route_to_gpx(
         name=row["name"],
@@ -183,7 +184,7 @@ def export_saved_route_gpx(route_id: int) -> Response:
 @router.post("/export-preview-gpx")
 def export_preview_gpx(route: PlannedRouteIn) -> Response:
     xml = export_route_to_gpx(
-        name=route.name or "Planlagt rute",
+        name=route.name or "Planned route",
         coordinates=route.coordinates,
         anchors=[a.model_dump() for a in route.anchors],
         description=route.description or "",

@@ -10,6 +10,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .. import config
 from ..db import get_conn
+from ..errors import api_error
 from ..models import CorrectionRequest, SegmentStatsRequest
 from ..services.elevation import correct_track_elevations
 from ..services.geo import (
@@ -87,7 +88,7 @@ def get_activity_detail(
     with get_conn() as conn:
         act = conn.execute("SELECT * FROM activities WHERE id = ?", (activity_id,)).fetchone()
         if not act:
-            raise HTTPException(status_code=404, detail="Aktivitet ikke funnet")
+            raise api_error(404, "ACTIVITY_NOT_FOUND", "Activity not found.")
         track_rows = conn.execute(
             "SELECT * FROM activity_tracks WHERE activity_id = ? ORDER BY id ASC",
             (activity_id,),
@@ -144,18 +145,20 @@ async def upload_activity_file(file: UploadFile = File(...)) -> dict[str, Any]:
             break
         total += len(chunk)
         if total > max_bytes:
-            raise HTTPException(
-                status_code=413,
-                detail=f"Filen overskrider maks tillatt størrelse ({max_upload_mb} MB).",
+            raise api_error(
+                413,
+                "FILE_TOO_LARGE",
+                f"File exceeds maximum allowed size ({max_upload_mb} MB).",
+                max_mb=max_upload_mb,
             )
         chunks.append(chunk)
     raw = b"".join(chunks)
     if not raw:
-        raise HTTPException(status_code=400, detail="Tom fil.")
+        raise api_error(400, "EMPTY_FILE", "Empty file.")
     try:
         parsed = await run_in_threadpool(parse_activity_file, raw, file.filename or "upload.gpx")
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Kunne ikke lese filen: {exc}") from exc
+        raise api_error(400, "FILE_PARSE_FAILED", f"Could not parse file: {exc}", reason=str(exc)) from exc
 
     ext_id = f"upload_{uuid.uuid4().hex[:12]}"
     source = "alpha_gpx" if parsed["device_type"] == "alpha" else "manual_upload"
@@ -240,9 +243,9 @@ def merge_overlapping_activity(primary_id: int, secondary_id: int) -> dict[str, 
         try:
             return merge_activities_tracks(conn, primary_id, secondary_id)
         except LookupError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+            raise api_error(404, "ACTIVITY_NOT_FOUND", "Activity not found.") from exc
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise api_error(400, "SELF_MERGE_NOT_ALLOWED", str(exc), reason=str(exc)) from exc
 
 
 @router.post("/{activity_id}/promote")
@@ -252,7 +255,7 @@ def promote_overlapping_activity(activity_id: int) -> dict[str, Any]:
     with get_conn() as conn:
         row = conn.execute("SELECT id, overlap_group_id FROM activities WHERE id = ?", (activity_id,)).fetchone()
         if not row:
-            raise HTTPException(status_code=404, detail="Aktivitet ikke funnet")
+            raise api_error(404, "ACTIVITY_NOT_FOUND", "Activity not found.")
         if row["overlap_group_id"]:
             conn.execute(
                 "UPDATE activities SET is_duplicate_hidden = 1, user_promoted_at = NULL WHERE overlap_group_id = ?",
@@ -315,7 +318,7 @@ async def correct_activity(activity_id: int, req: CorrectionRequest) -> dict[str
     with get_conn() as conn:
         act = conn.execute("SELECT * FROM activities WHERE id = ?", (activity_id,)).fetchone()
         if not act:
-            raise HTTPException(status_code=404, detail="Aktivitet ikke funnet")
+            raise api_error(404, "ACTIVITY_NOT_FOUND", "Activity not found.")
         track_rows = conn.execute(
             "SELECT * FROM activity_tracks WHERE activity_id = ? ORDER BY id ASC",
             (activity_id,),
@@ -445,7 +448,7 @@ def compute_segment_stats(activity_id: int, req: SegmentStatsRequest) -> dict[st
             (activity_id,),
         ).fetchall()
     if not tracks or req.track_index >= len(tracks):
-        raise HTTPException(status_code=404, detail="Spor ikke funnet")
+        raise api_error(404, "TRACK_NOT_FOUND", "Track not found.")
 
     row = tracks[req.track_index]
     raw_pts = json.loads(row["snapped_points_json"] if (req.use_snapped and row["snapped_points_json"]) else row["points_json"])
@@ -453,7 +456,7 @@ def compute_segment_stats(activity_id: int, req: SegmentStatsRequest) -> dict[st
     i1 = min(len(raw_pts) - 1, max(req.start_idx, req.end_idx))
     sub = raw_pts[i0 : i1 + 1]
     if len(sub) < 2:
-        raise HTTPException(status_code=400, detail="Velg minst 2 punkter i segmentet.")
+        raise api_error(400, "SEGMENT_MIN_POINTS", "Select at least 2 points in the segment.")
 
     dist = sum(haversine_m(sub[i - 1]["lat"], sub[i - 1]["lon"], sub[i]["lat"], sub[i]["lon"]) for i in range(1, len(sub)))
     speeds = [p["speed_mps"] for p in sub if p.get("speed_mps") is not None]
@@ -480,5 +483,5 @@ def delete_activity(activity_id: int) -> dict[str, bool]:
     with get_conn() as conn:
         cur = conn.execute("DELETE FROM activities WHERE id = ?", (activity_id,))
         if cur.rowcount == 0:
-            raise HTTPException(status_code=404, detail="Aktivitet ikke funnet")
+            raise api_error(404, "ACTIVITY_NOT_FOUND", "Activity not found.")
     return {"deleted": True}

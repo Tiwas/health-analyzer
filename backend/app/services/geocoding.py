@@ -46,7 +46,7 @@ async def geocode_query(query: str, limit: int = 6) -> list[dict[str, Any]]:
         return [
             {
                 "label": f"{lat:.5f}, {lon:.5f}",
-                "subtitle": "GPS-koordinater (WGS84)",
+                "subtitle": "GPS coordinates (WGS84)",
                 "lat": lat,
                 "lon": lon,
                 "source": "coordinates",

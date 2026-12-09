@@ -3,11 +3,12 @@ from __future__ import annotations
 from html import escape
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
 from .. import config
+from ..errors import api_error
 from ..services.providers import (
     OAUTH_PROVIDERS,
     build_authorize_url,
@@ -46,7 +47,7 @@ def list_providers(request: Request) -> list[dict[str, Any]]:
 @router.post("/{provider}/credentials")
 def update_credentials(provider: str, body: ProviderCredentialsIn) -> dict[str, Any]:
     if provider not in OAUTH_PROVIDERS:
-        raise HTTPException(status_code=404, detail="Ukjent leverandør")
+        raise api_error(404, "UNKNOWN_PROVIDER", f"Unknown provider: {provider}.", provider=provider)
     return save_provider_credentials(
         provider,
         client_id=body.client_id,
@@ -62,14 +63,14 @@ def get_authorize_url(
     frontend_origin: str = Query(default=""),
 ) -> dict[str, str]:
     if provider not in OAUTH_PROVIDERS:
-        raise HTTPException(status_code=404, detail="Ukjent leverandør")
+        raise api_error(404, "UNKNOWN_PROVIDER", f"Unknown provider: {provider}.", provider=provider)
     if frontend_origin.strip() and not config.settings.is_allowed_origin(frontend_origin):
-        raise HTTPException(status_code=400, detail="Ugyldig frontend_origin.")
+        raise api_error(400, "INVALID_FRONTEND_ORIGIN", "Disallowed frontend_origin.")
     redirect_uri = _callback_url(request, provider)
     try:
         url = build_authorize_url(provider, redirect_uri=redirect_uri, frontend_origin=frontend_origin)
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise api_error(400, "OAUTH_AUTHORIZE_FAILED", str(exc), reason=str(exc)) from exc
     return {"authorize_url": url, "redirect_uri": redirect_uri}
 
 
@@ -107,16 +108,22 @@ async def oauth_callback(
 @router.post("/{provider}/sync")
 async def trigger_provider_sync(provider: str, days_back: int = Query(default=30, ge=1, le=3650)) -> dict[str, Any]:
     if provider not in OAUTH_PROVIDERS:
-        raise HTTPException(status_code=404, detail="Ukjent leverandør")
+        raise api_error(404, "UNKNOWN_PROVIDER", f"Unknown provider: {provider}.", provider=provider)
     try:
         return await sync_provider(provider, days_back=days_back)
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Synk fra {provider} feilet: {exc}") from exc
+        raise api_error(
+            502,
+            "PROVIDER_SYNC_FAILED",
+            f"Sync from {provider} failed: {exc}",
+            provider=provider,
+            reason=str(exc),
+        ) from exc
 
 
 @router.delete("/{provider}")
 def remove_provider(provider: str) -> dict[str, bool]:
     if provider not in OAUTH_PROVIDERS:
-        raise HTTPException(status_code=404, detail="Ukjent leverandør")
+        raise api_error(404, "UNKNOWN_PROVIDER", f"Unknown provider: {provider}.", provider=provider)
     disconnect_provider(provider)
     return {"disconnected": True}
