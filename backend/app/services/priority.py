@@ -182,17 +182,30 @@ def merge_daily_health_rows(
             order = priorities.get(domain, DEFAULT_PRIORITIES[domain])
             ordered_candidates = sorted(candidates, key=lambda r: _rank(r["source"], order))
             for field in fields:
+                chosen_val = None
+                chosen_source = None
+                fallback_zero_source = None
                 for cand in ordered_candidates:
                     val = cand.get(field)
-                    # Treat 0 steps as valid only if no other source has > 0 steps
-                    if field == "steps" and (val is None or val == 0):
+                    if val is None:
                         continue
-                    if val is not None:
-                        out[field] = val
-                        out["sources_used"].setdefault(domain, cand["source"])
-                        break
-                if field not in out:
-                    out[field] = ordered_candidates[0].get(field)
+                    # Treat 0 steps as valid only if no other source reports > 0 steps
+                    if field == "steps" and val == 0:
+                        if fallback_zero_source is None:
+                            fallback_zero_source = cand["source"]
+                        continue
+                    chosen_val = val
+                    chosen_source = cand["source"]
+                    break
+                if chosen_val is not None:
+                    out[field] = chosen_val
+                    if chosen_source is not None:
+                        out["sources_used"].setdefault(domain, chosen_source)
+                elif field == "steps" and fallback_zero_source is not None:
+                    out[field] = 0
+                    out["sources_used"].setdefault(domain, fallback_zero_source)
+                else:
+                    out[field] = None
 
         out["source"] = out["sources_used"].get("daily_activity") or out["sources_used"].get("recovery") or candidates[0]["source"]
         merged_list.append(out)
@@ -371,7 +384,7 @@ def merge_activities_tracks(conn: sqlite3.Connection, primary_id: int, secondary
         return {"primary_id": primary_id, "secondary_id": secondary_id, "tracks_copied": 0, "already_merged": True}
 
     sec_tracks = conn.execute(
-        "SELECT * FROM activity_tracks WHERE activity_id = ? ORDER BY id ASC",
+        "SELECT * FROM activity_tracks WHERE activity_id = ? ORDER BY (merged_from_activity_id IS NOT NULL) ASC, id ASC",
         (secondary_id,),
     ).fetchall()
     copied = 0

@@ -204,8 +204,10 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
     state.segments.forEach((seg, idx) => {
       const pts = seg.coordinates;
       if (!pts.length) return;
-      if (idx === 0) coords.push(...pts);
-      else coords.push(...pts.slice(1));
+      const start = idx === 0 ? 0 : 1;
+      for (let i = start; i < pts.length; i++) {
+        coords.push(pts[i]);
+      }
     });
     return coords;
   }, [state.segments]);
@@ -798,16 +800,39 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
     const revSegs: RouteSegment[] = [];
     for (let i = 0; i < revAnchors.length - 1; i++) {
       const origSeg = state.segments[state.segments.length - 1 - i];
-      revSegs.push(
-        await buildSegmentBetween(
-          revAnchors[i],
-          revAnchors[i + 1],
-          origSeg?.mode || 'freehand',
-          origSeg?.control_point || null,
-        ),
-      );
+      const mode: SegmentMode = origSeg?.mode || 'freehand';
+      if ((mode === 'freehand' || mode === 'curve') && origSeg && origSeg.coordinates.length >= 2) {
+        const reversedCoords = origSeg.coordinates.slice().reverse();
+        revSegs.push({
+          ...origSeg,
+          id: uid('seg'),
+          from_anchor_id: revAnchors[i].id,
+          to_anchor_id: revAnchors[i + 1].id,
+          coordinates: reversedCoords,
+          distance_m: origSeg.distance_m || segmentDistance(reversedCoords),
+        });
+      } else {
+        revSegs.push(
+          await buildSegmentBetween(
+            revAnchors[i],
+            revAnchors[i + 1],
+            mode,
+            origSeg?.control_point || null,
+          ),
+        );
+      }
     }
     commitState({ anchors: revAnchors, segments: revSegs });
+    if (elevationProfile.length > 1) {
+      const totalDist = elevationProfile[elevationProfile.length - 1].dist_m;
+      setElevationProfile(
+        elevationProfile
+          .slice()
+          .reverse()
+          .map((p) => ({ ...p, dist_m: Number(Math.max(0, totalDist - p.dist_m).toFixed(1)) })),
+      );
+      setElevStats((prev) => ({ gain: prev.loss, loss: prev.gain }));
+    }
   };
 
   const handleSaveRoute = async () => {

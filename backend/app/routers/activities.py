@@ -91,7 +91,7 @@ def get_activity_detail(
         if not act:
             raise api_error(404, "ACTIVITY_NOT_FOUND", "Activity not found.")
         track_rows = conn.execute(
-            "SELECT * FROM activity_tracks WHERE activity_id = ? ORDER BY id ASC",
+            "SELECT * FROM activity_tracks WHERE activity_id = ? ORDER BY (merged_from_activity_id IS NOT NULL) ASC, id ASC",
             (activity_id,),
         ).fetchall()
         priv_row = conn.execute("SELECT value FROM app_settings WHERE key = 'privacy_settings'").fetchone()
@@ -275,7 +275,7 @@ async def correct_activity(activity_id: int, req: CorrectionRequest) -> dict[str
         if not act:
             raise api_error(404, "ACTIVITY_NOT_FOUND", "Activity not found.")
         track_rows = conn.execute(
-            "SELECT * FROM activity_tracks WHERE activity_id = ? ORDER BY id ASC",
+            "SELECT * FROM activity_tracks WHERE activity_id = ? ORDER BY (merged_from_activity_id IS NOT NULL) ASC, id ASC",
             (activity_id,),
         ).fetchall()
         priv_row = conn.execute("SELECT value FROM app_settings WHERE key = 'privacy_settings'").fetchone()
@@ -401,7 +401,7 @@ async def correct_activity(activity_id: int, req: CorrectionRequest) -> dict[str
 def compute_segment_stats(activity_id: int, req: SegmentStatsRequest) -> dict[str, Any]:
     with get_conn() as conn:
         tracks = conn.execute(
-            "SELECT points_json, snapped_points_json FROM activity_tracks WHERE activity_id = ? ORDER BY id ASC",
+            "SELECT points_json, snapped_points_json FROM activity_tracks WHERE activity_id = ? ORDER BY (merged_from_activity_id IS NOT NULL) ASC, id ASC",
             (activity_id,),
         ).fetchall()
     if not tracks or req.track_index >= len(tracks):

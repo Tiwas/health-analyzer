@@ -113,12 +113,74 @@ def test_upsert_activity_preserves_name_resets_corrections_and_retains_merged_tr
         assert row["elevation_provider"] is None
 
         tracks = conn.execute(
-            "SELECT track_name, merged_from_activity_id FROM activity_tracks WHERE activity_id = ? ORDER BY id",
+            "SELECT track_name, merged_from_activity_id FROM activity_tracks WHERE activity_id = ? ORDER BY id ASC",
             (act_id,),
         ).fetchall()
         assert len(tracks) == 2
-        names = {t["track_name"] for t in tracks}
-        assert names == {"Fenix HR", "Handler Updated"}
+        # Own tracks must always remain ordered before retained merged tracks
+        assert tracks[0]["track_name"] == "Handler Updated"
+        assert tracks[0]["merged_from_activity_id"] is None
+        assert tracks[1]["track_name"] == "Fenix HR"
+        assert tracks[1]["merged_from_activity_id"] == other_id
+
+
+def test_upsert_activity_preserves_fit_device_details_on_metadata_only_resync(tmp_path: Path) -> None:
+    """Metadata-only Garmin resyncs without FIT files must not overwrite FIT-derived device info."""
+    db_file = tmp_path / "test_p6_device.db"
+    os.environ["DATABASE_URL"] = f"sqlite:///{db_file}"
+
+    import app.config as cfg_mod
+    import app.db as db_mod
+
+    importlib.reload(cfg_mod)
+    importlib.reload(db_mod)
+    db_mod.init_db()
+
+    with db_mod.get_conn() as conn:
+        act_id = db_mod.upsert_activity(
+            conn,
+            external_id="garmin_999",
+            source="garmin_api",
+            device_name="Garmin Alpha 300i",
+            device_type="alpha",
+            name="Skogstur",
+            activity_type="hunting_dog_track",
+            start_time="2026-10-02T08:00:00+00:00",
+            has_gps=True,
+        )
+        # Second incremental sync skips FIT download -> fallback numeric deviceId & watch type
+        db_mod.upsert_activity(
+            conn,
+            external_id="garmin_999",
+            source="garmin_api",
+            device_name="3412345678",
+            device_type="watch",
+            name="Skogstur",
+            activity_type="hunting_dog_track",
+            start_time="2026-10-02T08:00:00+00:00",
+            has_gps=False,
+            preserve_device_on_update=True,
+        )
+        row = conn.execute("SELECT device_name, device_type FROM activities WHERE id = ?", (act_id,)).fetchone()
+        assert row["device_name"] == "Garmin Alpha 300i"
+        assert row["device_type"] == "alpha"
+
+
+def test_merge_daily_health_preserves_explicit_zero_steps_and_distinguishes_missing() -> None:
+    """Explicit steps=0 is kept when no source has >0, positive wins over 0, missing stays None."""
+    from app.services.priority import DEFAULT_PRIORITIES, merge_daily_health_rows
+
+    rows = [
+        {"date": "2026-10-01", "source": "garmin_api", "steps": 0, "step_goal": 10000},
+        {"date": "2026-10-02", "source": "garmin_api", "steps": 0, "step_goal": 10000},
+        {"date": "2026-10-02", "source": "oura", "steps": 6400, "step_goal": None},
+        {"date": "2026-10-03", "source": "oura", "steps": None, "step_goal": None, "hrv_ms": 52.0},
+    ]
+    merged = {r["date"]: r for r in merge_daily_health_rows(rows, DEFAULT_PRIORITIES)}
+    assert merged["2026-10-01"]["steps"] == 0
+    assert merged["2026-10-02"]["steps"] == 6400
+    assert merged["2026-10-03"]["steps"] is None
+    assert merged["2026-10-03"]["step_goal"] is None
 
 
 def test_parsers_emit_consistent_summary_schema() -> None:

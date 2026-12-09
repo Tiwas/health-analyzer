@@ -380,11 +380,15 @@ def upsert_activity(
     elevation_provider: str | None = None,
     raw_metadata: dict[str, Any] | None = None,
     preserve_name_on_update: bool = False,
+    preserve_device_on_update: bool = False,
     reset_corrections_on_update: bool = False,
 ) -> int:
     """Insert or update an activity row cleanly without losing merged tracks or manual edits."""
     existing = (
-        conn.execute("SELECT id, name, raw_metadata_json FROM activities WHERE external_id = ?", (external_id,)).fetchone()
+        conn.execute(
+            "SELECT id, name, device_name, device_type, raw_metadata_json FROM activities WHERE external_id = ?",
+            (external_id,),
+        ).fetchone()
         if external_id
         else None
     )
@@ -398,6 +402,8 @@ def upsert_activity(
         )
         gps_int = 1 if (has_gps or has_retained) else 0
         eff_name = existing["name"] if preserve_name_on_update else name
+        eff_device_name = (existing["device_name"] or device_name) if preserve_device_on_update else device_name
+        eff_device_type = (existing["device_type"] or device_type) if preserve_device_on_update else device_type
         eff_meta = meta_json if raw_metadata is not None else (existing["raw_metadata_json"] or "{}")
         if reset_corrections_on_update:
             conn.execute(
@@ -413,8 +419,8 @@ def upsert_activity(
                 WHERE id = ?
                 """,
                 (
-                    device_name,
-                    device_type,
+                    eff_device_name,
+                    eff_device_type,
                     eff_name,
                     activity_type,
                     start_time,
@@ -448,8 +454,8 @@ def upsert_activity(
                 WHERE id = ?
                 """,
                 (
-                    device_name,
-                    device_type,
+                    eff_device_name,
+                    eff_device_type,
                     eff_name,
                     activity_type,
                     start_time,
@@ -523,11 +529,18 @@ def replace_own_activity_tracks(
     activity_id: int,
     tracks: list[dict[str, Any]],
 ) -> None:
-    """Replace an activity's own tracks while preserving merged-in tracks from other activities."""
-    conn.execute(
-        "DELETE FROM activity_tracks WHERE activity_id = ? AND merged_from_activity_id IS NULL",
+    """Replace an activity's own tracks while preserving merged-in tracks after own tracks."""
+    retained_merged = conn.execute(
+        """
+        SELECT track_name, track_role, color, points_json, snapped_points_json,
+               waypoints_json, stats_json, merged_from_activity_id
+        FROM activity_tracks
+        WHERE activity_id = ? AND merged_from_activity_id IS NOT NULL
+        ORDER BY id ASC
+        """,
         (activity_id,),
-    )
+    ).fetchall()
+    conn.execute("DELETE FROM activity_tracks WHERE activity_id = ?", (activity_id,))
     for trk in tracks:
         conn.execute(
             """
@@ -543,5 +556,25 @@ def replace_own_activity_tracks(
                 json.dumps(trk["points"]),
                 json.dumps(trk.get("waypoints", [])),
                 json.dumps(trk.get("stats", {})),
+            ),
+        )
+    for row in retained_merged:
+        conn.execute(
+            """
+            INSERT INTO activity_tracks (
+                activity_id, track_name, track_role, color, points_json, snapped_points_json,
+                waypoints_json, stats_json, merged_from_activity_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                activity_id,
+                row["track_name"],
+                row["track_role"],
+                row["color"],
+                row["points_json"],
+                row["snapped_points_json"],
+                row["waypoints_json"],
+                row["stats_json"],
+                row["merged_from_activity_id"],
             ),
         )

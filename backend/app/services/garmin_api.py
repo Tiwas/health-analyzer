@@ -555,6 +555,7 @@ class GarminPersonalApiService:
                 training_effect_anaerobic=item.get("anaerobicTrainingEffect"),
                 has_gps=bool(tracks),
                 raw_metadata=item,
+                preserve_device_on_update=(parsed_fit is None),
             )
             if tracks:
                 replace_own_activity_tracks(conn, act_id, tracks)
