@@ -573,9 +573,10 @@ def _parse_kml_document(raw: bytes, filename: str = "upload.kml") -> tuple[dict[
                     "stats": stats,
                 })
 
-        # Fallback: folder has only timestamped Point Placemarks and no LineString/gx:Track
-        if len(tracks_out) == group_tracks_start and len(timed_points) >= 2:
-            ordered = sorted(timed_points, key=lambda p: p["time"])
+        # Fallback: reconstruct track only from generic/unnamed trackpoint sequences, never from named POI waypoints
+        trackpoint_timed = [p for p in timed_points if p["symbol"] == "trackpoint"]
+        if len(tracks_out) == group_tracks_start and len(trackpoint_timed) >= 2:
+            ordered = sorted(trackpoint_timed, key=lambda p: p["time"])
             pts = []
             for p in ordered:
                 p["_consumed"] = True

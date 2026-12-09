@@ -202,3 +202,36 @@ def test_parse_kmz_retains_waypoints_from_trackless_kml():
     parsed = parse_activity_file(buf.getvalue(), "split.kmz")
     assert len(parsed["tracks"]) == 1
     assert any(w["name"] == "Camp" for w in parsed["tracks"][0]["waypoints"])
+
+
+def test_parse_kml_does_not_turn_timestamped_poi_folder_into_track():
+    kml = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <kml xmlns="http://www.opengis.net/kml/2.2">
+      <Document>
+        <Folder>
+          <name>Waypoints</name>
+          <Placemark>
+            <name>Parking</name>
+            <TimeStamp><when>2026-09-10T04:00:00Z</when></TimeStamp>
+            <Point><coordinates>10.420,59.830,100</coordinates></Point>
+          </Placemark>
+          <Placemark>
+            <name>Summit</name>
+            <TimeStamp><when>2026-09-10T05:30:00Z</when></TimeStamp>
+            <Point><coordinates>10.450,59.850,450</coordinates></Point>
+          </Placemark>
+        </Folder>
+        <Folder>
+          <name>Recorded Route</name>
+          <Placemark>
+            <name>Main Track</name>
+            <LineString><coordinates>10.420,59.830,100 10.435,59.840,280</coordinates></LineString>
+          </Placemark>
+        </Folder>
+      </Document>
+    </kml>"""
+    parsed = parse_kml_bytes(kml, "poi_first.kml")
+    assert len(parsed["tracks"]) == 1
+    assert parsed["tracks"][0]["track_name"] == "Main Track"
+    wpt_names = {w["name"] for w in parsed["tracks"][0]["waypoints"]}
+    assert {"Parking", "Summit"} <= wpt_names

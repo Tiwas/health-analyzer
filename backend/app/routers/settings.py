@@ -94,32 +94,37 @@ def scan_alpha_folder(force: bool = False) -> dict[str, Any]:
         ext_id = f"folder_{path.name}"
         with get_conn() as conn:
             exists = conn.execute(
-                "SELECT id, duration_sec, avg_speed_mps FROM activities WHERE external_id = ?",
+                "SELECT id, duration_sec, avg_speed_mps, has_gps FROM activities WHERE external_id = ?",
                 (ext_id,),
             ).fetchone()
-            if exists and not force and (exists["duration_sec"] or 0.0) > 0:
+            if exists and not force and (exists["duration_sec"] or 0.0) > 0 and (exists["has_gps"] or 0) == 1:
                 skipped.append(path.name)
                 continue
         try:
             parsed = parse_activity_file(path.read_bytes(), path.name)
             with get_conn() as conn:
                 if exists:
-                    # Re-parse upgrade when forced or previously imported without timestamps/speeds
-                    if not force and (parsed.get("duration_sec") or 0.0) <= (exists["duration_sec"] or 0.0):
+                    # Re-parse upgrade when forced or previously imported without GPS tracks or timestamps/speeds
+                    gains_gps = bool(parsed.get("has_gps")) and not bool(exists["has_gps"])
+                    if not force and not gains_gps and (parsed.get("duration_sec") or 0.0) <= (exists["duration_sec"] or 0.0):
                         skipped.append(path.name)
                         continue
                     act_id = exists["id"]
                     conn.execute(
                         """
                         UPDATE activities SET
+                            device_name = ?, device_type = ?, activity_type = ?,
                             start_time = ?, duration_sec = ?, moving_duration_sec = ?,
                             distance_m = ?, elevation_gain_m = ?, elevation_loss_m = ?,
-                            avg_speed_mps = ?, max_speed_mps = ?,
+                            avg_speed_mps = ?, max_speed_mps = ?, has_gps = ?,
                             corrected_gain_m = NULL, corrected_loss_m = NULL,
                             is_elevation_corrected = 0, is_snapped = 0
                         WHERE id = ?
                         """,
                         (
+                            parsed.get("device_name", "Garmin Alpha"),
+                            parsed.get("device_type", "alpha"),
+                            parsed.get("activity_type", "hunting_dog_track"),
                             parsed["start_time"],
                             parsed.get("duration_sec", 0.0),
                             parsed.get("moving_duration_sec", 0.0),
@@ -128,6 +133,7 @@ def scan_alpha_folder(force: bool = False) -> dict[str, Any]:
                             parsed.get("elevation_loss_m", 0.0),
                             parsed.get("avg_speed_mps", 0.0),
                             parsed.get("max_speed_mps", 0.0),
+                            1 if parsed.get("has_gps") else 0,
                             act_id,
                         ),
                     )
