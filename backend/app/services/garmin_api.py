@@ -463,7 +463,11 @@ class GarminPersonalApiService:
                     avg_spo2 = COALESCE(excluded.avg_spo2, sleep_records.avg_spo2),
                     avg_respiration = COALESCE(excluded.avg_respiration, sleep_records.avg_respiration),
                     restless_moments = COALESCE(excluded.restless_moments, sleep_records.restless_moments),
-                    stages_json = excluded.stages_json
+                    stages_json = CASE
+                        WHEN excluded.stages_json IN ('', '[]') AND sleep_records.stages_json NOT IN ('', '[]')
+                        THEN sleep_records.stages_json
+                        ELSE excluded.stages_json
+                    END
                 """,
                 (
                     d_str,
@@ -509,6 +513,10 @@ class GarminPersonalApiService:
             existing = conn.execute("SELECT id FROM activities WHERE external_id = ?", (ext_id,)).fetchone()
             if existing:
                 act_id = existing["id"]
+                has_retained_tracks = bool(
+                    conn.execute("SELECT 1 FROM activity_tracks WHERE activity_id = ? LIMIT 1", (act_id,)).fetchone()
+                )
+                has_gps = 1 if (tracks or has_retained_tracks) else 0
                 conn.execute(
                     """
                     UPDATE activities SET
@@ -532,7 +540,7 @@ class GarminPersonalApiService:
                         item.get("averageHR"),
                         item.get("maxHR"),
                         item.get("calories"),
-                        1 if tracks else 0,
+                        has_gps,
                         act_id,
                     ),
                 )

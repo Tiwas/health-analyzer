@@ -114,7 +114,9 @@ def scan_alpha_folder(force: bool = False) -> dict[str, Any]:
                         UPDATE activities SET
                             start_time = ?, duration_sec = ?, moving_duration_sec = ?,
                             distance_m = ?, elevation_gain_m = ?, elevation_loss_m = ?,
-                            avg_speed_mps = ?, max_speed_mps = ?
+                            avg_speed_mps = ?, max_speed_mps = ?,
+                            corrected_gain_m = NULL, corrected_loss_m = NULL,
+                            is_elevation_corrected = 0, is_snapped = 0
                         WHERE id = ?
                         """,
                         (

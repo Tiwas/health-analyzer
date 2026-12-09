@@ -154,3 +154,51 @@ def test_parse_explore_folder_point_timestamps_merged_into_linestring():
     # Generic unnamed trackpoints merged into the track are not duplicated as waypoints; named POIs remain
     assert len(trk["waypoints"]) == 1
     assert trk["waypoints"][0]["name"] == "Slipp"
+
+
+def test_parse_kml_preserves_top_level_and_folder_track_order():
+    kml = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <kml xmlns="http://www.opengis.net/kml/2.2">
+      <Document>
+        <Placemark>
+          <name>Handler Track</name>
+          <LineString><coordinates>10.55,61.26,860 10.56,61.27,910</coordinates></LineString>
+        </Placemark>
+        <Folder>
+          <name>Dogs</name>
+          <Placemark>
+            <name>Birk Dog</name>
+            <LineString><coordinates>10.55,61.26,860 10.57,61.28,940</coordinates></LineString>
+          </Placemark>
+        </Folder>
+      </Document>
+    </kml>"""
+    parsed = parse_kml_bytes(kml, "order.kml")
+    assert [t["track_name"] for t in parsed["tracks"]] == ["Handler Track", "Birk Dog"]
+
+
+def test_parse_kmz_retains_waypoints_from_trackless_kml():
+    track_kml = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <kml xmlns="http://www.opengis.net/kml/2.2">
+      <Document>
+        <Placemark>
+          <name>Main</name>
+          <LineString><coordinates>10.55,61.26,860 10.56,61.27,910</coordinates></LineString>
+        </Placemark>
+      </Document>
+    </kml>"""
+    wpt_kml = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <kml xmlns="http://www.opengis.net/kml/2.2">
+      <Document>
+        <Placemark><name>Camp</name><Point><coordinates>10.55,61.26,860</coordinates></Point></Placemark>
+      </Document>
+    </kml>"""
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("doc.kml", track_kml)
+        zf.writestr("waypoints.kml", wpt_kml)
+
+    parsed = parse_activity_file(buf.getvalue(), "split.kmz")
+    assert len(parsed["tracks"]) == 1
+    assert any(w["name"] == "Camp" for w in parsed["tracks"][0]["waypoints"])

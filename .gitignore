@@ -33,3 +33,19 @@ Thumbs.db
 
 # Local launcher script
 start_dashboard.bat
+
+# AI agent instructions & config (local only, never published)
+CLAUDE.md
+CLAUDE.local.md
+AGENTS.md
+AGENT.md
+GEMINI.md
+.claude/
+.agents/
+.cursor/
+.cursorrules
+.windsurfrules
+.clinerules
+.github/copilot-instructions.md
+.github/instructions/
+.github/prompts/

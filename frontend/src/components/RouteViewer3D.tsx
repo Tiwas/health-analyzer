@@ -429,6 +429,7 @@ export function RouteViewer3D({
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const cursorMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const labelMarkersRef = useRef<maplibregl.Marker[]>([]);
   const popupRef = useRef<maplibregl.Popup | null>(null);
   const styleReadyRef = useRef(false);
   const [styleTick, setStyleTick] = useState(0);
@@ -474,12 +475,22 @@ export function RouteViewer3D({
   }, [activeId, privacyMode]);
 
   const primaryTrack = detail?.tracks.find((trk) => !hiddenTracks[trk.id]) ?? detail?.tracks[0];
+  const primaryTrackIdx = Math.max(
+    0,
+    detail?.tracks.findIndex((trk) => trk.id === primaryTrack?.id) ?? 0,
+  );
   const primaryPoints = useMemo(() => {
     if (!primaryTrack) return [];
     return useSnapped && primaryTrack.snapped_points
       ? primaryTrack.snapped_points
       : primaryTrack.points;
   }, [primaryTrack, useSnapped]);
+
+  useEffect(() => {
+    setSegStart(0);
+    setSegEnd(Math.max(0, primaryPoints.length - 1));
+    setSegStats(null);
+  }, [primaryTrack?.id, primaryPoints.length]);
 
   const fitToBounds = (
     bounds: maplibregl.LngLatBounds | null,
@@ -601,6 +612,8 @@ export function RouteViewer3D({
       styleReadyRef.current = false;
       popup.remove();
       popupRef.current = null;
+      labelMarkersRef.current.forEach((m) => m.remove());
+      labelMarkersRef.current = [];
       cursorMarkerRef.current?.remove();
       map.remove();
       mapRef.current = null;
@@ -664,6 +677,8 @@ export function RouteViewer3D({
     }
 
     popupRef.current?.remove();
+    labelMarkersRef.current.forEach((m) => m.remove());
+    labelMarkersRef.current = [];
 
     const bounds = new maplibregl.LngLatBounds();
     const fallbackBounds = new maplibregl.LngLatBounds();
@@ -855,24 +870,26 @@ export function RouteViewer3D({
           'circle-opacity': 0.94,
         },
       });
-      map.addLayer({
-        id: 'track-wpts-labels',
-        type: 'symbol',
-        source: 'track-wpts-src',
-        filter: ['==', ['get', 'showLabel'], true],
-        layout: {
-          'text-field': ['get', 'label'],
-          'text-size': 11,
-          'text-offset': [0, -1.2],
-          'text-anchor': 'bottom',
-          'text-allow-overlap': false,
-        },
-        paint: {
-          'text-color': '#f8fafc',
-          'text-halo-color': '#0a0f14',
-          'text-halo-width': 1.5,
-        },
-      });
+
+      // Render compact DOM labels for up to 25 distinct named/dog/start/end points without needing external style glyphs
+      const labelFeatures = wptFeatures.filter((f) => f.properties.showLabel).slice(0, 25);
+      for (const feat of labelFeatures) {
+        const badge = document.createElement('div');
+        badge.style.padding = '1px 6px';
+        badge.style.borderRadius = '999px';
+        badge.style.background = 'rgba(10, 15, 20, 0.86)';
+        badge.style.border = `1.5px solid ${feat.properties.color}`;
+        badge.style.color = '#f8fafc';
+        badge.style.fontSize = '10.5px';
+        badge.style.fontWeight = '600';
+        badge.style.whiteSpace = 'nowrap';
+        badge.style.pointerEvents = 'none';
+        badge.textContent = feat.properties.label;
+        const m = new maplibregl.Marker({ element: badge, offset: [0, -14], opacityWhenCovered: 0.7 })
+          .setLngLat(feat.geometry.coordinates)
+          .addTo(map);
+        labelMarkersRef.current.push(m);
+      }
     }
 
     const targetBounds = hasCoord ? bounds : hasFallbackCoord ? fallbackBounds : null;
@@ -1055,7 +1072,7 @@ export function RouteViewer3D({
   const handleComputeSegment = async () => {
     if (!detail) return;
     const res = await api.getSegmentStats(detail.id, {
-      track_index: 0,
+      track_index: primaryTrackIdx,
       start_idx: segStart,
       end_idx: segEnd,
       use_snapped: useSnapped,

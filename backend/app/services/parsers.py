@@ -464,13 +464,19 @@ def _parse_kml_point_placemark(pm: ET.Element) -> dict[str, Any] | None:
 
 
 def _collect_kml_placemark_groups(root: ET.Element) -> list[list[ET.Element]]:
-    """Group Placemarks by enclosing Folder so Explore folder trackpoints match their LineString."""
+    """Group Placemarks by enclosing Folder in document order so track ordering is preserved."""
     groups: list[list[ET.Element]] = []
-    root_pms: list[ET.Element] = []
+    pending_non_folder: list[ET.Element] = []
+
+    def flush_pending() -> None:
+        if pending_non_folder:
+            groups.append(list(pending_non_folder))
+            pending_non_folder.clear()
 
     def walk(el: ET.Element, in_folder: bool) -> None:
         tag = _local_tag(el)
         if tag == "folder":
+            flush_pending()
             folder_pms = [c for c in el if _local_tag(c) == "placemark"]
             if folder_pms:
                 groups.append(folder_pms)
@@ -480,18 +486,17 @@ def _collect_kml_placemark_groups(root: ET.Element) -> list[list[ET.Element]]:
             return
         if tag == "placemark":
             if not in_folder:
-                root_pms.append(el)
+                pending_non_folder.append(el)
             return
         for c in el:
             walk(c, in_folder)
 
     walk(root, False)
-    if root_pms:
-        groups.append(root_pms)
+    flush_pending()
     return groups
 
 
-def parse_kml_bytes(raw: bytes, filename: str = "upload.kml") -> dict[str, Any]:
+def _parse_kml_document(raw: bytes, filename: str = "upload.kml") -> tuple[dict[str, Any], list[dict[str, Any]]]:
     root = ET.fromstring(raw.decode("utf-8", errors="replace"))
     tracks_out: list[dict[str, Any]] = []
     orphan_waypoints: list[dict[str, Any]] = []
@@ -616,24 +621,33 @@ def parse_kml_bytes(raw: bytes, filename: str = "upload.kml") -> dict[str, Any]:
 
     if tracks_out and orphan_waypoints:
         tracks_out[0]["waypoints"].extend(orphan_waypoints)
+        orphan_waypoints = []
 
     primary = tracks_out[0]["stats"] if tracks_out else {}
-    return {
-        "name": Path(filename).stem,
-        "activity_type": "hunting_dog_track" if len(tracks_out) > 1 else "hiking",
-        "device_name": "Garmin Explore KML",
-        "device_type": "alpha" if len(tracks_out) > 1 else "handheld",
-        "start_time": (earliest_time or datetime.now(timezone.utc)).isoformat(),
-        "duration_sec": primary.get("duration_sec", 0.0),
-        "moving_duration_sec": primary.get("moving_duration_sec", 0.0),
-        "distance_m": primary.get("distance_m", 0.0),
-        "elevation_gain_m": primary.get("elevation_gain_m", 0.0),
-        "elevation_loss_m": primary.get("elevation_loss_m", 0.0),
-        "avg_speed_mps": primary.get("avg_speed_mps", 0.0),
-        "max_speed_mps": primary.get("max_speed_mps", 0.0),
-        "has_gps": bool(tracks_out),
-        "tracks": tracks_out,
-    }
+    return (
+        {
+            "name": Path(filename).stem,
+            "activity_type": "hunting_dog_track" if len(tracks_out) > 1 else "hiking",
+            "device_name": "Garmin Explore KML",
+            "device_type": "alpha" if len(tracks_out) > 1 else "handheld",
+            "start_time": (earliest_time or datetime.now(timezone.utc)).isoformat(),
+            "duration_sec": primary.get("duration_sec", 0.0),
+            "moving_duration_sec": primary.get("moving_duration_sec", 0.0),
+            "distance_m": primary.get("distance_m", 0.0),
+            "elevation_gain_m": primary.get("elevation_gain_m", 0.0),
+            "elevation_loss_m": primary.get("elevation_loss_m", 0.0),
+            "avg_speed_mps": primary.get("avg_speed_mps", 0.0),
+            "max_speed_mps": primary.get("max_speed_mps", 0.0),
+            "has_gps": bool(tracks_out),
+            "tracks": tracks_out,
+        },
+        orphan_waypoints,
+    )
+
+
+def parse_kml_bytes(raw: bytes, filename: str = "upload.kml") -> dict[str, Any]:
+    parsed, _ = _parse_kml_document(raw, filename=filename)
+    return parsed
 
 
 def parse_kmz_bytes(raw: bytes, filename: str = "upload.kmz") -> dict[str, Any]:
@@ -647,11 +661,13 @@ def parse_kmz_bytes(raw: bytes, filename: str = "upload.kmz") -> dict[str, Any]:
             raise ValueError(f"Fant ingen KML-fil inni {filename}.")
 
         all_tracks: list[dict[str, Any]] = []
-        all_waypoints: list[dict[str, Any]] = []
+        all_orphan_waypoints: list[dict[str, Any]] = []
         earliest_start: datetime | None = None
 
         for kml_name in kml_names:
-            parsed = parse_kml_bytes(zf.read(kml_name), filename=filename)
+            parsed, unattached_wpts = _parse_kml_document(zf.read(kml_name), filename=filename)
+            if unattached_wpts:
+                all_orphan_waypoints.extend(unattached_wpts)
             if parsed["tracks"]:
                 for tr in parsed["tracks"]:
                     t_idx = len(all_tracks)
@@ -666,8 +682,8 @@ def parse_kmz_bytes(raw: bytes, filename: str = "upload.kmz") -> dict[str, Any]:
                 except ValueError:
                     pass
 
-    if all_tracks and all_waypoints:
-        all_tracks[0]["waypoints"] = all_waypoints
+    if all_tracks and all_orphan_waypoints:
+        all_tracks[0]["waypoints"].extend(all_orphan_waypoints)
 
     primary = all_tracks[0]["stats"] if all_tracks else {}
     return {
