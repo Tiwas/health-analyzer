@@ -239,3 +239,22 @@ def test_parsers_emit_consistent_summary_schema() -> None:
         assert set(parsed.keys()) == expected_keys
         assert isinstance(parsed["start_time_estimated"], bool)
         assert parsed["has_gps"] is True
+
+
+def test_kmz_without_timestamps_preserves_start_time_estimated() -> None:
+    """KMZ aggregating KML documents without timestamps must retain start_time_estimated=True."""
+    import io
+    import zipfile
+    from app.services.parsers import parse_kmz_bytes
+
+    kml = b"""<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document><Placemark><name>NoTimeTrack</name><LineString><coordinates>10.0,60.0,100 10.002,60.002,115</coordinates></LineString></Placemark></Document>
+</kml>"""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("doc.kml", kml)
+
+    parsed_kmz = parse_kmz_bytes(buf.getvalue(), "notime.kmz")
+    assert parsed_kmz["start_time_estimated"] is True
+    assert parsed_kmz["has_gps"] is True

@@ -761,7 +761,7 @@ def parse_kmz_bytes(raw: bytes, filename: str = "upload.kmz") -> dict[str, Any]:
                     tr["color"] = TRACK_PALETTE[t_idx % len(TRACK_PALETTE)]
                     tr["track_role"] = _detect_track_role(tr["track_name"], t_idx)
                     all_tracks.append(tr)
-            if parsed.get("start_time"):
+            if parsed.get("start_time") and not parsed.get("start_time_estimated"):
                 try:
                     dt = datetime.fromisoformat(parsed["start_time"].replace("Z", "+00:00"))
                     if earliest_start is None or dt < earliest_start:
