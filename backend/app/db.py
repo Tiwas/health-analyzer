@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
+import os
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
 
 from .config import settings
 
@@ -37,6 +39,9 @@ CREATE TABLE IF NOT EXISTS activities (
     has_gps INTEGER DEFAULT 0,
     is_snapped INTEGER DEFAULT 0,
     is_elevation_corrected INTEGER DEFAULT 0,
+    elevation_provider TEXT,
+    start_time_estimated INTEGER DEFAULT 0,
+    user_promoted_at TEXT,
     overlap_group_id TEXT,
     is_duplicate_hidden INTEGER DEFAULT 0,
     merged_from_ids_json TEXT DEFAULT '[]',
@@ -56,7 +61,8 @@ CREATE TABLE IF NOT EXISTS activity_tracks (
     points_json TEXT NOT NULL,
     snapped_points_json TEXT,
     waypoints_json TEXT DEFAULT '[]',
-    stats_json TEXT DEFAULT '{}'
+    stats_json TEXT DEFAULT '{}',
+    merged_from_activity_id INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_tracks_activity_id ON activity_tracks(activity_id);
@@ -138,6 +144,7 @@ CREATE TABLE IF NOT EXISTS planned_routes (
     elevation_gain_m REAL DEFAULT 0,
     elevation_loss_m REAL DEFAULT 0,
     estimated_duration_sec REAL DEFAULT 0,
+    is_demo INTEGER DEFAULT 0,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
@@ -163,8 +170,16 @@ CREATE TABLE IF NOT EXISTS app_settings (
 """
 
 
+def _restrict_db_permissions(db_path: Path) -> None:
+    if os.name == "posix" and db_path.exists():
+        os.chmod(db_path, 0o600)
+
+
 def _connect(db_path: Path) -> sqlite3.Connection:
+    newly_created = not db_path.exists()
     conn = sqlite3.connect(str(db_path), check_same_thread=False)
+    if newly_created:
+        _restrict_db_permissions(db_path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
     return conn
@@ -185,12 +200,23 @@ def _migrate_existing_tables(conn: sqlite3.Connection) -> None:
     # 1. activities new columns
     act_cols = set(_table_columns(conn, "activities"))
     for col, ddl in (
+        ("elevation_provider", "TEXT"),
+        ("start_time_estimated", "INTEGER DEFAULT 0"),
+        ("user_promoted_at", "TEXT"),
         ("overlap_group_id", "TEXT"),
         ("is_duplicate_hidden", "INTEGER DEFAULT 0"),
         ("merged_from_ids_json", "TEXT DEFAULT '[]'"),
     ):
         if col not in act_cols:
             conn.execute(f"ALTER TABLE activities ADD COLUMN {col} {ddl}")
+
+    trk_cols = set(_table_columns(conn, "activity_tracks"))
+    if "merged_from_activity_id" not in trk_cols:
+        conn.execute("ALTER TABLE activity_tracks ADD COLUMN merged_from_activity_id INTEGER")
+
+    route_cols = set(_table_columns(conn, "planned_routes"))
+    if "is_demo" not in route_cols:
+        conn.execute("ALTER TABLE planned_routes ADD COLUMN is_demo INTEGER DEFAULT 0")
 
     # 2. daily_health composite PK (date, source) + new columns
     dh_pk = _pk_columns(conn, "daily_health")
@@ -308,6 +334,7 @@ def init_db(db_path: Path | None = None) -> None:
         conn.executescript(SCHEMA_SQL)
         _migrate_existing_tables(conn)
         conn.commit()
+    _restrict_db_permissions(path)
 
 
 @contextmanager
@@ -319,3 +346,235 @@ def get_conn(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
         conn.commit()
     finally:
         conn.close()
+
+
+def upsert_activity(
+    conn: sqlite3.Connection,
+    *,
+    external_id: str | None,
+    source: str,
+    device_name: str,
+    device_type: str,
+    name: str,
+    activity_type: str,
+    start_time: str,
+    start_time_estimated: bool = False,
+    duration_sec: float = 0.0,
+    moving_duration_sec: float = 0.0,
+    distance_m: float = 0.0,
+    elevation_gain_m: float = 0.0,
+    elevation_loss_m: float = 0.0,
+    corrected_gain_m: float | None = None,
+    corrected_loss_m: float | None = None,
+    avg_speed_mps: float = 0.0,
+    max_speed_mps: float = 0.0,
+    avg_hr: int | None = None,
+    max_hr: int | None = None,
+    calories: int | None = None,
+    avg_cadence: float | None = None,
+    avg_power: float | None = None,
+    training_effect_aerobic: float | None = None,
+    training_effect_anaerobic: float | None = None,
+    has_gps: bool = False,
+    is_elevation_corrected: bool = False,
+    elevation_provider: str | None = None,
+    raw_metadata: dict[str, Any] | None = None,
+    preserve_name_on_update: bool = False,
+    preserve_device_on_update: bool = False,
+    reset_corrections_on_update: bool = False,
+) -> int:
+    """Insert or update an activity row cleanly without losing merged tracks or manual edits."""
+    existing = (
+        conn.execute(
+            "SELECT id, name, device_name, device_type, raw_metadata_json FROM activities WHERE external_id = ?",
+            (external_id,),
+        ).fetchone()
+        if external_id
+        else None
+    )
+    meta_json = json.dumps(raw_metadata) if raw_metadata is not None else "{}"
+    est_int = 1 if start_time_estimated else 0
+
+    if existing:
+        act_id = int(existing["id"])
+        has_retained = bool(
+            conn.execute("SELECT 1 FROM activity_tracks WHERE activity_id = ? LIMIT 1", (act_id,)).fetchone()
+        )
+        gps_int = 1 if (has_gps or has_retained) else 0
+        eff_name = existing["name"] if preserve_name_on_update else name
+        eff_device_name = (existing["device_name"] or device_name) if preserve_device_on_update else device_name
+        eff_device_type = (existing["device_type"] or device_type) if preserve_device_on_update else device_type
+        eff_meta = meta_json if raw_metadata is not None else (existing["raw_metadata_json"] or "{}")
+        if reset_corrections_on_update:
+            conn.execute(
+                """
+                UPDATE activities SET
+                    device_name = ?, device_type = ?, name = ?, activity_type = ?,
+                    start_time = ?, start_time_estimated = ?, duration_sec = ?, moving_duration_sec = ?,
+                    distance_m = ?, elevation_gain_m = ?, elevation_loss_m = ?,
+                    avg_speed_mps = ?, max_speed_mps = ?, has_gps = ?,
+                    corrected_gain_m = NULL, corrected_loss_m = NULL,
+                    is_elevation_corrected = 0, elevation_provider = NULL, is_snapped = 0,
+                    raw_metadata_json = ?
+                WHERE id = ?
+                """,
+                (
+                    eff_device_name,
+                    eff_device_type,
+                    eff_name,
+                    activity_type,
+                    start_time,
+                    est_int,
+                    duration_sec,
+                    moving_duration_sec,
+                    distance_m,
+                    elevation_gain_m,
+                    elevation_loss_m,
+                    avg_speed_mps,
+                    max_speed_mps,
+                    gps_int,
+                    eff_meta,
+                    act_id,
+                ),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE activities SET
+                    device_name = COALESCE(NULLIF(?, ''), device_name),
+                    device_type = ?, name = ?, activity_type = ?,
+                    start_time = ?, start_time_estimated = ?, duration_sec = ?, moving_duration_sec = ?,
+                    distance_m = ?, elevation_gain_m = ?, elevation_loss_m = ?,
+                    avg_speed_mps = ?, max_speed_mps = ?,
+                    avg_hr = COALESCE(?, avg_hr), max_hr = COALESCE(?, max_hr),
+                    calories = COALESCE(?, calories),
+                    avg_cadence = COALESCE(?, avg_cadence),
+                    avg_power = COALESCE(?, avg_power),
+                    has_gps = ?, raw_metadata_json = ?
+                WHERE id = ?
+                """,
+                (
+                    eff_device_name,
+                    eff_device_type,
+                    eff_name,
+                    activity_type,
+                    start_time,
+                    est_int,
+                    duration_sec,
+                    moving_duration_sec,
+                    distance_m,
+                    elevation_gain_m,
+                    elevation_loss_m,
+                    avg_speed_mps,
+                    max_speed_mps,
+                    avg_hr,
+                    max_hr,
+                    calories,
+                    avg_cadence,
+                    avg_power,
+                    gps_int,
+                    eff_meta,
+                    act_id,
+                ),
+            )
+        return act_id
+
+    cur = conn.execute(
+        """
+        INSERT INTO activities (
+            external_id, source, device_name, device_type, name, activity_type,
+            start_time, start_time_estimated, duration_sec, moving_duration_sec, distance_m,
+            elevation_gain_m, elevation_loss_m, corrected_gain_m, corrected_loss_m,
+            avg_speed_mps, max_speed_mps, avg_hr, max_hr, calories, avg_cadence, avg_power,
+            training_effect_aerobic, training_effect_anaerobic,
+            has_gps, is_elevation_corrected, elevation_provider, raw_metadata_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            external_id,
+            source,
+            device_name,
+            device_type,
+            name,
+            activity_type,
+            start_time,
+            est_int,
+            duration_sec,
+            moving_duration_sec,
+            distance_m,
+            elevation_gain_m,
+            elevation_loss_m,
+            corrected_gain_m,
+            corrected_loss_m,
+            avg_speed_mps,
+            max_speed_mps,
+            avg_hr,
+            max_hr,
+            calories,
+            avg_cadence,
+            avg_power,
+            training_effect_aerobic,
+            training_effect_anaerobic,
+            1 if has_gps else 0,
+            1 if is_elevation_corrected else 0,
+            elevation_provider,
+            meta_json,
+        ),
+    )
+    return int(cur.lastrowid)
+
+
+def replace_own_activity_tracks(
+    conn: sqlite3.Connection,
+    activity_id: int,
+    tracks: list[dict[str, Any]],
+) -> None:
+    """Replace an activity's own tracks while preserving merged-in tracks after own tracks."""
+    retained_merged = conn.execute(
+        """
+        SELECT track_name, track_role, color, points_json, snapped_points_json,
+               waypoints_json, stats_json, merged_from_activity_id
+        FROM activity_tracks
+        WHERE activity_id = ? AND merged_from_activity_id IS NOT NULL
+        ORDER BY id ASC
+        """,
+        (activity_id,),
+    ).fetchall()
+    conn.execute("DELETE FROM activity_tracks WHERE activity_id = ?", (activity_id,))
+    for trk in tracks:
+        conn.execute(
+            """
+            INSERT INTO activity_tracks (
+                activity_id, track_name, track_role, color, points_json, waypoints_json, stats_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                activity_id,
+                trk["track_name"],
+                trk.get("track_role", "primary"),
+                trk.get("color", "#22c55e"),
+                json.dumps(trk["points"]),
+                json.dumps(trk.get("waypoints", [])),
+                json.dumps(trk.get("stats", {})),
+            ),
+        )
+    for row in retained_merged:
+        conn.execute(
+            """
+            INSERT INTO activity_tracks (
+                activity_id, track_name, track_role, color, points_json, snapped_points_json,
+                waypoints_json, stats_json, merged_from_activity_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                activity_id,
+                row["track_name"],
+                row["track_role"],
+                row["color"],
+                row["points_json"],
+                row["snapped_points_json"],
+                row["waypoints_json"],
+                row["stats_json"],
+                row["merged_from_activity_id"],
+            ),
+        )

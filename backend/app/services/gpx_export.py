@@ -34,6 +34,8 @@ def export_route_to_gpx(
     track = gpxpy.gpx.GPXTrack(name=name)
     segment = gpxpy.gpx.GPXTrackSegment()
     for pt in coordinates:
+        if len(pt) < 2:
+            continue
         lon, lat = float(pt[0]), float(pt[1])
         ele = float(pt[2]) if len(pt) > 2 and pt[2] is not None else None
         segment.points.append(gpxpy.gpx.GPXTrackPoint(latitude=lat, longitude=lon, elevation=ele))

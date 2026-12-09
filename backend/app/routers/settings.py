@@ -3,15 +3,18 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
+from starlette.concurrency import run_in_threadpool
 
-from ..config import settings
-from ..db import get_conn
+from .. import config
+from ..db import get_conn, replace_own_activity_tracks, upsert_activity
+from ..errors import api_error
 from ..models import ApiKeyUpdateIn, PrivacySettingsIn, SyncRequest
 from ..services.garmin_api import GarminPersonalApiService
 from ..services.parsers import parse_activity_file
-from ..services.priority import get_source_priorities, save_source_priorities
+from ..services.priority import detect_and_resolve_overlaps, get_source_priorities, save_source_priorities
 from ..services.sample_data import clear_demo_data, has_demo_data, seed_demo_data_if_empty
+from .providers import _get_sync_lock
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
@@ -40,8 +43,8 @@ def get_status() -> dict[str, Any]:
         "garmin_api_key_masked": _mask_key(svc.api_key),
         "garmin_api_base_url": svc.base_url,
         "last_sync_at": last_sync_row["value"] if last_sync_row else None,
-        "alpha_import_dir": str(settings.alpha_dir_path),
-        "valhalla_base_url": settings.valhalla_base_url,
+        "alpha_import_dir": str(config.settings.alpha_dir_path),
+        "valhalla_base_url": config.settings.valhalla_base_url,
         "activities_count": act_count,
         "alpha_activities_count": alpha_count,
         "has_demo_data": demo_active,
@@ -70,83 +73,92 @@ def save_api_key(body: ApiKeyUpdateIn) -> dict[str, Any]:
 async def trigger_garmin_sync(req: SyncRequest) -> dict[str, Any]:
     svc = GarminPersonalApiService()
     if not svc.is_configured():
-        raise HTTPException(
-            status_code=400,
-            detail="Garmin Personal API-nøkkel er ikke konfigurert. Hent nøkkel fra Garmin Connect Web -> Kontoinnstillinger -> Personal API Key.",
+        raise api_error(
+            400,
+            "GARMIN_KEY_NOT_CONFIGURED",
+            "Garmin Personal API key is not configured.",
         )
-    try:
-        result = await svc.sync_recent_data(days_back=req.days_back, include_fit_files=req.include_fit_files)
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Garmin-synkronisering feilet: {exc}") from exc
+    lock = _get_sync_lock("garmin")
+    if lock.locked():
+        raise api_error(409, "SYNC_ALREADY_RUNNING", "Sync for garmin is already in progress.", provider="garmin")
+    async with lock:
+        try:
+            result = await svc.sync_recent_data(days_back=req.days_back, include_fit_files=req.include_fit_files)
+        except Exception as exc:
+            raise api_error(502, "GARMIN_SYNC_FAILED", f"Garmin sync failed: {exc}", reason=str(exc)) from exc
     return result
 
 
 @router.post("/scan-alpha-folder")
-def scan_alpha_folder() -> dict[str, Any]:
-    alpha_dir = settings.alpha_dir_path
+async def scan_alpha_folder(force: bool = False) -> dict[str, Any]:
+    alpha_dir = config.settings.alpha_dir_path
+    max_upload_mb = config.settings.max_upload_mb
+    max_bytes = max(1, max_upload_mb) * 1024 * 1024
     imported: list[str] = []
     skipped: list[str] = []
     errors: list[str] = []
+    warnings: list[str] = []
 
     for path in sorted(alpha_dir.iterdir()):
-        if not path.is_file() or path.suffix.lower() not in (".gpx", ".fit", ".kml"):
+        if not path.is_file() or path.suffix.lower() not in (".gpx", ".fit", ".kml", ".kmz", ".tcx"):
+            continue
+        if path.stat().st_size > max_bytes:
+            errors.append(f"{path.name}: Filen overskrider maks størrelse ({max_upload_mb} MB).")
             continue
         ext_id = f"folder_{path.name}"
         with get_conn() as conn:
-            exists = conn.execute("SELECT id FROM activities WHERE external_id = ?", (ext_id,)).fetchone()
-            if exists:
+            exists = conn.execute(
+                "SELECT id, duration_sec, avg_speed_mps, has_gps FROM activities WHERE external_id = ?",
+                (ext_id,),
+            ).fetchone()
+            if exists and not force and (exists["duration_sec"] or 0.0) > 0 and (exists["has_gps"] or 0) == 1:
                 skipped.append(path.name)
                 continue
         try:
-            parsed = parse_activity_file(path.read_bytes(), path.name)
+            parsed = await run_in_threadpool(parse_activity_file, path.read_bytes(), path.name)
             with get_conn() as conn:
-                cur = conn.execute(
-                    """
-                    INSERT INTO activities (
-                        external_id, source, device_name, device_type, name, activity_type,
-                        start_time, duration_sec, moving_duration_sec, distance_m,
-                        elevation_gain_m, elevation_loss_m, avg_speed_mps, max_speed_mps,
-                        avg_hr, max_hr, has_gps
-                    ) VALUES (?, 'alpha_gpx', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        ext_id,
-                        parsed.get("device_name", "Garmin Alpha"),
-                        parsed.get("device_type", "alpha"),
-                        parsed["name"],
-                        parsed.get("activity_type", "hunting_dog_track"),
-                        parsed["start_time"],
-                        parsed.get("duration_sec", 0.0),
-                        parsed.get("moving_duration_sec", 0.0),
-                        parsed.get("distance_m", 0.0),
-                        parsed.get("elevation_gain_m", 0.0),
-                        parsed.get("elevation_loss_m", 0.0),
-                        parsed.get("avg_speed_mps", 0.0),
-                        parsed.get("max_speed_mps", 0.0),
-                        parsed.get("avg_hr"),
-                        parsed.get("max_hr"),
-                        1 if parsed.get("has_gps") else 0,
-                    ),
+                if exists:
+                    # Re-parse upgrade when forced or previously imported without GPS tracks or timestamps/speeds
+                    gains_gps = bool(parsed.get("has_gps")) and not bool(exists["has_gps"])
+                    if not force and not gains_gps and (parsed.get("duration_sec") or 0.0) <= (exists["duration_sec"] or 0.0):
+                        skipped.append(path.name)
+                        continue
+                start_estimated = bool(parsed.get("start_time_estimated"))
+                if start_estimated:
+                    warnings.append(f"{path.name}: mangler starttid – estimert tid brukt.")
+                act_id = upsert_activity(
+                    conn,
+                    external_id=ext_id,
+                    source="alpha_gpx",
+                    device_name=parsed.get("device_name", "Garmin Alpha"),
+                    device_type=parsed.get("device_type", "alpha"),
+                    name=parsed["name"],
+                    activity_type=parsed.get("activity_type", "hunting_dog_track"),
+                    start_time=parsed["start_time"],
+                    start_time_estimated=start_estimated,
+                    duration_sec=parsed.get("duration_sec", 0.0),
+                    moving_duration_sec=parsed.get("moving_duration_sec", 0.0),
+                    distance_m=parsed.get("distance_m", 0.0),
+                    elevation_gain_m=parsed.get("elevation_gain_m", 0.0),
+                    elevation_loss_m=parsed.get("elevation_loss_m", 0.0),
+                    avg_speed_mps=parsed.get("avg_speed_mps", 0.0),
+                    max_speed_mps=parsed.get("max_speed_mps", 0.0),
+                    avg_hr=parsed.get("avg_hr"),
+                    max_hr=parsed.get("max_hr"),
+                    has_gps=bool(parsed.get("has_gps")),
+                    preserve_name_on_update=True,
+                    reset_corrections_on_update=bool(exists),
                 )
-                act_id = cur.lastrowid
-                for trk in parsed.get("tracks", []):
-                    conn.execute(
-                        "INSERT INTO activity_tracks (activity_id, track_name, track_role, color, points_json, waypoints_json, stats_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                        (
-                            act_id,
-                            trk["track_name"],
-                            trk["track_role"],
-                            trk["color"],
-                            json.dumps(trk["points"]),
-                            json.dumps(trk.get("waypoints", [])),
-                            json.dumps(trk.get("stats", {})),
-                        ),
-                    )
+                replace_own_activity_tracks(conn, act_id, parsed.get("tracks", []))
             imported.append(path.name)
         except Exception as exc:
             errors.append(f"{path.name}: {exc}")
 
-    return {"folder": str(alpha_dir), "imported": imported, "skipped": skipped, "errors": errors}
+    if imported:
+        with get_conn() as conn:
+            detect_and_resolve_overlaps(conn)
+
+    return {"folder": str(alpha_dir), "imported": imported, "skipped": skipped, "errors": errors, "warnings": warnings}
 
 
 @router.post("/privacy")

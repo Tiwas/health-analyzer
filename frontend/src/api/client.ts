@@ -1,3 +1,4 @@
+import { interpolate, LOCALES, type LocaleCode } from '../i18n';
 import type {
   ActivityDetail,
   ActivitySummary,
@@ -11,6 +12,24 @@ import type {
   SystemStatus,
 } from '../types/garmin';
 
+function resolveActiveLocale(): LocaleCode {
+  const lang = typeof document !== 'undefined' ? document.documentElement.lang : 'en';
+  return lang in LOCALES ? (lang as LocaleCode) : 'en';
+}
+
+function formatApiErrorDetail(detail: unknown, status: number): string {
+  if (detail && typeof detail === 'object' && 'code' in detail) {
+    const errObj = detail as { code: string; params?: Record<string, string | number>; message?: string };
+    const dict = LOCALES[resolveActiveLocale()].dict.errors as Record<string, string>;
+    const tpl = dict[errObj.code];
+    if (tpl) return interpolate(tpl, errObj.params);
+    if (errObj.message) return errObj.message;
+    return errObj.code;
+  }
+  if (typeof detail === 'string' && detail.trim()) return detail;
+  return `HTTP ${status}`;
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(url, {
     headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
@@ -18,7 +37,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   });
   if (!resp.ok) {
     const body = await resp.json().catch(() => ({}));
-    throw new Error(body.detail || `HTTP ${resp.status}`);
+    throw new Error(formatApiErrorDetail(body.detail, resp.status));
   }
   return resp.json() as Promise<T>;
 }
@@ -47,8 +66,10 @@ export const api = {
   promoteActivity: (id: number) =>
     request<{ promoted: number }>(`/api/activities/${id}/promote`, { method: 'POST' }),
 
-  getActivity: (id: number, applyPrivacy = false) =>
-    request<ActivityDetail>(`/api/activities/${id}?apply_privacy=${applyPrivacy}`),
+  getActivity: (id: number, applyPrivacy?: boolean) =>
+    request<ActivityDetail>(
+      applyPrivacy === undefined ? `/api/activities/${id}` : `/api/activities/${id}?apply_privacy=${applyPrivacy}`,
+    ),
 
   uploadActivity: async (file: File) => {
     const fd = new FormData();
@@ -56,9 +77,16 @@ export const api = {
     const resp = await fetch('/api/activities/upload', { method: 'POST', body: fd });
     if (!resp.ok) {
       const body = await resp.json().catch(() => ({}));
-      throw new Error(body.detail || `HTTP ${resp.status}`);
+      throw new Error(formatApiErrorDetail(body.detail, resp.status));
     }
-    return resp.json() as Promise<{ id: number; name: string; tracks_count: number; device_type: string }>;
+    return resp.json() as Promise<{
+      id: number;
+      name: string;
+      tracks_count: number;
+      device_type: string;
+      start_time_estimated?: boolean;
+      warnings?: string[];
+    }>;
   },
 
   correctActivity: (
@@ -68,7 +96,15 @@ export const api = {
       position_mode: 'none' | 'filter' | 'snap_trail' | 'snap_bicycle' | 'snap_road';
     },
   ) =>
-    request<{ ok: boolean; messages: string[]; corrected_gain_m: number; corrected_loss_m: number }>(
+    request<{
+      ok: boolean;
+      messages: string[];
+      corrected_gain_m: number;
+      corrected_loss_m: number;
+      is_elevation_corrected?: boolean;
+      elevation_provider?: string | null;
+      is_snapped?: boolean;
+    }>(
       `/api/activities/${id}/correct`,
       { method: 'POST', body: JSON.stringify(payload) },
     ),
@@ -98,6 +134,42 @@ export const api = {
   updatePlannedRoute: (id: number, route: PlannedRoute) =>
     request<PlannedRoute>(`/api/routes/${id}`, { method: 'PUT', body: JSON.stringify(route) }),
   deletePlannedRoute: (id: number) => request<{ deleted: boolean }>(`/api/routes/${id}`, { method: 'DELETE' }),
+  listGarminDevices: () =>
+    request<{
+      devices: { id: string; name: string; mount_path: string; target_dir: string; kind: 'newfiles' | 'gpx' }[];
+      garmin_connect_courses_url: string;
+      garmin_explore_url: string;
+    }>('/api/routes/garmin-devices'),
+  sendRouteToGarmin: (route: PlannedRoute, target_dir: string) =>
+    request<{
+      ok: boolean;
+      device_name: string;
+      filename: string;
+      file_path: string;
+      target_dir: string;
+      kind: 'newfiles' | 'gpx';
+    }>('/api/routes/send-to-garmin', {
+      method: 'POST',
+      body: JSON.stringify({ route, target_dir }),
+    }),
+  importRouteFile: async (file: File, trackIndex = 0) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    const resp = await fetch(`/api/routes/import?track_index=${trackIndex}`, { method: 'POST', body: fd });
+    if (!resp.ok) {
+      const body = await resp.json().catch(() => ({}));
+      throw new Error(formatApiErrorDetail(body.detail, resp.status));
+    }
+    return resp.json() as Promise<
+      PlannedRoute & {
+        elevation_profile: { dist_m: number; ele: number | null; lon?: number; lat?: number }[];
+        total_points: number;
+        anchor_count: number;
+        track_names: string[];
+        selected_track_index: number;
+      }
+    >;
+  },
 
   snapSegment: (points: [number, number][], mode: 'trail' | 'bicycle' | 'road') =>
     request<{ coordinates: number[][]; distance_m: number; snapped: boolean; message: string }>(
@@ -129,13 +201,19 @@ export const api = {
       },
     ),
   triggerSync: (days_back = 14) =>
-    request<{ activities_synced: number; health_days_synced: number; sleep_days_synced: number; errors: string[] }>(
+    request<{
+      activities_synced: number;
+      health_days_synced: number;
+      sleep_days_synced: number;
+      errors: string[];
+      warnings?: string[];
+    }>(
       '/api/settings/sync',
       { method: 'POST', body: JSON.stringify({ days_back, include_fit_files: true }) },
     ),
-  scanAlphaFolder: () =>
-    request<{ folder: string; imported: string[]; skipped: string[]; errors: string[] }>(
-      '/api/settings/scan-alpha-folder',
+  scanAlphaFolder: (force = false) =>
+    request<{ folder: string; imported: string[]; skipped: string[]; errors: string[]; warnings?: string[] }>(
+      force ? '/api/settings/scan-alpha-folder?force=true' : '/api/settings/scan-alpha-folder',
       { method: 'POST' },
     ),
   savePrivacy: (cfg: SystemStatus['privacy_settings']) =>

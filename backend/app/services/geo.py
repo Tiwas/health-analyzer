@@ -93,25 +93,51 @@ def filter_gps_outliers_and_smooth(points: list[dict[str, Any]], max_jump_mps: f
     return smoothed
 
 
+def privacy_anchors(
+    points: list[dict[str, Any]],
+    home_lat: float | None,
+    home_lon: float | None,
+) -> list[tuple[float, float]]:
+    """Return coordinate centers used to evaluate whether items fall inside the privacy zone."""
+    if home_lat is not None and home_lon is not None:
+        return [(float(home_lat), float(home_lon))]
+    if not points:
+        return []
+    return [
+        (float(points[0]["lat"]), float(points[0]["lon"])),
+        (float(points[-1]["lat"]), float(points[-1]["lon"])),
+    ]
+
+
+def is_point_in_privacy_zone(
+    lat: float,
+    lon: float,
+    anchors: list[tuple[float, float]],
+    radius_m: float,
+) -> bool:
+    """Return True when (lat, lon) lies within radius_m of any privacy anchor."""
+    if radius_m <= 0 or not anchors:
+        return False
+    return any(haversine_m(lat, lon, a_lat, a_lon) <= radius_m for a_lat, a_lon in anchors)
+
+
 def apply_privacy_mask(
     points: list[dict[str, Any]],
     home_lat: float | None,
     home_lon: float | None,
     radius_m: float,
+    anchors: list[tuple[float, float]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Hide track points within radius_m of a home coordinate (or start/end if home not specified)."""
+    """Hide track points or waypoints within radius_m of a home coordinate (or start/end if home not specified)."""
     if not points or radius_m <= 0:
         return points
-    if home_lat is not None and home_lon is not None:
-        return [p for p in points if haversine_m(p["lat"], p["lon"], home_lat, home_lon) > radius_m]
-
-    start_lat, start_lon = points[0]["lat"], points[0]["lon"]
-    end_lat, end_lon = points[-1]["lat"], points[-1]["lon"]
+    resolved_anchors = anchors if anchors is not None else privacy_anchors(points, home_lat, home_lon)
+    if not resolved_anchors:
+        return points
     return [
         p
         for p in points
-        if haversine_m(p["lat"], p["lon"], start_lat, start_lon) > radius_m
-        and haversine_m(p["lat"], p["lon"], end_lat, end_lon) > radius_m
+        if not is_point_in_privacy_zone(float(p["lat"]), float(p["lon"]), resolved_anchors, radius_m)
     ]
 
 
@@ -174,4 +200,61 @@ def downsample_indices(n: int, max_points: int) -> list[int]:
     indices = sorted({round(i * step) for i in range(max_points)})
     if indices[-1] != n - 1:
         indices.append(n - 1)
+    return indices
+
+
+def simplify_point_indices_rdp(coords: list[tuple[float, float]], max_anchors: int = 28) -> list[int]:
+    """Select key shape-preserving vertex indices from [(lon, lat), ...] using adaptive Ramer-Douglas-Peucker."""
+    n = len(coords)
+    if n <= max(2, max_anchors):
+        return list(range(n))
+
+    mid_lat_rad = math.radians(sum(c[1] for c in coords) / n)
+    m_per_lat = 111_320.0
+    m_per_lon = max(1000.0, 111_320.0 * math.cos(mid_lat_rad))
+    xy = [(c[0] * m_per_lon, c[1] * m_per_lat) for c in coords]
+
+    def _perp_dist(p: tuple[float, float], a: tuple[float, float], b: tuple[float, float]) -> float:
+        dx = b[0] - a[0]
+        dy = b[1] - a[1]
+        len_sq = dx * dx + dy * dy
+        if len_sq == 0.0:
+            return math.hypot(p[0] - a[0], p[1] - a[1])
+        t = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len_sq
+        t = max(0.0, min(1.0, t))
+        proj_x = a[0] + t * dx
+        proj_y = a[1] + t * dy
+        return math.hypot(p[0] - proj_x, p[1] - proj_y)
+
+    def _rdp(tol_m: float) -> list[int]:
+        keep = {0, n - 1}
+        stack = [(0, n - 1)]
+        while stack:
+            start, end = stack.pop()
+            if end - start < 2:
+                continue
+            a, b = xy[start], xy[end]
+            best_idx = -1
+            best_d = -1.0
+            for idx in range(start + 1, end):
+                d = _perp_dist(xy[idx], a, b)
+                if d > best_d:
+                    best_d = d
+                    best_idx = idx
+            if best_d >= tol_m and best_idx != -1:
+                keep.add(best_idx)
+                stack.append((start, best_idx))
+                stack.append((best_idx, end))
+        return sorted(keep)
+
+    tol = 15.0
+    indices = _rdp(tol)
+    while len(indices) > max_anchors and tol < 50_000.0:
+        tol *= 1.5
+        indices = _rdp(tol)
+
+    if len(indices) > max_anchors:
+        interior_pick = downsample_indices(len(indices) - 2, max_anchors - 2)
+        indices = [indices[0]] + [indices[1 + i] for i in interior_pick] + [indices[-1]]
+
     return indices

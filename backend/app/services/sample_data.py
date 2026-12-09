@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from ..config import settings
-from ..db import get_conn
+from ..db import get_conn, replace_own_activity_tracks, upsert_activity
 from .geo import compute_elevation_stats, haversine_m
 
 DEMO_ROUTE_NAME = "Eksempelrute: Frognerseteren – Kobberhaughytta"
@@ -108,7 +108,7 @@ def clear_demo_data() -> dict[str, int]:
         c_act = conn.execute("DELETE FROM activities WHERE source = 'demo'").rowcount
         c_health = conn.execute("DELETE FROM daily_health WHERE source = 'demo'").rowcount
         c_sleep = conn.execute("DELETE FROM sleep_records WHERE source = 'demo'").rowcount
-        c_routes = conn.execute("DELETE FROM planned_routes WHERE name = ?", (DEMO_ROUTE_NAME,)).rowcount
+        c_routes = conn.execute("DELETE FROM planned_routes WHERE is_demo = 1").rowcount
         conn.execute(
             "INSERT INTO app_settings(key, value) VALUES ('demo_dismissed', '1') "
             "ON CONFLICT(key) DO UPDATE SET value = '1'"
@@ -137,7 +137,7 @@ def seed_demo_data_if_empty(force: bool = False) -> bool:
             conn.execute("DELETE FROM activities WHERE source = 'demo'")
             conn.execute("DELETE FROM daily_health WHERE source = 'demo'")
             conn.execute("DELETE FROM sleep_records WHERE source = 'demo'")
-            conn.execute("DELETE FROM planned_routes WHERE name = ?", (DEMO_ROUTE_NAME,))
+            conn.execute("DELETE FROM planned_routes WHERE is_demo = 1")
             conn.execute("DELETE FROM app_settings WHERE key = 'demo_dismissed'")
 
         today = date.today()
@@ -251,35 +251,37 @@ def seed_demo_data_if_empty(force: bool = False) -> bool:
             hr_base=156,
             wobble_m=0.00022,
         )
-        cur = conn.execute(
-            """
-            INSERT INTO activities (
-                external_id, source, device_name, device_type, name, activity_type,
-                start_time, duration_sec, moving_duration_sec, distance_m,
-                elevation_gain_m, elevation_loss_m, corrected_gain_m, corrected_loss_m,
-                avg_speed_mps, max_speed_mps, avg_hr, max_hr, calories, avg_cadence,
-                training_effect_aerobic, training_effect_anaerobic, has_gps, is_elevation_corrected
-            ) VALUES ('demo_nordmarka_run', 'demo', 'Garmin Fenix 8', 'watch', 'Stiløping Nordmarka – Skjennungen', 'trail_running',
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 745, 172, 3.8, 1.4, 1, 1)
-            """,
-            (
-                dt_run.isoformat(),
-                st_run["duration_sec"],
-                st_run["moving_duration_sec"],
-                st_run["distance_m"],
-                st_run["elevation_gain_m"],
-                st_run["elevation_loss_m"],
-                st_run["corrected_gain_m"],
-                st_run["corrected_loss_m"],
-                st_run["avg_speed_mps"],
-                st_run["max_speed_mps"],
-                st_run["avg_hr"],
-                st_run["max_hr"],
-            ),
+        run_id = upsert_activity(
+            conn,
+            external_id="demo_nordmarka_run",
+            source="demo",
+            device_name="Garmin Fenix 8",
+            device_type="watch",
+            name="Stiløping Nordmarka – Skjennungen",
+            activity_type="trail_running",
+            start_time=dt_run.isoformat(),
+            duration_sec=st_run["duration_sec"],
+            moving_duration_sec=st_run["moving_duration_sec"],
+            distance_m=st_run["distance_m"],
+            elevation_gain_m=st_run["elevation_gain_m"],
+            elevation_loss_m=st_run["elevation_loss_m"],
+            corrected_gain_m=st_run["corrected_gain_m"],
+            corrected_loss_m=st_run["corrected_loss_m"],
+            avg_speed_mps=st_run["avg_speed_mps"],
+            max_speed_mps=st_run["max_speed_mps"],
+            avg_hr=st_run["avg_hr"],
+            max_hr=st_run["max_hr"],
+            calories=745,
+            avg_cadence=172,
+            training_effect_aerobic=3.8,
+            training_effect_anaerobic=1.4,
+            has_gps=True,
+            is_elevation_corrected=True,
         )
-        conn.execute(
-            "INSERT INTO activity_tracks (activity_id, track_name, track_role, color, points_json, waypoints_json, stats_json) VALUES (?, ?, 'primary', '#22c55e', ?, '[]', ?)",
-            (cur.lastrowid, "Stiløping Nordmarka", json.dumps(pts_run), json.dumps(st_run)),
+        replace_own_activity_tracks(
+            conn,
+            run_id,
+            [{"track_name": "Stiløping Nordmarka", "track_role": "primary", "color": "#22c55e", "points": pts_run, "waypoints": [], "stats": st_run}],
         )
 
         # Activity B: Garmin Alpha 300i Multi-Track (Handler + Dog 1 + Dog 2, Øyerfjellet)
@@ -338,44 +340,38 @@ def seed_demo_data_if_empty(force: bool = False) -> bool:
             {"lat": 61.2775, "lon": 10.5810, "ele": 965, "name": "Reis / Avanse", "symbol": "pin"},
             {"lat": 61.2815, "lon": 10.5825, "ele": 970, "name": "Kira – Sekundering", "symbol": "dog"},
         ]
-        cur = conn.execute(
-            """
-            INSERT INTO activities (
-                external_id, source, device_name, device_type, name, activity_type,
-                start_time, duration_sec, moving_duration_sec, distance_m,
-                elevation_gain_m, elevation_loss_m, corrected_gain_m, corrected_loss_m,
-                avg_speed_mps, max_speed_mps, avg_hr, max_hr, calories,
-                has_gps, is_elevation_corrected
-            ) VALUES ('demo_alpha_oyerfjellet', 'demo', 'Garmin Alpha 300i', 'alpha', 'Øyerfjellet – Fører & 2 hunder (T20/TT15)', 'hunting_dog_track',
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 620, 1, 1)
-            """,
-            (
-                dt_alpha.isoformat(),
-                handler_st["duration_sec"],
-                handler_st["moving_duration_sec"],
-                handler_st["distance_m"],
-                handler_st["elevation_gain_m"],
-                handler_st["elevation_loss_m"],
-                handler_st["corrected_gain_m"],
-                handler_st["corrected_loss_m"],
-                handler_st["avg_speed_mps"],
-                handler_st["max_speed_mps"],
-                handler_st["avg_hr"],
-                handler_st["max_hr"],
-            ),
+        alpha_id = upsert_activity(
+            conn,
+            external_id="demo_alpha_oyerfjellet",
+            source="demo",
+            device_name="Garmin Alpha 300i",
+            device_type="alpha",
+            name="Øyerfjellet – Fører & 2 hunder (T20/TT15)",
+            activity_type="hunting_dog_track",
+            start_time=dt_alpha.isoformat(),
+            duration_sec=handler_st["duration_sec"],
+            moving_duration_sec=handler_st["moving_duration_sec"],
+            distance_m=handler_st["distance_m"],
+            elevation_gain_m=handler_st["elevation_gain_m"],
+            elevation_loss_m=handler_st["elevation_loss_m"],
+            corrected_gain_m=handler_st["corrected_gain_m"],
+            corrected_loss_m=handler_st["corrected_loss_m"],
+            avg_speed_mps=handler_st["avg_speed_mps"],
+            max_speed_mps=handler_st["max_speed_mps"],
+            avg_hr=handler_st["avg_hr"],
+            max_hr=handler_st["max_hr"],
+            calories=620,
+            has_gps=True,
+            is_elevation_corrected=True,
         )
-        alpha_id = cur.lastrowid
-        conn.execute(
-            "INSERT INTO activity_tracks (activity_id, track_name, track_role, color, points_json, waypoints_json, stats_json) VALUES (?, ?, 'handler', '#22c55e', ?, ?, ?)",
-            (alpha_id, "Fører (Alpha 300i)", json.dumps(handler_pts), json.dumps(alpha_wpts), json.dumps(handler_st)),
-        )
-        conn.execute(
-            "INSERT INTO activity_tracks (activity_id, track_name, track_role, color, points_json, waypoints_json, stats_json) VALUES (?, ?, 'dog', '#f97316', ?, '[]', ?)",
-            (alpha_id, "Birk (T20 halsbånd)", json.dumps(dog1_pts), json.dumps(dog1_st)),
-        )
-        conn.execute(
-            "INSERT INTO activity_tracks (activity_id, track_name, track_role, color, points_json, waypoints_json, stats_json) VALUES (?, ?, 'dog', '#38bdf8', ?, '[]', ?)",
-            (alpha_id, "Kira (TT15 halsbånd)", json.dumps(dog2_pts), json.dumps(dog2_st)),
+        replace_own_activity_tracks(
+            conn,
+            alpha_id,
+            [
+                {"track_name": "Fører (Alpha 300i)", "track_role": "handler", "color": "#22c55e", "points": handler_pts, "waypoints": alpha_wpts, "stats": handler_st},
+                {"track_name": "Birk (T20 halsbånd)", "track_role": "dog", "color": "#f97316", "points": dog1_pts, "waypoints": [], "stats": dog1_st},
+                {"track_name": "Kira (TT15 halsbånd)", "track_role": "dog", "color": "#38bdf8", "points": dog2_pts, "waypoints": [], "stats": dog2_st},
+            ],
         )
 
         # Activity C: Besseggen Mountain Hike (Epix Pro)
@@ -395,35 +391,36 @@ def seed_demo_data_if_empty(force: bool = False) -> bool:
             wobble_m=0.00016,
             pts_per_leg=22,
         )
-        cur = conn.execute(
-            """
-            INSERT INTO activities (
-                external_id, source, device_name, device_type, name, activity_type,
-                start_time, duration_sec, moving_duration_sec, distance_m,
-                elevation_gain_m, elevation_loss_m, corrected_gain_m, corrected_loss_m,
-                avg_speed_mps, max_speed_mps, avg_hr, max_hr, calories,
-                training_effect_aerobic, training_effect_anaerobic, has_gps, is_elevation_corrected
-            ) VALUES ('demo_besseggen_hike', 'demo', 'Garmin Epix Pro', 'watch', 'Fjelltur over Besseggen', 'hiking',
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1480, 4.1, 0.9, 1, 1)
-            """,
-            (
-                dt_hike.isoformat(),
-                st_hike["duration_sec"],
-                st_hike["moving_duration_sec"],
-                st_hike["distance_m"],
-                st_hike["elevation_gain_m"],
-                st_hike["elevation_loss_m"],
-                st_hike["corrected_gain_m"],
-                st_hike["corrected_loss_m"],
-                st_hike["avg_speed_mps"],
-                st_hike["max_speed_mps"],
-                st_hike["avg_hr"],
-                st_hike["max_hr"],
-            ),
+        hike_id = upsert_activity(
+            conn,
+            external_id="demo_besseggen_hike",
+            source="demo",
+            device_name="Garmin Epix Pro",
+            device_type="watch",
+            name="Fjelltur over Besseggen",
+            activity_type="hiking",
+            start_time=dt_hike.isoformat(),
+            duration_sec=st_hike["duration_sec"],
+            moving_duration_sec=st_hike["moving_duration_sec"],
+            distance_m=st_hike["distance_m"],
+            elevation_gain_m=st_hike["elevation_gain_m"],
+            elevation_loss_m=st_hike["elevation_loss_m"],
+            corrected_gain_m=st_hike["corrected_gain_m"],
+            corrected_loss_m=st_hike["corrected_loss_m"],
+            avg_speed_mps=st_hike["avg_speed_mps"],
+            max_speed_mps=st_hike["max_speed_mps"],
+            avg_hr=st_hike["avg_hr"],
+            max_hr=st_hike["max_hr"],
+            calories=1480,
+            training_effect_aerobic=4.1,
+            training_effect_anaerobic=0.9,
+            has_gps=True,
+            is_elevation_corrected=True,
         )
-        conn.execute(
-            "INSERT INTO activity_tracks (activity_id, track_name, track_role, color, points_json, waypoints_json, stats_json) VALUES (?, ?, 'primary', '#22c55e', ?, '[]', ?)",
-            (cur.lastrowid, "Besseggen fjelltur", json.dumps(pts_hike), json.dumps(st_hike)),
+        replace_own_activity_tracks(
+            conn,
+            hike_id,
+            [{"track_name": "Besseggen fjelltur", "track_role": "primary", "color": "#22c55e", "points": pts_hike, "waypoints": [], "stats": st_hike}],
         )
 
         # Activity D: Gravel / MTB Sjusjøen (Edge / Forerunner)
@@ -443,35 +440,37 @@ def seed_demo_data_if_empty(force: bool = False) -> bool:
             wobble_m=0.0002,
             pts_per_leg=20,
         )
-        cur = conn.execute(
-            """
-            INSERT INTO activities (
-                external_id, source, device_name, device_type, name, activity_type,
-                start_time, duration_sec, moving_duration_sec, distance_m,
-                elevation_gain_m, elevation_loss_m, corrected_gain_m, corrected_loss_m,
-                avg_speed_mps, max_speed_mps, avg_hr, max_hr, calories, avg_power,
-                training_effect_aerobic, training_effect_anaerobic, has_gps, is_elevation_corrected
-            ) VALUES ('demo_sjusjoen_gravel', 'demo', 'Garmin Forerunner 965', 'watch', 'Grussykling Sjusjøen rundt', 'cycling',
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 890, 238, 3.6, 1.8, 1, 1)
-            """,
-            (
-                dt_bike.isoformat(),
-                st_bike["duration_sec"],
-                st_bike["moving_duration_sec"],
-                st_bike["distance_m"],
-                st_bike["elevation_gain_m"],
-                st_bike["elevation_loss_m"],
-                st_bike["corrected_gain_m"],
-                st_bike["corrected_loss_m"],
-                st_bike["avg_speed_mps"],
-                st_bike["max_speed_mps"],
-                st_bike["avg_hr"],
-                st_bike["max_hr"],
-            ),
+        bike_id = upsert_activity(
+            conn,
+            external_id="demo_sjusjoen_gravel",
+            source="demo",
+            device_name="Garmin Forerunner 965",
+            device_type="watch",
+            name="Grussykling Sjusjøen rundt",
+            activity_type="cycling",
+            start_time=dt_bike.isoformat(),
+            duration_sec=st_bike["duration_sec"],
+            moving_duration_sec=st_bike["moving_duration_sec"],
+            distance_m=st_bike["distance_m"],
+            elevation_gain_m=st_bike["elevation_gain_m"],
+            elevation_loss_m=st_bike["elevation_loss_m"],
+            corrected_gain_m=st_bike["corrected_gain_m"],
+            corrected_loss_m=st_bike["corrected_loss_m"],
+            avg_speed_mps=st_bike["avg_speed_mps"],
+            max_speed_mps=st_bike["max_speed_mps"],
+            avg_hr=st_bike["avg_hr"],
+            max_hr=st_bike["max_hr"],
+            calories=890,
+            avg_power=238,
+            training_effect_aerobic=3.6,
+            training_effect_anaerobic=1.8,
+            has_gps=True,
+            is_elevation_corrected=True,
         )
-        conn.execute(
-            "INSERT INTO activity_tracks (activity_id, track_name, track_role, color, points_json, waypoints_json, stats_json) VALUES (?, ?, 'primary', '#22c55e', ?, '[]', ?)",
-            (cur.lastrowid, "Sjusjøen grussykling", json.dumps(pts_bike), json.dumps(st_bike)),
+        replace_own_activity_tracks(
+            conn,
+            bike_id,
+            [{"track_name": "Sjusjøen grussykling", "track_role": "primary", "color": "#22c55e", "points": pts_bike, "waypoints": [], "stats": st_bike}],
         )
 
         # 3. Sample Planned Route (Tryvann -> Kobberhaughytta)
@@ -495,8 +494,8 @@ def seed_demo_data_if_empty(force: bool = False) -> bool:
             """
             INSERT INTO planned_routes (
                 name, description, activity_profile, anchors_json, segments_json, coordinates_json,
-                distance_m, elevation_gain_m, elevation_loss_m, estimated_duration_sec
-            ) VALUES (?, ?, 'trail', ?, ?, ?, 3500, 95, 110, 2600)
+                distance_m, elevation_gain_m, elevation_loss_m, estimated_duration_sec, is_demo
+            ) VALUES (?, ?, 'trail', ?, ?, ?, 3500, 95, 110, 2600, 1)
             """,
             (
                 DEMO_ROUTE_NAME,

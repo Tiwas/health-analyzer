@@ -28,7 +28,7 @@ interface OverviewTabProps {
 }
 
 export function OverviewTab({ data, onOpenActivity3D, onGoToTab }: OverviewTabProps) {
-  const { t, locale } = useI18n();
+  const { t, locale, fmt } = useI18n();
 
   if (!data) {
     return <div className="card">{t.overview.loading}</div>;
@@ -129,7 +129,7 @@ export function OverviewTab({ data, onOpenActivity3D, onGoToTab }: OverviewTabPr
               )}
             </div>
             <div className="kpi-sub">
-              {h?.resilience_level || '–'} · {h?.vascular_age ? `${h.vascular_age}y` : '–'}
+              {h?.resilience_level || '–'} · {h?.vascular_age ? fmt(t.common.yearsShort, { val: h.vascular_age }) : '–'}
             </div>
           </div>
         )}
@@ -169,7 +169,7 @@ export function OverviewTab({ data, onOpenActivity3D, onGoToTab }: OverviewTabPr
                 <Area
                   type="monotone"
                   dataKey="bb"
-                  name="Body Battery"
+                  name={t.common.bodyBattery}
                   stroke="#22c55e"
                   fill="rgba(34,197,94,0.18)"
                   strokeWidth={2}

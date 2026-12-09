@@ -337,6 +337,32 @@ th {
   border-bottom: 1px solid var(--border);
 }
 
+.sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: none;
+  border: none;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border-radius: 5px;
+  color: inherit;
+  font: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+  transition: color 0.12s, background 0.12s;
+}
+
+.sort-btn:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.sort-btn.active {
+  color: var(--accent);
+}
+
 td {
   padding: 11px 10px;
   border-bottom: 1px solid rgba(35, 49, 64, 0.6);
@@ -368,6 +394,30 @@ tr.clickable-row:hover {
   justify-content: space-between;
   gap: 8px;
   pointer-events: none;
+}
+
+.map-overlay-bottom-left {
+  position: absolute;
+  bottom: 12px;
+  left: 12px;
+  z-index: 5;
+  max-width: min(460px, calc(100% - 70px));
+  pointer-events: none;
+}
+
+.maplibregl-popup-content {
+  background: rgba(17, 25, 33, 0.96) !important;
+  color: var(--text) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 10px !important;
+  padding: 8px 10px !important;
+  font-size: 12px !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55) !important;
+}
+
+.maplibregl-popup-tip {
+  border-top-color: rgba(17, 25, 33, 0.96) !important;
+  border-bottom-color: rgba(17, 25, 33, 0.96) !important;
 }
 
 .map-overlay-panel {

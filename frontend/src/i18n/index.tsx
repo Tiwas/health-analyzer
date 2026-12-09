@@ -4,8 +4,8 @@ import { en, type TranslationDict } from './locales/en';
 import { nb } from './locales/nb';
 
 export const LOCALES = {
-  en: { label: 'English', dict: en },
-  nb: { label: 'Norsk (Bokmål)', dict: nb },
+  en: { label: 'English', intlLocale: 'en-US', dict: en },
+  nb: { label: 'Norsk (Bokmål)', intlLocale: 'nb-NO', dict: nb },
 } as const;
 
 export type LocaleCode = keyof typeof LOCALES;

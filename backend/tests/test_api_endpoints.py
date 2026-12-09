@@ -2,6 +2,7 @@ import importlib
 import os
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 
@@ -18,7 +19,7 @@ def _make_test_client(tmp_path: Path) -> TestClient:
     importlib.reload(cfg_mod)
     importlib.reload(db_mod)
     importlib.reload(main_mod)
-    return TestClient(main_mod.app)
+    return TestClient(main_mod.app, base_url="http://localhost")
 
 
 def test_overview_activities_and_route_planner_crud(tmp_path: Path):
@@ -111,3 +112,34 @@ def test_overview_activities_and_route_planner_crud(tmp_path: Path):
         prov_list = client.get("/api/providers", headers={"host": "127.0.0.1:8000"}).json()
         oura = next(p for p in prov_list if p["provider"] == "oura")
         assert oura["redirect_uri"].startswith("http://localhost:8000/")
+
+
+@pytest.mark.parametrize(
+    ("url", "raw", "escaped"),
+    [
+        # error branch: attacker-controlled ?error= is reflected
+        (
+            "/api/providers/oura/callback?error=%3Cscript%3Ealert(1)%3C%2Fscript%3E",
+            "<script>alert(1)</script>",
+            "&lt;script&gt;alert(1)&lt;/script&gt;",
+        ),
+        # missing-code branch: attacker-controlled provider path segment is reflected
+        (
+            "/api/providers/%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E/callback",
+            "<img src=x onerror=alert(1)>",
+            "&lt;img src=x onerror=alert(1)&gt;",
+        ),
+        # exchange-failure branch: provider is echoed back through the exception message
+        (
+            "/api/providers/%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E/callback?code=abc",
+            "<img src=x onerror=alert(1)>",
+            "&lt;img src=x onerror=alert(1)&gt;",
+        ),
+    ],
+)
+def test_oauth_callback_escapes_reflected_input(tmp_path: Path, url: str, raw: str, escaped: str):
+    with _make_test_client(tmp_path) as client:
+        resp = client.get(url)
+        assert resp.status_code == 400
+        assert raw not in resp.text
+        assert escaped in resp.text

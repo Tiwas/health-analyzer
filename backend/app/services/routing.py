@@ -108,7 +108,7 @@ async def route_segment_valhalla(
     Falls back gracefully to straight line if Valhalla is unreachable or off-network.
     """
     if len(points) < 2:
-        return [[lon, lat] for lon, lat in points], 0.0, False, "Trenger minst 2 punkter."
+        return [[lon, lat] for lon, lat in points], 0.0, False, "Need at least 2 points."
 
     costing = COSTING_MAP.get(mode, "pedestrian")
     body = {
@@ -139,7 +139,7 @@ async def route_segment_valhalla(
                 haversine_m(coords[i - 1][1], coords[i - 1][0], coords[i][1], coords[i][0])
                 for i in range(1, len(coords))
             )
-            return coords, round(dist_m, 1), True, f"Snappet til {mode}"
+            return coords, round(dist_m, 1), True, f"Snapped to {mode}"
     except Exception as exc:
         logger.debug("Valhalla /route fallback to straight line: %s", exc)
 
@@ -148,4 +148,4 @@ async def route_segment_valhalla(
         haversine_m(points[i - 1][1], points[i - 1][0], points[i][1], points[i][0])
         for i in range(1, len(points))
     )
-    return [[lon, lat] for lon, lat in points], round(total_d, 1), False, "Frihånd/fallback (ingen sti funnet eller offline)"
+    return [[lon, lat] for lon, lat in points], round(total_d, 1), False, "Freehand fallback (no matching route found or offline)"

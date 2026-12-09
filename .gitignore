@@ -20,9 +20,12 @@ frontend/.vite/
 *.sqlite3
 data/
 uploads/
-*.fit
-*.gpx
-*.kml
+*.[fF][iI][tT]
+*.[gG][pP][xX]
+*.[tT][cC][xX]
+*.[kK][mM][lL]
+*.[kK][mM][zZ]
+*.[zZ][iI][pP]
 
 # OS & Editors
 .DS_Store
@@ -32,3 +35,20 @@ Thumbs.db
 
 # Local launcher script
 start_dashboard.bat
+
+# AI agent instructions & config (local only, never published)
+CLAUDE.md
+CLAUDE.local.md
+AGENTS.md
+AGENT.md
+GEMINI.md
+.claude/
+.agent/
+.agents/
+.cursor/
+.cursorrules
+.windsurfrules
+.clinerules
+.github/copilot-instructions.md
+.github/instructions/
+.github/prompts/

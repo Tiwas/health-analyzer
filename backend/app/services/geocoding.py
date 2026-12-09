@@ -6,6 +6,8 @@ from typing import Any
 
 import httpx
 
+from .. import config
+
 logger = logging.getLogger(__name__)
 
 _COORD_RE = re.compile(
@@ -44,7 +46,7 @@ async def geocode_query(query: str, limit: int = 6) -> list[dict[str, Any]]:
         return [
             {
                 "label": f"{lat:.5f}, {lon:.5f}",
-                "subtitle": "GPS-koordinater (WGS84)",
+                "subtitle": "GPS coordinates (WGS84)",
                 "lat": lat,
                 "lon": lon,
                 "source": "coordinates",
@@ -103,7 +105,7 @@ async def geocode_query(query: str, limit: int = 6) -> list[dict[str, Any]]:
                 r_nom = await client.get(
                     "https://nominatim.openstreetmap.org/search",
                     params={"q": q, "format": "jsonv2", "limit": limit},
-                    headers={"User-Agent": "GarminAnalyzer/0.1 (open-source route planner)"},
+                    headers={"User-Agent": f"{config.settings.app_name}/0.1 (open-source route planner)"},
                 )
                 if r_nom.is_success:
                     for item in r_nom.json():

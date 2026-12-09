@@ -15,14 +15,14 @@ def _is_in_norway(lat: float, lon: float) -> bool:
     return 57.5 <= lat <= 71.5 and 4.0 <= lon <= 31.5
 
 
-async def fetch_elevations_for_coords(coords: list[tuple[float, float]]) -> list[float | None]:
+async def fetch_elevations_for_coords(coords: list[tuple[float, float]]) -> tuple[list[float | None], str]:
     """
     Fetch terrain elevations (meters) for [(lon, lat), ...].
     Uses Kartverket Høydedata POST API inside Norway and OpenTopoData elsewhere.
-    Returns None for coordinates that could not be resolved.
+    Returns (elevations, actual_provider_used).
     """
     if not coords:
-        return []
+        return [], "none"
 
     sample_idx = downsample_indices(len(coords), max_points=120)
     sampled = [coords[i] for i in sample_idx]
@@ -30,6 +30,8 @@ async def fetch_elevations_for_coords(coords: list[tuple[float, float]]) -> list
 
     center_lon, center_lat = sampled[len(sampled) // 2]
     in_norway = _is_in_norway(center_lat, center_lon)
+    used_kartverket = False
+    used_opentopo = False
 
     async with httpx.AsyncClient(timeout=15.0) as client:
         if in_norway:
@@ -46,6 +48,7 @@ async def fetch_elevations_for_coords(coords: list[tuple[float, float]]) -> list
                     for j, item in enumerate(pts):
                         if start + j < len(sampled_elevations) and item.get("z") is not None:
                             sampled_elevations[start + j] = round(float(item["z"]), 1)
+                            used_kartverket = True
             except Exception as exc:
                 logger.warning("Kartverket Høydedata feilet, prøver OpenTopoData fallback: %s", exc)
 
@@ -62,6 +65,7 @@ async def fetch_elevations_for_coords(coords: list[tuple[float, float]]) -> list
                         if start + j < len(sampled_elevations) and sampled_elevations[start + j] is None:
                             if item.get("elevation") is not None:
                                 sampled_elevations[start + j] = round(float(item["elevation"]), 1)
+                                used_opentopo = True
             except Exception as exc:
                 logger.warning("OpenTopoData fallback feilet: %s", exc)
 
@@ -77,32 +81,73 @@ async def fetch_elevations_for_coords(coords: list[tuple[float, float]]) -> list
             for idx in range(i0 + 1, i1):
                 t = (idx - i0) / (i1 - i0)
                 result[idx] = round(z0 + t * (z1 - z0), 1)
-    return result
+
+    if used_kartverket and used_opentopo:
+        provider = "kartverket+opentopodata"
+    elif used_kartverket:
+        provider = "kartverket"
+    elif used_opentopo:
+        provider = "opentopodata"
+    else:
+        provider = "raw_smoothed"
+    return result, provider
 
 
-async def correct_track_elevations(points: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], float, float, str]:
+async def correct_track_elevations(
+    points: list[dict[str, Any]],
+    skip_indices: set[int] | None = None,
+) -> tuple[list[dict[str, Any]], float, float, str]:
     """
     Populate `ele_corrected` and recalculate `grade_pct` + elevation gain/loss.
+    Points at `skip_indices` (e.g. inside the privacy zone) keep raw elevations and are never sent to external APIs.
     Returns (updated_points, corrected_gain, corrected_loss, provider_used).
     """
     if not points:
         return points, 0.0, 0.0, "none"
 
-    coords = [(float(p["lon"]), float(p["lat"])) for p in points]
-    elevs = await fetch_elevations_for_coords(coords)
+    skipped = skip_indices or set()
+    public_indices = [i for i in range(len(points)) if i not in skipped]
+    if not public_indices:
+        for p in points:
+            p["ele_corrected"] = p.get("ele_raw")
+        for i in range(1, len(points)):
+            d = haversine_m(points[i - 1]["lat"], points[i - 1]["lon"], points[i]["lat"], points[i]["lon"])
+            e0 = points[i - 1].get("ele_corrected")
+            e1 = points[i].get("ele_corrected")
+            if d > 2.0 and e0 is not None and e1 is not None:
+                points[i]["grade_pct"] = round(((e1 - e0) / d) * 100.0, 1)
+        gain, loss = compute_elevation_stats([p.get("ele_corrected") for p in points])
+        return points, gain, loss, "privacy_preserved"
 
-    provider = "kartverket" if _is_in_norway(coords[0][1], coords[0][0]) else "opentopodata"
-    resolved_count = sum(1 for e in elevs if e is not None)
+    coords = [(float(points[i]["lon"]), float(points[i]["lat"])) for i in public_indices]
+    fetched = await fetch_elevations_for_coords(coords)
+    if isinstance(fetched, tuple):
+        elevs_public, provider = fetched
+    else:
+        elevs_public = fetched
+        provider = "kartverket" if _is_in_norway(coords[0][1], coords[0][0]) else "opentopodata"
+
+    resolved_count = sum(1 for e in elevs_public if e is not None)
     if resolved_count == 0:
-        # Offline / API unreachable fallback: smooth raw elevations cleanly
+        # Offline / API unreachable fallback: smooth raw elevations cleanly (still keeping private indices raw)
         provider = "raw_smoothed"
         raw_vals = [p.get("ele_raw") for p in points]
         for i, p in enumerate(points):
-            window = [raw_vals[j] for j in range(max(0, i - 2), min(len(points), i + 3)) if raw_vals[j] is not None]
-            p["ele_corrected"] = round(sum(window) / len(window), 1) if window else p.get("ele_raw")
+            if i in skipped:
+                p["ele_corrected"] = p.get("ele_raw")
+            else:
+                window = [
+                    raw_vals[j]
+                    for j in range(max(0, i - 2), min(len(points), i + 3))
+                    if j not in skipped and raw_vals[j] is not None
+                ]
+                p["ele_corrected"] = round(sum(window) / len(window), 1) if window else p.get("ele_raw")
     else:
         for i, p in enumerate(points):
-            p["ele_corrected"] = elevs[i] if elevs[i] is not None else p.get("ele_raw")
+            p["ele_corrected"] = p.get("ele_raw")
+        for k, orig_i in enumerate(public_indices):
+            if elevs_public[k] is not None:
+                points[orig_i]["ele_corrected"] = elevs_public[k]
 
     for i in range(1, len(points)):
         d = haversine_m(points[i - 1]["lat"], points[i - 1]["lon"], points[i]["lat"], points[i]["lon"])

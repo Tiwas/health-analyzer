@@ -7,6 +7,7 @@ from fastapi import APIRouter, Query
 
 from ..db import get_conn
 from ..services.priority import get_source_priorities, merge_daily_health_rows, merge_sleep_rows
+from ..services.sample_data import has_demo_data
 
 router = APIRouter(prefix="/api/health", tags=["health"])
 
@@ -30,7 +31,8 @@ def get_overview(days: int = Query(default=30, ge=7, le=365)) -> dict[str, Any]:
                 """
                 SELECT id, external_id, source, device_name, device_type, name, activity_type,
                        start_time, duration_sec, distance_m, elevation_gain_m, corrected_gain_m,
-                       avg_speed_mps, avg_hr, has_gps, overlap_group_id, is_duplicate_hidden
+                       avg_speed_mps, avg_hr, has_gps, is_snapped, is_elevation_corrected,
+                       elevation_provider, start_time_estimated, overlap_group_id, is_duplicate_hidden
                 FROM activities
                 WHERE COALESCE(is_duplicate_hidden, 0) = 0
                 ORDER BY start_time DESC
@@ -49,8 +51,9 @@ def get_overview(days: int = Query(default=30, ge=7, le=365)) -> dict[str, Any]:
             """
         ).fetchone()
 
-    health_asc = merge_daily_health_rows(raw_health, priorities)[-days:]
-    sleep_asc = merge_sleep_rows(raw_sleep, priorities)[-days:]
+    exclude_demo = not has_demo_data()
+    health_asc = merge_daily_health_rows(raw_health, priorities, exclude_demo=exclude_demo)[-days:]
+    sleep_asc = merge_sleep_rows(raw_sleep, priorities, exclude_demo=exclude_demo)[-days:]
 
     latest_health = health_asc[-1] if health_asc else None
     latest_sleep = next(
@@ -87,7 +90,8 @@ def get_daily_health(days: int = Query(default=30, ge=1, le=365)) -> list[dict[s
             dict(r)
             for r in conn.execute("SELECT * FROM daily_health WHERE date >= ? ORDER BY date ASC", (cutoff,)).fetchall()
         ]
-    return merge_daily_health_rows(raw_rows, priorities)[-days:]
+    exclude_demo = not has_demo_data()
+    return merge_daily_health_rows(raw_rows, priorities, exclude_demo=exclude_demo)[-days:]
 
 
 @router.get("/sleep")
@@ -99,7 +103,8 @@ def get_sleep_records(days: int = Query(default=30, ge=1, le=365)) -> list[dict[
             dict(r)
             for r in conn.execute("SELECT * FROM sleep_records WHERE date >= ? ORDER BY date ASC", (cutoff,)).fetchall()
         ]
-    return merge_sleep_rows(raw_rows, priorities)[-days:]
+    exclude_demo = not has_demo_data()
+    return merge_sleep_rows(raw_rows, priorities, exclude_demo=exclude_demo)[-days:]
 
 
 @router.get("/correlations")
@@ -131,8 +136,9 @@ def get_correlations(days: int = Query(default=30, ge=7, le=180)) -> list[dict[s
             ).fetchall()
         ]
 
-    health_by_date = {r["date"]: r for r in merge_daily_health_rows(raw_health, priorities)}
-    sleep_by_date = {r["date"]: r for r in merge_sleep_rows(raw_sleep, priorities)}
+    exclude_demo = not has_demo_data()
+    health_by_date = {r["date"]: r for r in merge_daily_health_rows(raw_health, priorities, exclude_demo=exclude_demo)}
+    sleep_by_date = {r["date"]: r for r in merge_sleep_rows(raw_sleep, priorities, exclude_demo=exclude_demo)}
     act_by_date = {r["act_date"]: r for r in act_rows}
 
     all_dates = sorted(set(health_by_date) | set(sleep_by_date))[-days:]
@@ -149,7 +155,7 @@ def get_correlations(days: int = Query(default=30, ge=7, le=180)) -> list[dict[s
             "readiness_score": h.get("readiness_score") or s.get("readiness_score"),
             "temp_deviation_c": h.get("temp_deviation_c") or s.get("temp_deviation_c"),
             "stress_avg": h.get("stress_avg"),
-            "steps": h.get("steps", 0),
+            "steps": h.get("steps"),
             "sleep_duration_sec": s.get("duration_sec"),
             "deep_sec": s.get("deep_sec"),
             "rem_sec": s.get("rem_sec"),

@@ -1,12 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { api } from './api/client';
 import { Layout } from './components/Layout';
-import { OverviewTab } from './components/OverviewTab';
-import { RoutePlanner } from './components/RoutePlanner';
-import { RouteViewer3D } from './components/RouteViewer3D';
-import { SettingsSyncTab } from './components/SettingsSyncTab';
-import { SleepHealthTab } from './components/SleepHealthTab';
-import { TrainingTab } from './components/TrainingTab';
+import { useI18n } from './i18n';
 import type {
   ActivitySummary,
   CorrelationRow,
@@ -17,7 +12,19 @@ import type {
   SystemStatus,
 } from './types/garmin';
 
+const OverviewTab = lazy(() => import('./components/OverviewTab').then((m) => ({ default: m.OverviewTab })));
+const TrainingTab = lazy(() => import('./components/TrainingTab').then((m) => ({ default: m.TrainingTab })));
+const SleepHealthTab = lazy(() =>
+  import('./components/SleepHealthTab').then((m) => ({ default: m.SleepHealthTab })),
+);
+const RouteViewer3D = lazy(() => import('./components/RouteViewer3D').then((m) => ({ default: m.RouteViewer3D })));
+const RoutePlanner = lazy(() => import('./components/RoutePlanner').then((m) => ({ default: m.RoutePlanner })));
+const SettingsSyncTab = lazy(() =>
+  import('./components/SettingsSyncTab').then((m) => ({ default: m.SettingsSyncTab })),
+);
+
 export function App() {
+  const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<NavTab>(() => {
     const params = new URLSearchParams(window.location.search);
     return params.has('oauth_connected') ? 'settings' : 'overview';
@@ -67,35 +74,43 @@ export function App() {
       privacyMode={privacyMode}
       onTogglePrivacy={() => setPrivacyMode((p) => !p)}
     >
-      {activeTab === 'overview' && (
-        <OverviewTab
-          data={overview}
-          onOpenActivity3D={handleOpenActivity3D}
-          onGoToTab={(tab) => setActiveTab(tab)}
-        />
-      )}
-      {activeTab === 'training' && (
-        <TrainingTab
-          activities={activities}
-          includeDuplicates={includeDuplicates}
-          onToggleDuplicates={setIncludeDuplicates}
-          onRefresh={refreshAll}
-          onOpen3D={handleOpenActivity3D}
-        />
-      )}
-      {activeTab === 'sleep' && (
-        <SleepHealthTab sleep={sleep} health={dailyHealth} correlations={correlations} />
-      )}
-      {activeTab === 'route3d' && (
-        <RouteViewer3D
-          activities={activities}
-          selectedActivityId={selectedActivityId}
-          onSelectActivityId={setSelectedActivityId}
-          privacyMode={privacyMode}
-        />
-      )}
-      {activeTab === 'planner' && <RoutePlanner />}
-      {activeTab === 'settings' && <SettingsSyncTab status={status} onRefreshAll={refreshAll} />}
+      <Suspense
+        fallback={
+          <div className="flex items-center justify-center py-20 text-sm text-slate-400">
+            {t.common.loading}
+          </div>
+        }
+      >
+        {activeTab === 'overview' && (
+          <OverviewTab
+            data={overview}
+            onOpenActivity3D={handleOpenActivity3D}
+            onGoToTab={(tab) => setActiveTab(tab)}
+          />
+        )}
+        {activeTab === 'training' && (
+          <TrainingTab
+            activities={activities}
+            includeDuplicates={includeDuplicates}
+            onToggleDuplicates={setIncludeDuplicates}
+            onRefresh={refreshAll}
+            onOpen3D={handleOpenActivity3D}
+          />
+        )}
+        {activeTab === 'sleep' && (
+          <SleepHealthTab sleep={sleep} health={dailyHealth} correlations={correlations} />
+        )}
+        {activeTab === 'route3d' && (
+          <RouteViewer3D
+            activities={activities}
+            selectedActivityId={selectedActivityId}
+            onSelectActivityId={setSelectedActivityId}
+            privacyMode={privacyMode}
+          />
+        )}
+        {activeTab === 'planner' && <RoutePlanner status={status} activities={activities} />}
+        {activeTab === 'settings' && <SettingsSyncTab status={status} onRefreshAll={refreshAll} />}
+      </Suspense>
     </Layout>
   );
 }

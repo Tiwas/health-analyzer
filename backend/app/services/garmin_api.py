@@ -8,11 +8,12 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import httpx
+from starlette.concurrency import run_in_threadpool
 
 from ..config import settings
-from ..db import get_conn
+from ..db import get_conn, replace_own_activity_tracks, upsert_activity
 from .parsers import parse_fit_bytes
-from .priority import detect_and_resolve_overlaps
+from .priority import detect_and_resolve_overlaps, normalize_utc_iso
 
 logger = logging.getLogger(__name__)
 
@@ -63,12 +64,15 @@ class GarminPersonalApiService:
         try:
             from garmin_personal_api import PersonalApiAuthenticator
 
-            os.environ["GARMIN_PERSONAL_API_BASE_URL"] = self.base_url
-            with PersonalApiAuthenticator() as auth:
-                token_data = auth.obtain_token(self.api_key)
-                self._bearer_token = token_data.access_token
-                self._token_expires_at = datetime.fromtimestamp(token_data.expires_at, tz=timezone.utc)
-                return self._bearer_token
+            def _obtain_sync():
+                with PersonalApiAuthenticator() as auth:
+                    auth.base_url = self.base_url
+                    return auth.obtain_token(self.api_key)
+
+            token_data = await run_in_threadpool(_obtain_sync)
+            self._bearer_token = token_data.access_token
+            self._token_expires_at = datetime.fromtimestamp(token_data.expires_at, tz=timezone.utc)
+            return self._bearer_token
         except ImportError:
             pass
         except Exception as exc:
@@ -141,53 +145,106 @@ class GarminPersonalApiService:
             "health_days_synced": 0,
             "sleep_days_synced": 0,
             "errors": [],
+            "warnings": [],
         }
+
+        # Preload existing activity IDs that already have tracks so incremental syncs don't re-download FIT files
+        with get_conn() as conn:
+            existing_with_tracks = {
+                r["external_id"]
+                for r in conn.execute(
+                    "SELECT DISTINCT a.external_id FROM activities a JOIN activity_tracks t ON t.activity_id = a.id WHERE a.external_id IS NOT NULL"
+                ).fetchall()
+            }
 
         async with httpx.AsyncClient() as client:
             await self.obtain_bearer_token(client)
 
-            # 1. Activities
+            # 1. Activities (paginated across the full requested date range)
             try:
-                acts = await self._get_json(
-                    client,
-                    "/activitylist-service/activities/search/activities",
-                    params={
-                        "start": 0,
-                        "limit": min(100, days_back * 4),
-                        "startDate": start_s,
-                        "endDate": end_s,
-                    },
-                )
-                if isinstance(acts, list):
+                page_start = 0
+                page_size = 100
+                while True:
+                    acts = await self._get_json(
+                        client,
+                        "/activitylist-service/activities/search/activities",
+                        params={
+                            "start": page_start,
+                            "limit": page_size,
+                            "startDate": start_s,
+                            "endDate": end_s,
+                        },
+                    )
+                    if not isinstance(acts, list) or not acts:
+                        break
                     for item in acts:
                         try:
-                            await self._upsert_api_activity(client, item, include_fit_files)
+                            ext_id = f"garmin_{item.get('activityId')}"
+                            need_fit = include_fit_files and (ext_id not in existing_with_tracks)
+                            act_warnings = await self._upsert_api_activity(client, item, need_fit)
+                            if act_warnings:
+                                summary["warnings"].extend(act_warnings)
                             summary["activities_synced"] += 1
                         except Exception as exc:
                             summary["errors"].append(f"Aktivitet {item.get('activityId')}: {exc}")
+                    if len(acts) < page_size:
+                        break
+                    page_start += page_size
             except Exception as exc:
                 summary["errors"].append(f"Aktivitetsliste: {exc}")
 
-            # 2. Range health metrics (steps, stress, HRV, VO2 max, daily summaries v2, body battery, weight)
+            # 2. Range health metrics in <= 28-day chunks so multi-month / multi-year syncs succeed
             daily_map: dict[str, dict[str, Any]] = {}
 
             def ensure_day(d_str: str) -> dict[str, Any]:
                 return daily_map.setdefault(d_str, {"date": d_str, "source": "garmin_api"})
 
-            for ep, params, handler in (
-                (f"/usersummary-service/stats/steps/daily/{start_s}/{end_s}", None, "steps"),
-                (f"/usersummary-service/stats/stress/daily/{start_s}/{end_s}", None, "stress"),
-                (f"/hrv-service/hrv/daily/{start_s}/{end_s}", None, "hrv"),
-                (f"/metrics-service/metrics/maxmet/daily/{start_s}/{end_s}", None, "vo2"),
-                ("/usersummary-service/v2/dailysummaries", {"startDate": start_s, "endDate": end_s}, "daily_summaries"),
-                ("/wellness-service/wellness/bodyBattery/reports/daily", {"startDate": start_s, "endDate": end_s}, "body_battery"),
-                (f"/weight-service/weight/range/{start_s}/{end_s}", {"includeAll": "true"}, "weight"),
-            ):
+            chunk_end = end_d
+            while chunk_end >= start_d:
+                chunk_start = max(start_d, chunk_end - timedelta(days=27))
+                cs, ce = chunk_start.isoformat(), chunk_end.isoformat()
+
+                for ep, params, handler in (
+                    (f"/usersummary-service/stats/steps/daily/{cs}/{ce}", None, "steps"),
+                    (f"/usersummary-service/stats/stress/daily/{cs}/{ce}", None, "stress"),
+                    (f"/hrv-service/hrv/daily/{cs}/{ce}", None, "hrv"),
+                    (f"/metrics-service/metrics/maxmet/daily/{cs}/{ce}", None, "vo2"),
+                    ("/usersummary-service/v2/dailysummaries", {"startDate": cs, "endDate": ce}, "daily_summaries"),
+                    ("/wellness-service/wellness/bodyBattery/reports/daily", {"startDate": cs, "endDate": ce}, "body_battery"),
+                    (f"/weight-service/weight/range/{cs}/{ce}", {"includeAll": "true"}, "weight"),
+                ):
+                    try:
+                        data = await self._get_json(client, ep, params=params)
+                        self._merge_range_health(data, handler, ensure_day)
+                    except Exception as exc:
+                        summary["errors"].append(f"{handler} ({cs}..{ce}): {exc}")
+
+                # Sleep range summaries (batch)
                 try:
-                    data = await self._get_json(client, ep, params=params)
-                    self._merge_range_health(data, handler, ensure_day)
+                    sleep_sum = await self._get_json(
+                        client,
+                        "/sleep-service/sleep/dailySleepSummariesByDate",
+                        params={"startDate": cs, "endDate": ce},
+                    )
+                    if isinstance(sleep_sum, dict):
+                        items = sleep_sum.get("dailySleepDTOs") or sleep_sum.get("data") or []
+                    elif isinstance(sleep_sum, list):
+                        items = sleep_sum
+                    else:
+                        items = []
+                    for dto in items:
+                        if isinstance(dto, dict):
+                            inner = dto.get("dailySleepDTO") or dto
+                            c_date = inner.get("calendarDate")
+                            if c_date and int(inner.get("sleepTimeSeconds") or 0) > 0:
+                                self._upsert_sleep(str(c_date)[:10], dto)
+                                summary["sleep_days_synced"] += 1
                 except Exception as exc:
-                    summary["errors"].append(f"{handler}: {exc}")
+                    msg = f"Søvnoversikt {cs}..{ce} hoppet over: {exc}"
+                    logger.warning(msg)
+                    summary["warnings"].append(msg)
+
+                chunk_end = chunk_start - timedelta(days=1)
 
             # 3. Fitness age (latest day)
             try:
@@ -195,32 +252,12 @@ class GarminPersonalApiService:
                 if isinstance(fa, dict) and fa.get("fitnessAge") is not None:
                     ensure_day(end_s)["fitness_age"] = int(round(float(fa["fitnessAge"])))
             except Exception as exc:
-                logger.debug("Fitness age skipped: %s", exc)
+                msg = f"Fitness age hoppet over: {exc}"
+                logger.warning(msg)
+                summary["warnings"].append(msg)
 
-            # 4. Sleep: try range summaries first, then per-day detailed sleep where available
-            try:
-                sleep_sum = await self._get_json(
-                    client,
-                    "/sleep-service/sleep/dailySleepSummariesByDate",
-                    params={"startDate": start_s, "endDate": end_s},
-                )
-                if isinstance(sleep_sum, dict):
-                    items = sleep_sum.get("dailySleepDTOs") or sleep_sum.get("data") or []
-                elif isinstance(sleep_sum, list):
-                    items = sleep_sum
-                else:
-                    items = []
-                for dto in items:
-                    if isinstance(dto, dict):
-                        inner = dto.get("dailySleepDTO") or dto
-                        c_date = inner.get("calendarDate")
-                        if c_date and int(inner.get("sleepTimeSeconds") or 0) > 0:
-                            self._upsert_sleep(str(c_date)[:10], dto)
-                            summary["sleep_days_synced"] += 1
-            except Exception as exc:
-                logger.debug("Sleep range summary skipped: %s", exc)
-
-            cur = start_d
+            # 4. Per-day detailed sleep only for the most recent 7 days (gives sleepScores/levels if missing in range summary)
+            cur = max(start_d, end_d - timedelta(days=6))
             while cur <= end_d:
                 d_str = cur.isoformat()
                 try:
@@ -229,9 +266,10 @@ class GarminPersonalApiService:
                         inner = sl.get("dailySleepDTO") or sl
                         if int(inner.get("sleepTimeSeconds") or 0) > 0:
                             self._upsert_sleep(d_str, sl)
-                            summary["sleep_days_synced"] += 1
                 except Exception as exc:
-                    logger.debug("Sleep %s skipped: %s", d_str, exc)
+                    msg = f"Søvndetaljer {d_str} hoppet over: {exc}"
+                    logger.warning(msg)
+                    summary["warnings"].append(msg)
                 cur += timedelta(days=1)
 
             with get_conn() as conn:
@@ -438,7 +476,11 @@ class GarminPersonalApiService:
                     avg_spo2 = COALESCE(excluded.avg_spo2, sleep_records.avg_spo2),
                     avg_respiration = COALESCE(excluded.avg_respiration, sleep_records.avg_respiration),
                     restless_moments = COALESCE(excluded.restless_moments, sleep_records.restless_moments),
-                    stages_json = excluded.stages_json
+                    stages_json = CASE
+                        WHEN excluded.stages_json IN ('', '[]') AND sleep_records.stages_json NOT IN ('', '[]')
+                        THEN sleep_records.stages_json
+                        ELSE excluded.stages_json
+                    END
                 """,
                 (
                     d_str,
@@ -462,11 +504,15 @@ class GarminPersonalApiService:
 
     async def _upsert_api_activity(
         self, client: httpx.AsyncClient, item: dict[str, Any], include_fit_files: bool
-    ) -> None:
+    ) -> list[str]:
         ext_id = f"garmin_{item.get('activityId')}"
         act_type = (item.get("activityType", {}) or {}).get("typeKey", "other")
         name = item.get("activityName") or act_type
-        start_time = item.get("startTimeLocal") or item.get("startTimeGMT") or datetime.now(timezone.utc).isoformat()
+        warnings: list[str] = []
+        raw_gmt = item.get("startTimeGMT") or item.get("beginTimestamp")
+        start_time, start_estimated = normalize_utc_iso(raw_gmt, label=ext_id)
+        if start_estimated:
+            warnings.append(f"{name} ({ext_id}): mangler UTC-starttid – bruker estimert nåtid.")
         parsed_fit: dict[str, Any] | None = None
 
         if include_fit_files and item.get("hasPolyline", True):
@@ -474,97 +520,43 @@ class GarminPersonalApiService:
                 raw_fit = await self._get_bytes(client, f"/download-service/files/activity/{item['activityId']}")
                 parsed_fit = parse_fit_bytes(raw_fit, filename=f"{name}.fit")
             except Exception as exc:
-                logger.debug("FIT download skipped for %s: %s", ext_id, exc)
+                msg = f"FIT-nedlasting hoppet over for {ext_id}: {exc}"
+                logger.warning(msg)
+                warnings.append(msg)
 
         tracks = parsed_fit["tracks"] if parsed_fit else []
         device_name = (parsed_fit or {}).get("device_name") or item.get("deviceId") or "Garmin Connect"
         device_type = (parsed_fit or {}).get("device_type") or ("alpha" if "alpha" in str(device_name).lower() else "watch")
 
         with get_conn() as conn:
-            existing = conn.execute("SELECT id FROM activities WHERE external_id = ?", (ext_id,)).fetchone()
-            if existing:
-                act_id = existing["id"]
-                conn.execute(
-                    """
-                    UPDATE activities SET
-                        name = ?, activity_type = ?, start_time = ?, duration_sec = ?,
-                        moving_duration_sec = ?, distance_m = ?, elevation_gain_m = ?,
-                        elevation_loss_m = ?, avg_speed_mps = ?, max_speed_mps = ?,
-                        avg_hr = ?, max_hr = ?, calories = ?, has_gps = ?
-                    WHERE id = ?
-                    """,
-                    (
-                        name,
-                        act_type,
-                        start_time,
-                        float(item.get("duration") or 0),
-                        float(item.get("movingDuration") or item.get("duration") or 0),
-                        float(item.get("distance") or 0),
-                        float(item.get("elevationGain") or 0),
-                        float(item.get("elevationLoss") or 0),
-                        float(item.get("averageSpeed") or 0),
-                        float(item.get("maxSpeed") or 0),
-                        item.get("averageHR"),
-                        item.get("maxHR"),
-                        item.get("calories"),
-                        1 if tracks else 0,
-                        act_id,
-                    ),
-                )
-            else:
-                cur = conn.execute(
-                    """
-                    INSERT INTO activities (
-                        external_id, source, device_name, device_type, name, activity_type,
-                        start_time, duration_sec, moving_duration_sec, distance_m,
-                        elevation_gain_m, elevation_loss_m, avg_speed_mps, max_speed_mps,
-                        avg_hr, max_hr, calories, avg_cadence, avg_power,
-                        training_effect_aerobic, training_effect_anaerobic, has_gps, raw_metadata_json
-                    ) VALUES (?, 'garmin_api', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        ext_id,
-                        str(device_name),
-                        device_type,
-                        name,
-                        act_type,
-                        start_time,
-                        float(item.get("duration") or 0),
-                        float(item.get("movingDuration") or item.get("duration") or 0),
-                        float(item.get("distance") or 0),
-                        float(item.get("elevationGain") or 0),
-                        float(item.get("elevationLoss") or 0),
-                        float(item.get("averageSpeed") or 0),
-                        float(item.get("maxSpeed") or 0),
-                        item.get("averageHR"),
-                        item.get("maxHR"),
-                        item.get("calories"),
-                        item.get("averageRunningCadenceInStepsPerMinute"),
-                        item.get("avgPower"),
-                        item.get("aerobicTrainingEffect"),
-                        item.get("anaerobicTrainingEffect"),
-                        1 if tracks else 0,
-                        json.dumps(item),
-                    ),
-                )
-                act_id = cur.lastrowid
-
+            act_id = upsert_activity(
+                conn,
+                external_id=ext_id,
+                source="garmin_api",
+                device_name=str(device_name),
+                device_type=device_type,
+                name=name,
+                activity_type=act_type,
+                start_time=start_time,
+                start_time_estimated=start_estimated,
+                duration_sec=float(item.get("duration") or 0),
+                moving_duration_sec=float(item.get("movingDuration") or item.get("duration") or 0),
+                distance_m=float(item.get("distance") or 0),
+                elevation_gain_m=float(item.get("elevationGain") or 0),
+                elevation_loss_m=float(item.get("elevationLoss") or 0),
+                avg_speed_mps=float(item.get("averageSpeed") or 0),
+                max_speed_mps=float(item.get("maxSpeed") or 0),
+                avg_hr=item.get("averageHR"),
+                max_hr=item.get("maxHR"),
+                calories=item.get("calories"),
+                avg_cadence=item.get("averageRunningCadenceInStepsPerMinute"),
+                avg_power=item.get("avgPower"),
+                training_effect_aerobic=item.get("aerobicTrainingEffect"),
+                training_effect_anaerobic=item.get("anaerobicTrainingEffect"),
+                has_gps=bool(tracks),
+                raw_metadata=item,
+                preserve_device_on_update=(parsed_fit is None),
+            )
             if tracks:
-                conn.execute("DELETE FROM activity_tracks WHERE activity_id = ?", (act_id,))
-                for trk in tracks:
-                    conn.execute(
-                        """
-                        INSERT INTO activity_tracks (
-                            activity_id, track_name, track_role, color, points_json, waypoints_json, stats_json
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            act_id,
-                            trk["track_name"],
-                            trk["track_role"],
-                            trk["color"],
-                            json.dumps(trk["points"]),
-                            json.dumps(trk.get("waypoints", [])),
-                            json.dumps(trk.get("stats", {})),
-                        ),
-                    )
+                replace_own_activity_tracks(conn, act_id, tracks)
+        return warnings

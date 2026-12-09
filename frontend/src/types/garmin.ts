@@ -1,9 +1,19 @@
 export type NavTab = 'overview' | 'training' | 'sleep' | 'route3d' | 'planner' | 'settings';
 
+export type SourceId =
+  | 'oura'
+  | 'garmin_api'
+  | 'withings'
+  | 'strava'
+  | 'intervals'
+  | 'alpha_gpx'
+  | 'manual_upload'
+  | 'demo';
+
 export interface DailyHealth {
   date: string;
-  steps: number;
-  step_goal: number;
+  steps: number | null;
+  step_goal: number | null;
   resting_hr: number | null;
   min_hr: number | null;
   max_hr: number | null;
@@ -32,9 +42,9 @@ export interface DailyHealth {
   vascular_age?: number | null;
   vo2_max: number | null;
   fitness_age: number | null;
-  source: string;
-  available_sources?: string[];
-  sources_used?: Record<string, string>;
+  source: SourceId;
+  available_sources?: SourceId[];
+  sources_used?: Record<string, SourceId>;
   tags?: string[];
 }
 
@@ -56,9 +66,9 @@ export interface SleepRecord {
   restless_moments: number | null;
   readiness_score?: number | null;
   temp_deviation_c?: number | null;
-  available_sources?: string[];
+  available_sources?: SourceId[];
   tags?: string[];
-  source: string;
+  source: SourceId;
 }
 
 export interface CorrelationRow {
@@ -67,7 +77,7 @@ export interface CorrelationRow {
   resting_hr: number | null;
   body_battery_high: number | null;
   stress_avg: number | null;
-  steps: number;
+  steps: number | null;
   sleep_duration_sec: number | null;
   deep_sec: number | null;
   rem_sec: number | null;
@@ -114,7 +124,7 @@ export interface ActivityTrack {
 export interface ActivitySummary {
   id: number;
   external_id: string | null;
-  source: string;
+  source: SourceId;
   device_name: string;
   device_type: string;
   name: string;
@@ -139,6 +149,8 @@ export interface ActivitySummary {
   has_gps: boolean;
   is_snapped: boolean;
   is_elevation_corrected: boolean;
+  elevation_provider?: string | null;
+  start_time_estimated?: boolean;
   overlap_group_id?: string | null;
   is_duplicate_hidden?: boolean;
 }
@@ -154,7 +166,7 @@ export interface ProviderStatus {
   last_sync_at: string | null;
 }
 
-export type SourcePriorities = Record<string, string[]>;
+export type SourcePriorities = Record<string, SourceId[]>;
 
 export interface ActivityDetail extends ActivitySummary {
   tracks: ActivityTrack[];

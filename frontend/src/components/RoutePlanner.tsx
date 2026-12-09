@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
 import {
   Download,
+  ExternalLink,
+  LocateFixed,
   MapPin,
   Mountain,
   Move,
@@ -11,9 +13,13 @@ import {
   Save,
   Scissors,
   Search,
+  Send,
   Spline,
   Trash2,
   Undo2,
+  Upload,
+  Usb,
+  X,
 } from 'lucide-react';
 import {
   Area,
@@ -27,8 +33,17 @@ import {
 import { api } from '../api/client';
 import { APP_CONFIG } from '../config/app';
 import { useI18n } from '../i18n';
-import type { PlannedRoute, RouteAnchor, RouteSegment, SegmentMode } from '../types/garmin';
-import { formatDistance, formatDuration, haversineMeters } from '../utils/format';
+import type {
+  ActivitySummary,
+  PlannedRoute,
+  RouteAnchor,
+  RouteSegment,
+  SegmentMode,
+  SystemStatus,
+} from '../types/garmin';
+import { formatDistance, formatDuration } from '../utils/format';
+import { haversineMeters } from '../utils/geo';
+import { getBrowserGeolocationEnabled, getBrowserPosition } from '../utils/locationPref';
 import { buildMapStyle, MAP_LAYERS, type MapLayerKey } from '../utils/mapStyles';
 
 type PlannerTool = 'draw' | 'curve' | 'split' | 'offset' | 'delete';
@@ -92,7 +107,12 @@ function closestPointOnSegment(
   };
 }
 
-export function RoutePlanner() {
+interface RoutePlannerProps {
+  status?: SystemStatus | null;
+  activities?: ActivitySummary[];
+}
+
+export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
   const { t, locale, fmt } = useI18n();
   const [savedRoutes, setSavedRoutes] = useState<PlannedRoute[]>([]);
   const [editingId, setEditingId] = useState<number | undefined>(undefined);
@@ -118,10 +138,27 @@ export function RoutePlanner() {
     { label: string; subtitle: string; lat: number; lon: number; source: string }[]
   >([]);
   const [searchBusy, setSearchBusy] = useState(false);
+  const [geoBusy, setGeoBusy] = useState(false);
+  const [garminModalOpen, setGarminModalOpen] = useState(false);
+  const [garminScanning, setGarminScanning] = useState(false);
+  const [garminSending, setGarminSending] = useState(false);
+  const [garminDevices, setGarminDevices] = useState<
+    { id: string; name: string; mount_path: string; target_dir: string; kind: 'newfiles' | 'gpx' }[]
+  >([]);
+  const [garminLinks, setGarminLinks] = useState({
+    connect: 'https://connect.garmin.com/modern/courses',
+    explore: 'https://explore.garmin.com/',
+  });
+  const [garminModalMsg, setGarminModalMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markersRef = useRef<maplibregl.Marker[]>([]);
+  const styleReadyRef = useRef(false);
+  const [styleTick, setStyleTick] = useState(0);
+  const prevStyleCfgRef = useRef<{ layerKey: MapLayerKey; is3D: boolean }>({ layerKey, is3D });
+  const initialCenteredRef = useRef(false);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
 
   // Keep latest state/tool refs for map click handler
   const stateRef = useRef(state);
@@ -167,8 +204,10 @@ export function RoutePlanner() {
     state.segments.forEach((seg, idx) => {
       const pts = seg.coordinates;
       if (!pts.length) return;
-      if (idx === 0) coords.push(...pts);
-      else coords.push(...pts.slice(1));
+      const start = idx === 0 ? 0 : 1;
+      for (let i = start; i < pts.length; i++) {
+        coords.push(pts[i]);
+      }
     });
     return coords;
   }, [state.segments]);
@@ -274,6 +313,7 @@ export function RoutePlanner() {
 
   // Append a new anchor (used by map click and location search)
   const appendAnchorAt = async (lon: number, lat: number, label?: string) => {
+    initialCenteredRef.current = true;
     const cur = stateRef.current;
     const activeMode = drawModeRef.current;
     const newAnchor: RouteAnchor = {
@@ -389,6 +429,7 @@ export function RoutePlanner() {
       if (hits.length === 0) {
         setStatusMsg(t.planner.noLocationHits);
       } else if (hits.length === 1 && hits[0].source === 'coordinates') {
+        initialCenteredRef.current = true;
         mapRef.current?.flyTo({ center: [hits[0].lon, hits[0].lat], zoom: 13 });
       }
     } catch (err) {
@@ -401,38 +442,114 @@ export function RoutePlanner() {
   // Init MapLibre
   useEffect(() => {
     if (!mapContainerRef.current) return;
+    styleReadyRef.current = false;
+    const homeLat = status?.privacy_settings?.home_lat;
+    const homeLon = status?.privacy_settings?.home_lon;
+    const initCenter: [number, number] =
+      homeLat != null && homeLon != null ? [homeLon, homeLat] : [10.66, 60.0];
+
     const map = new maplibregl.Map({
       container: mapContainerRef.current,
       style: buildMapStyle(layerKey, is3D),
-      center: [10.66, 60.0],
+      center: initCenter,
       zoom: 12,
-      pitch: is3D ? 55 : 0,
+      pitch: is3D ? 50 : 0,
       maxPitch: 85,
+      fadeDuration: 0,
+      maxTileCacheSize: 80,
     });
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
+    map.on('style.load', () => {
+      styleReadyRef.current = true;
+      setStyleTick((n) => n + 1);
+    });
+    map.on('movestart', (e) => {
+      if (e.originalEvent) {
+        initialCenteredRef.current = true;
+      }
+    });
     map.on('click', (e) => {
       handleMapClick(e.lngLat.lng, e.lngLat.lat);
     });
     mapRef.current = map;
 
     return () => {
+      styleReadyRef.current = false;
       markersRef.current.forEach((m) => m.remove());
       map.remove();
       mapRef.current = null;
     };
   }, []);
 
+  // Resolve smart initial center for new routes (browser opt-in -> home zone -> latest GPS track -> default)
+  useEffect(() => {
+    let cancelled = false;
+    const canAutoCenter = () =>
+      !cancelled && !initialCenteredRef.current && stateRef.current.anchors.length === 0 && !editingId;
+
+    const resolveStartCenter = async () => {
+      if (!canAutoCenter()) return;
+      const map = mapRef.current;
+      if (!map) return;
+
+      if (getBrowserGeolocationEnabled()) {
+        try {
+          const pos = await getBrowserPosition();
+          if (canAutoCenter()) {
+            initialCenteredRef.current = true;
+            map.jumpTo({ center: [pos.lon, pos.lat], zoom: 12.5 });
+            return;
+          }
+        } catch {
+          // Fall through cleanly to home zone / latest GPS activity
+        }
+      }
+
+      const homeLat = status?.privacy_settings?.home_lat;
+      const homeLon = status?.privacy_settings?.home_lon;
+      if (homeLat != null && homeLon != null && canAutoCenter()) {
+        initialCenteredRef.current = true;
+        map.jumpTo({ center: [homeLon, homeLat], zoom: 12 });
+        return;
+      }
+
+      const latestGps = activities.find((a) => a.has_gps);
+      if (latestGps && canAutoCenter()) {
+        try {
+          const detail = await api.getActivity(latestGps.id);
+          const firstPt = detail.tracks?.[0]?.points?.find(
+            (p) => Number.isFinite(p.lon) && Number.isFinite(p.lat),
+          );
+          if (firstPt && canAutoCenter()) {
+            initialCenteredRef.current = true;
+            map.jumpTo({ center: [firstPt.lon, firstPt.lat], zoom: 12 });
+          }
+        } catch {
+          // Ignore and keep default center
+        }
+      }
+    };
+    resolveStartCenter();
+    return () => {
+      cancelled = true;
+    };
+  }, [status?.privacy_settings?.home_lat, status?.privacy_settings?.home_lon, activities]);
+
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
+    const prev = prevStyleCfgRef.current;
+    if (prev.layerKey === layerKey && prev.is3D === is3D) return;
+    prevStyleCfgRef.current = { layerKey, is3D };
+    styleReadyRef.current = false;
     map.setStyle(buildMapStyle(layerKey, is3D));
-    map.easeTo({ pitch: is3D ? 55 : 0, duration: 350 });
+    map.easeTo({ pitch: is3D ? 50 : 0, duration: 350 });
   }, [layerKey, is3D]);
 
   // Render route segments + interactive anchor/curve/offset markers
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    if (!map || !styleReadyRef.current) return;
 
     const syncMapObjects = () => {
       const style = map.getStyle();
@@ -563,10 +680,7 @@ export function RoutePlanner() {
           handle.style.background = tool === 'curve' ? '#f97316' : '#38bdf8';
           handle.style.border = '2px solid #0a0f14';
           handle.style.cursor = 'move';
-          handle.title =
-            tool === 'curve'
-              ? 'Dra for å bøye vektoren ut i en bue'
-              : 'Dra for å forskyve vektoren rett (setter inn rette knekkpunkter uten bue)';
+          handle.title = tool === 'curve' ? t.planner.curveHandleHint : t.planner.offsetHandleHint;
 
           const m = new maplibregl.Marker({ element: handle, draggable: true })
             .setLngLat([midLon, midLat])
@@ -640,9 +754,8 @@ export function RoutePlanner() {
       }
     };
 
-    if (map.isStyleLoaded()) syncMapObjects();
-    else map.once('style.load', syncMapObjects);
-  }, [state, tool, layerKey, is3D]);
+    syncMapObjects();
+  }, [state, tool, styleTick]);
 
   const handleFetchElevation = async () => {
     if (flatCoordinates.length < 2) return;
@@ -653,24 +766,29 @@ export function RoutePlanner() {
       setElevStats({ gain: res.elevation_gain_m, loss: res.elevation_loss_m });
       setStatusMsg(fmt(t.planner.eleUpdated, { gain: res.elevation_gain_m, loss: res.elevation_loss_m }));
     } catch (e) {
-      setStatusMsg(`Kunne ikke hente høydeprofil: ${(e as Error).message}`);
+      setStatusMsg(fmt(t.planner.eleError, { error: (e as Error).message }));
     } finally {
       setBusy(false);
     }
   };
 
   const handleToggleSegmentMode = async (segIdx: number, nextMode: SegmentMode) => {
-    const seg = state.segments[segIdx];
-    const fAnc = state.anchors.find((x) => x.id === seg.from_anchor_id);
-    const tAnc = state.anchors.find((x) => x.id === seg.to_anchor_id);
+    const cur = stateRef.current;
+    const seg = cur.segments[segIdx];
+    if (!seg) return;
+    const fAnc = cur.anchors.find((x) => x.id === seg.from_anchor_id);
+    const tAnc = cur.anchors.find((x) => x.id === seg.to_anchor_id);
     if (!fAnc || !tAnc) return;
     setBusy(true);
     try {
       const updated = await buildSegmentBetween(fAnc, tAnc, nextMode, null, seg.id);
+      const latest = stateRef.current;
       commitState({
-        anchors: state.anchors,
-        segments: state.segments.map((s, i) => (i === segIdx ? updated : s)),
+        anchors: latest.anchors,
+        segments: latest.segments.map((s) => (s.id === seg.id ? updated : s)),
       });
+    } catch (e) {
+      setStatusMsg(fmt(t.common.errorPrefix, { error: (e as Error).message }));
     } finally {
       setBusy(false);
     }
@@ -682,16 +800,39 @@ export function RoutePlanner() {
     const revSegs: RouteSegment[] = [];
     for (let i = 0; i < revAnchors.length - 1; i++) {
       const origSeg = state.segments[state.segments.length - 1 - i];
-      revSegs.push(
-        await buildSegmentBetween(
-          revAnchors[i],
-          revAnchors[i + 1],
-          origSeg?.mode || 'freehand',
-          origSeg?.control_point || null,
-        ),
-      );
+      const mode: SegmentMode = origSeg?.mode || 'freehand';
+      if ((mode === 'freehand' || mode === 'curve') && origSeg && origSeg.coordinates.length >= 2) {
+        const reversedCoords = origSeg.coordinates.slice().reverse();
+        revSegs.push({
+          ...origSeg,
+          id: uid('seg'),
+          from_anchor_id: revAnchors[i].id,
+          to_anchor_id: revAnchors[i + 1].id,
+          coordinates: reversedCoords,
+          distance_m: origSeg.distance_m || segmentDistance(reversedCoords),
+        });
+      } else {
+        revSegs.push(
+          await buildSegmentBetween(
+            revAnchors[i],
+            revAnchors[i + 1],
+            mode,
+            origSeg?.control_point || null,
+          ),
+        );
+      }
     }
     commitState({ anchors: revAnchors, segments: revSegs });
+    if (elevationProfile.length > 1) {
+      const totalDist = elevationProfile[elevationProfile.length - 1].dist_m;
+      setElevationProfile(
+        elevationProfile
+          .slice()
+          .reverse()
+          .map((p) => ({ ...p, dist_m: Number(Math.max(0, totalDist - p.dist_m).toFixed(1)) })),
+      );
+      setElevStats((prev) => ({ gain: prev.loss, loss: prev.gain }));
+    }
   };
 
   const handleSaveRoute = async () => {
@@ -727,20 +868,22 @@ export function RoutePlanner() {
     }
   };
 
+  const buildCurrentRoutePayload = (desc?: string): PlannedRoute => ({
+    name: routeName.trim() || t.planner.defaultName,
+    description: desc ?? APP_CONFIG.appName,
+    activity_profile: profile,
+    anchors: state.anchors,
+    segments: state.segments,
+    coordinates: flatCoordinates,
+    distance_m: totalDistanceM,
+    elevation_gain_m: elevStats.gain,
+    elevation_loss_m: elevStats.loss,
+    estimated_duration_sec: estimatedDurationSec,
+  });
+
   const handleExportGpx = async () => {
     if (flatCoordinates.length < 2) return;
-    const payload: PlannedRoute = {
-      name: routeName.trim() || t.planner.defaultName,
-      description: APP_CONFIG.appName,
-      activity_profile: profile,
-      anchors: state.anchors,
-      segments: state.segments,
-      coordinates: flatCoordinates,
-      distance_m: totalDistanceM,
-      elevation_gain_m: elevStats.gain,
-      elevation_loss_m: elevStats.loss,
-      estimated_duration_sec: estimatedDurationSec,
-    };
+    const payload = buildCurrentRoutePayload(APP_CONFIG.appName);
     const resp = await fetch('/api/routes/export-preview-gpx', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -755,7 +898,57 @@ export function RoutePlanner() {
     URL.revokeObjectURL(url);
   };
 
+  const scanGarminDevices = async () => {
+    setGarminScanning(true);
+    setGarminModalMsg(null);
+    try {
+      const res = await api.listGarminDevices();
+      setGarminDevices(res.devices);
+      setGarminLinks({
+        connect: res.garmin_connect_courses_url,
+        explore: res.garmin_explore_url,
+      });
+    } catch (err) {
+      setGarminModalMsg({ kind: 'err', text: fmt(t.common.errorPrefix, { error: (err as Error).message }) });
+    } finally {
+      setGarminScanning(false);
+    }
+  };
+
+  const handleOpenGarminModal = () => {
+    if (flatCoordinates.length < 2) return;
+    setGarminModalOpen(true);
+    scanGarminDevices();
+  };
+
+  const handleSendToGarminUsb = async (targetDir: string) => {
+    if (flatCoordinates.length < 2) return;
+    setGarminSending(true);
+    setGarminModalMsg(null);
+    try {
+      const res = await api.sendRouteToGarmin(buildCurrentRoutePayload(), targetDir);
+      const msg = fmt(t.planner.sendGarminUsbSent, { file: res.filename, device: res.device_name });
+      setGarminModalMsg({ kind: 'ok', text: msg });
+      setStatusMsg(msg);
+    } catch (err) {
+      setGarminModalMsg({ kind: 'err', text: fmt(t.common.errorPrefix, { error: (err as Error).message }) });
+    } finally {
+      setGarminSending(false);
+    }
+  };
+
+  const handleDownloadAndOpenGarminWeb = async (target: 'connect' | 'explore') => {
+    await handleExportGpx();
+    const url = target === 'connect' ? garminLinks.connect : garminLinks.explore;
+    const label = target === 'connect' ? 'Garmin Connect' : 'Garmin Explore';
+    window.open(url, '_blank', 'noopener,noreferrer');
+    const msg = fmt(t.planner.sendGarminWebDone, { target: label });
+    setGarminModalMsg({ kind: 'ok', text: msg });
+    setStatusMsg(msg);
+  };
+
   const loadRouteIntoPlanner = (r: PlannedRoute) => {
+    initialCenteredRef.current = true;
     setEditingId(r.id);
     setRouteName(r.name);
     setProfile(r.activity_profile);
@@ -770,6 +963,67 @@ export function RoutePlanner() {
     }
   };
 
+  const handleJumpToMyLocation = async () => {
+    setGeoBusy(true);
+    setStatusMsg(null);
+    try {
+      const pos = await getBrowserPosition();
+      initialCenteredRef.current = true;
+      mapRef.current?.flyTo({ center: [pos.lon, pos.lat], zoom: 13 });
+    } catch (e) {
+      const rawMsg = (e as Error).message;
+      const errText =
+        rawMsg === 'GEOLOCATION_UNSUPPORTED'
+          ? t.common.geolocationUnsupported
+          : rawMsg === 'GEOLOCATION_FAILED'
+            ? t.common.geolocationFailed
+            : rawMsg;
+      setStatusMsg(fmt(t.planner.myLocationErr, { error: errText }));
+    } finally {
+      setGeoBusy(false);
+    }
+  };
+
+  const handleImportRouteFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const res = await api.importRouteFile(file);
+      initialCenteredRef.current = true;
+      setEditingId(undefined);
+      setRouteName(res.name || t.planner.defaultName);
+      setProfile(res.activity_profile || 'trail');
+      commitState({ anchors: res.anchors, segments: res.segments });
+      setElevationProfile(res.elevation_profile || []);
+      setElevStats({ gain: res.elevation_gain_m, loss: res.elevation_loss_m });
+      if (res.coordinates.length && mapRef.current) {
+        const bounds = new maplibregl.LngLatBounds();
+        res.coordinates.forEach((c) => bounds.extend([c[0], c[1]]));
+        mapRef.current.fitBounds(bounds, { padding: 70 });
+      }
+      const baseMsg = fmt(t.planner.importSuccess, {
+        name: res.name || file.name,
+        anchors: res.anchor_count,
+        points: res.total_points,
+      });
+      const multiMsg =
+        res.track_names.length > 1
+          ? ` ${fmt(t.planner.importMultiTrack, {
+              count: res.track_names.length,
+              track: res.track_names[res.selected_track_index] || res.track_names[0],
+            })}`
+          : '';
+      setStatusMsg(`${baseMsg}${multiMsg}`);
+    } catch (err) {
+      setStatusMsg(fmt(t.common.errorPrefix, { error: (err as Error).message }));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <>
       <div className="page-header">
@@ -779,6 +1033,20 @@ export function RoutePlanner() {
         </div>
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".gpx,.kml,.kmz"
+            style={{ display: 'none' }}
+            onChange={handleImportRouteFile}
+          />
+          <button
+            className="btn btn-sm"
+            onClick={() => importInputRef.current?.click()}
+            disabled={busy}
+          >
+            <Upload size={14} /> {t.planner.importBtn}
+          </button>
           <button className="btn btn-sm" onClick={handleUndo} disabled={!history.length}>
             <Undo2 size={14} /> {t.planner.undo}
           </button>
@@ -796,6 +1064,14 @@ export function RoutePlanner() {
           </button>
           <button className="btn btn-sm" onClick={handleExportGpx} disabled={flatCoordinates.length < 2}>
             <Download size={14} /> {t.planner.exportGpx}
+          </button>
+          <button
+            className="btn btn-sm"
+            style={{ borderColor: 'rgba(56, 189, 248, 0.55)', color: '#7dd3fc' }}
+            onClick={handleOpenGarminModal}
+            disabled={busy || flatCoordinates.length < 2}
+          >
+            <Send size={14} /> {t.planner.sendToGarmin}
           </button>
         </div>
       </div>
@@ -818,6 +1094,16 @@ export function RoutePlanner() {
             </div>
             <button type="submit" className="btn btn-sm" disabled={searchBusy}>
               {t.planner.searchBtn}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={geoBusy}
+              onClick={handleJumpToMyLocation}
+              title={t.planner.myLocation}
+            >
+              <LocateFixed size={13} />
+              <span>{t.planner.myLocation}</span>
             </button>
 
             {searchResults.length > 0 && (
@@ -855,7 +1141,7 @@ export function RoutePlanner() {
                         <span>{hit.label}</span>
                       </div>
                       <div style={{ fontSize: 11.5, color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {hit.subtitle} · {hit.lat.toFixed(4)}, {hit.lon.toFixed(4)}
+                        {hit.source === 'coordinates' ? t.planner.coordsWgs84 : hit.subtitle} · {hit.lat.toFixed(4)}, {hit.lon.toFixed(4)}
                       </div>
                     </div>
                     <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
@@ -863,6 +1149,7 @@ export function RoutePlanner() {
                         type="button"
                         className="btn btn-sm"
                         onClick={() => {
+                          initialCenteredRef.current = true;
                           mapRef.current?.flyTo({ center: [hit.lon, hit.lat], zoom: 13 });
                           setSearchResults([]);
                         }}
@@ -873,6 +1160,7 @@ export function RoutePlanner() {
                         type="button"
                         className="btn btn-sm btn-primary"
                         onClick={async () => {
+                          initialCenteredRef.current = true;
                           mapRef.current?.flyTo({ center: [hit.lon, hit.lat], zoom: 13 });
                           await appendAnchorAt(hit.lon, hit.lat, hit.label);
                           setSearchResults([]);
@@ -981,7 +1269,7 @@ export function RoutePlanner() {
                 >
                   {Object.keys(MAP_LAYERS).map((k) => (
                     <option key={k} value={k}>
-                      {t.mapLayers[k] || k}
+                      {(t.mapLayers as Record<string, string>)[k] || k}
                     </option>
                   ))}
                 </select>
@@ -1191,6 +1479,161 @@ export function RoutePlanner() {
           </div>
         </div>
       </div>
+
+      {garminModalOpen && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(6, 10, 15, 0.72)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 16,
+            zIndex: 60,
+          }}
+          onClick={() => setGarminModalOpen(false)}
+        >
+          <div
+            className="card"
+            style={{
+              width: '100%',
+              maxWidth: 520,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 14,
+              boxShadow: '0 24px 60px rgba(0,0,0,0.65)',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="card-title" style={{ marginBottom: 0 }}>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Send size={16} color="#38bdf8" />
+                <span>{t.planner.sendGarminTitle}</span>
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ padding: '4px 6px' }}
+                onClick={() => setGarminModalOpen(false)}
+                aria-label={t.planner.close}
+              >
+                <X size={14} />
+              </button>
+            </div>
+
+            {garminModalMsg && (
+              <div className={`alert ${garminModalMsg.kind === 'ok' ? 'alert-info' : 'alert-error'}`}>
+                {garminModalMsg.text}
+              </div>
+            )}
+
+            {/* USB Section */}
+            <div
+              style={{
+                padding: 12,
+                borderRadius: 10,
+                background: 'var(--surface-2)',
+                border: '1px solid var(--border)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <span style={{ fontWeight: 600, fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <Usb size={14} color="#22c55e" />
+                  {t.planner.sendGarminUsbTitle}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={garminScanning}
+                  onClick={scanGarminDevices}
+                >
+                  <RefreshCw size={12} /> {t.planner.sendGarminScanUsb}
+                </button>
+              </div>
+
+              {garminScanning ? (
+                <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>{t.planner.sendGarminScanning}</div>
+              ) : garminDevices.length > 0 ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {garminDevices.map((dev) => (
+                    <div
+                      key={dev.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        padding: '7px 10px',
+                        borderRadius: 8,
+                        background: 'var(--surface)',
+                        border: '1px solid var(--border)',
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 13, fontWeight: 600 }}>{dev.name}</div>
+                        <div className="mono" style={{ fontSize: 11, color: 'var(--muted)', wordBreak: 'break-all' }}>
+                          {dev.target_dir}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        disabled={garminSending}
+                        onClick={() => handleSendToGarminUsb(dev.target_dir)}
+                      >
+                        <Send size={12} /> {t.planner.sendGarminSendDevice}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>{t.planner.sendGarminNoUsb}</div>
+              )}
+            </div>
+
+            {/* Wireless via Garmin Connect / Explore */}
+            <div
+              style={{
+                padding: 12,
+                borderRadius: 10,
+                background: 'var(--surface-2)',
+                border: '1px solid var(--border)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <div style={{ fontWeight: 600, fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <ExternalLink size={14} color="#38bdf8" />
+                {t.planner.sendGarminWebTitle}
+              </div>
+              <p style={{ margin: 0, fontSize: 12, color: 'var(--muted)', lineHeight: 1.45 }}>
+                {t.planner.sendGarminWebHint}
+              </p>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() => handleDownloadAndOpenGarminWeb('connect')}
+                >
+                  <ExternalLink size={12} /> {t.planner.sendGarminOpenConnect}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => handleDownloadAndOpenGarminWeb('explore')}
+                >
+                  <ExternalLink size={12} /> {t.planner.sendGarminOpenExplore}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

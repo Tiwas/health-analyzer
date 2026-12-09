@@ -50,7 +50,7 @@ export function Layout({
           </div>
           <div>
             <h1>{APP_CONFIG.appName}</h1>
-            <p>{APP_CONFIG.subtitle}</p>
+            <p>{t.common.appSubtitle}</p>
           </div>
         </div>
 

@@ -10,7 +10,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { useI18n } from '../i18n';
+import { LOCALES, useI18n } from '../i18n';
 import type { CorrelationRow, DailyHealth, SleepRecord } from '../types/garmin';
 import { formatDateShort, formatHours } from '../utils/format';
 
@@ -100,7 +100,7 @@ export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabPr
               {activeHealth?.body_battery_high ?? '–'} / {activeHealth?.body_battery_low ?? '–'}
             </div>
             <div className="kpi-sub">
-              {t.sleep.steps}: {activeHealth?.steps?.toLocaleString(locale === 'nb' ? 'nb-NO' : 'en-US') ?? '–'} ·{' '}
+              {t.sleep.steps}: {activeHealth?.steps?.toLocaleString(LOCALES[locale].intlLocale) ?? '–'} ·{' '}
               {t.sleep.stress}: {activeHealth?.stress_avg ?? '–'}
             </div>
           </div>
@@ -160,7 +160,7 @@ export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabPr
                 <th>{t.overview.restingHr}</th>
                 <th>{t.sleep.hrv}</th>
                 <th>{t.sleep.readinessCol}</th>
-                <th>Body Battery</th>
+                <th>{t.common.bodyBattery}</th>
                 <th>{t.sleep.weightCol}</th>
                 <th>{t.sleep.bpCol}</th>
                 <th>{t.sleep.sleepCol}</th>
@@ -184,7 +184,9 @@ export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabPr
                       onClick={() => setSelectedDate(row.date)}
                     >
                       <td className="mono">{row.date}</td>
-                      <td className="mono">{row.steps.toLocaleString(locale === 'nb' ? 'nb-NO' : 'en-US')}</td>
+                      <td className="mono">
+                        {row.steps != null ? row.steps.toLocaleString(LOCALES[locale].intlLocale) : '–'}
+                      </td>
                       <td className="mono">{row.resting_hr ?? '–'} bpm</td>
                       <td className="mono">{row.hrv_ms ?? '–'} ms</td>
                       <td className="mono">

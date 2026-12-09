@@ -3,6 +3,9 @@ name = "garmin-personal-dashboard-backend"
 version = "0.1.0"
 description = "Open-source backend for Garmin Personal API, Alpha GPX/FIT tracks, 3D elevation correction, and route planning"
 requires-python = ">=3.11"
+dependencies = [
+    "defusedxml>=0.7.1",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
