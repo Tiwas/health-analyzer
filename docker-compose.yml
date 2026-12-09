@@ -1,8 +1,10 @@
 services:
   backend:
     build: ./backend
+    # Bind to loopback only: the API has no authentication and serves health and GPS data,
+    # so it must not be reachable from other machines on the LAN.
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     env_file:
       - .env
     environment:
@@ -14,8 +16,9 @@ services:
 
   frontend:
     build: ./frontend
+    # Loopback only: the Vite dev server proxies /api to the backend without authentication.
     ports:
-      - "5173:5173"
+      - "127.0.0.1:5173:5173"
     depends_on:
       - backend
     environment:

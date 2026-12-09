@@ -95,6 +95,8 @@ cp .env.example .env
 docker compose up --build
 ```
 
+Both ports (`8000` and `5173`) are published on `127.0.0.1` only. The API has no authentication, so do not change the bindings to `0.0.0.0` unless the machine is on a network you fully trust.
+
 ---
 
 ## Running Tests & Build

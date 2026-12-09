@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from html import escape
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -76,14 +77,20 @@ async def oauth_callback(
     state: str | None = None,
     error: str | None = None,
 ):
+    # Every value below comes from the query string or the URL path, so it must be
+    # HTML-escaped before it is reflected into the page (reflected XSS otherwise).
+    safe_provider = escape(provider)
     if error:
-        return HTMLResponse(f"<h3>OAuth-feil for {provider}: {error}</h3>", status_code=400)
+        return HTMLResponse(f"<h3>OAuth-feil for {safe_provider}: {escape(error)}</h3>", status_code=400)
     if not code:
-        return HTMLResponse(f"<h3>Mangler autorisasjonskode fra {provider}.</h3>", status_code=400)
+        return HTMLResponse(f"<h3>Mangler autorisasjonskode fra {safe_provider}.</h3>", status_code=400)
     try:
         frontend_origin = await exchange_oauth_code(provider, code=code, state=state)
     except Exception as exc:
-        return HTMLResponse(f"<h3>Kunne ikke fullføre innlogging for {provider}: {exc}</h3>", status_code=400)
+        return HTMLResponse(
+            f"<h3>Kunne ikke fullføre innlogging for {safe_provider}: {escape(str(exc))}</h3>",
+            status_code=400,
+        )
 
     target = f"{frontend_origin.rstrip('/')}/?oauth_connected={provider}" if frontend_origin else f"/?oauth_connected={provider}"
     return RedirectResponse(url=target)
