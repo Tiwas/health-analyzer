@@ -294,6 +294,7 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
 
   // Append a new anchor (used by map click and location search)
   const appendAnchorAt = async (lon: number, lat: number, label?: string) => {
+    initialCenteredRef.current = true;
     const cur = stateRef.current;
     const activeMode = drawModeRef.current;
     const newAnchor: RouteAnchor = {
@@ -409,6 +410,7 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
       if (hits.length === 0) {
         setStatusMsg(t.planner.noLocationHits);
       } else if (hits.length === 1 && hits[0].source === 'coordinates') {
+        initialCenteredRef.current = true;
         mapRef.current?.flyTo({ center: [hits[0].lon, hits[0].lat], zoom: 13 });
       }
     } catch (err) {
@@ -442,6 +444,11 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
       styleReadyRef.current = true;
       setStyleTick((n) => n + 1);
     });
+    map.on('movestart', (e) => {
+      if (e.originalEvent) {
+        initialCenteredRef.current = true;
+      }
+    });
     map.on('click', (e) => {
       handleMapClick(e.lngLat.lng, e.lngLat.lat);
     });
@@ -458,15 +465,18 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
   // Resolve smart initial center for new routes (browser opt-in -> home zone -> latest GPS track -> default)
   useEffect(() => {
     let cancelled = false;
+    const canAutoCenter = () =>
+      !cancelled && !initialCenteredRef.current && stateRef.current.anchors.length === 0 && !editingId;
+
     const resolveStartCenter = async () => {
-      if (initialCenteredRef.current || stateRef.current.anchors.length > 0 || editingId) return;
+      if (!canAutoCenter()) return;
       const map = mapRef.current;
       if (!map) return;
 
       if (getBrowserGeolocationEnabled()) {
         try {
           const pos = await getBrowserPosition();
-          if (!cancelled && stateRef.current.anchors.length === 0 && !editingId) {
+          if (canAutoCenter()) {
             initialCenteredRef.current = true;
             map.jumpTo({ center: [pos.lon, pos.lat], zoom: 12.5 });
             return;
@@ -478,20 +488,20 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
 
       const homeLat = status?.privacy_settings?.home_lat;
       const homeLon = status?.privacy_settings?.home_lon;
-      if (homeLat != null && homeLon != null && !cancelled && stateRef.current.anchors.length === 0) {
+      if (homeLat != null && homeLon != null && canAutoCenter()) {
         initialCenteredRef.current = true;
         map.jumpTo({ center: [homeLon, homeLat], zoom: 12 });
         return;
       }
 
       const latestGps = activities.find((a) => a.has_gps);
-      if (latestGps) {
+      if (latestGps && canAutoCenter()) {
         try {
           const detail = await api.getActivity(latestGps.id);
           const firstPt = detail.tracks?.[0]?.points?.find(
             (p) => Number.isFinite(p.lon) && Number.isFinite(p.lat),
           );
-          if (firstPt && !cancelled && stateRef.current.anchors.length === 0 && !editingId) {
+          if (firstPt && canAutoCenter()) {
             initialCenteredRef.current = true;
             map.jumpTo({ center: [firstPt.lon, firstPt.lat], zoom: 12 });
           }
@@ -504,7 +514,7 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
     return () => {
       cancelled = true;
     };
-  }, [status?.privacy_settings?.home_lat, status?.privacy_settings?.home_lon, activities, editingId]);
+  }, [status?.privacy_settings?.home_lat, status?.privacy_settings?.home_lon, activities]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -744,17 +754,22 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
   };
 
   const handleToggleSegmentMode = async (segIdx: number, nextMode: SegmentMode) => {
-    const seg = state.segments[segIdx];
-    const fAnc = state.anchors.find((x) => x.id === seg.from_anchor_id);
-    const tAnc = state.anchors.find((x) => x.id === seg.to_anchor_id);
+    const cur = stateRef.current;
+    const seg = cur.segments[segIdx];
+    if (!seg) return;
+    const fAnc = cur.anchors.find((x) => x.id === seg.from_anchor_id);
+    const tAnc = cur.anchors.find((x) => x.id === seg.to_anchor_id);
     if (!fAnc || !tAnc) return;
     setBusy(true);
     try {
       const updated = await buildSegmentBetween(fAnc, tAnc, nextMode, null, seg.id);
+      const latest = stateRef.current;
       commitState({
-        anchors: state.anchors,
-        segments: state.segments.map((s, i) => (i === segIdx ? updated : s)),
+        anchors: latest.anchors,
+        segments: latest.segments.map((s) => (s.id === seg.id ? updated : s)),
       });
+    } catch (e) {
+      setStatusMsg(fmt(t.common.errorPrefix, { error: (e as Error).message }));
     } finally {
       setBusy(false);
     }
@@ -979,6 +994,7 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
                         type="button"
                         className="btn btn-sm"
                         onClick={() => {
+                          initialCenteredRef.current = true;
                           mapRef.current?.flyTo({ center: [hit.lon, hit.lat], zoom: 13 });
                           setSearchResults([]);
                         }}
@@ -989,6 +1005,7 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
                         type="button"
                         className="btn btn-sm btn-primary"
                         onClick={async () => {
+                          initialCenteredRef.current = true;
                           mapRef.current?.flyTo({ center: [hit.lon, hit.lat], zoom: 13 });
                           await appendAnchorAt(hit.lon, hit.lat, hit.label);
                           setSearchResults([]);
