@@ -332,6 +332,7 @@ async def correct_activity(activity_id: int, req: CorrectionRequest) -> dict[str
     priv_home_lon = privacy_cfg.get("home_lon")
 
     messages: list[str] = []
+    track_updates: list[tuple[str, str | None, int]] = []
     primary_gain = act["corrected_gain_m"]
     primary_loss = act["corrected_loss_m"]
     any_snapped_ok = False
@@ -394,11 +395,7 @@ async def correct_activity(activity_id: int, req: CorrectionRequest) -> dict[str
                 any_ele_ok = True
             messages.append(f"{tr['track_name']}: Høyde korrigert via {used_provider} (+{gain} m / -{loss} m).")
 
-        with get_conn() as conn:
-            conn.execute(
-                "UPDATE activity_tracks SET points_json = ?, snapped_points_json = ? WHERE id = ?",
-                (json.dumps(pts), json.dumps(snapped_pts) if snapped_pts else None, tr["id"]),
-            )
+        track_updates.append((json.dumps(pts), json.dumps(snapped_pts) if snapped_pts else None, tr["id"]))
 
     new_ele_flag = (1 if any_ele_ok else 0) if req.correct_elevation else act["is_elevation_corrected"]
     if req.position_mode in ("snap_trail", "snap_bicycle", "snap_road"):
@@ -409,6 +406,11 @@ async def correct_activity(activity_id: int, req: CorrectionRequest) -> dict[str
         new_snap_flag = act["is_snapped"]
 
     with get_conn() as conn:
+        for pts_json, snapped_json, tr_id in track_updates:
+            conn.execute(
+                "UPDATE activity_tracks SET points_json = ?, snapped_points_json = ? WHERE id = ?",
+                (pts_json, snapped_json, tr_id),
+            )
         conn.execute(
             """
             UPDATE activities SET

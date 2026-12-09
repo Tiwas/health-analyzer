@@ -415,6 +415,7 @@ export const en = {
     PROVIDER_SYNC_FAILED: 'Sync from {{provider}} failed: {{reason}}',
     GARMIN_KEY_NOT_CONFIGURED: 'Garmin Personal API key is not configured.',
     GARMIN_SYNC_FAILED: 'Garmin sync failed: {{reason}}',
+    SYNC_ALREADY_RUNNING: 'A sync for {{provider}} is already running.',
   },
 };
 

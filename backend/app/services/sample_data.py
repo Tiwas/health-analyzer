@@ -108,7 +108,7 @@ def clear_demo_data() -> dict[str, int]:
         c_act = conn.execute("DELETE FROM activities WHERE source = 'demo'").rowcount
         c_health = conn.execute("DELETE FROM daily_health WHERE source = 'demo'").rowcount
         c_sleep = conn.execute("DELETE FROM sleep_records WHERE source = 'demo'").rowcount
-        c_routes = conn.execute("DELETE FROM planned_routes WHERE name = ?", (DEMO_ROUTE_NAME,)).rowcount
+        c_routes = conn.execute("DELETE FROM planned_routes WHERE is_demo = 1").rowcount
         conn.execute(
             "INSERT INTO app_settings(key, value) VALUES ('demo_dismissed', '1') "
             "ON CONFLICT(key) DO UPDATE SET value = '1'"
@@ -137,7 +137,7 @@ def seed_demo_data_if_empty(force: bool = False) -> bool:
             conn.execute("DELETE FROM activities WHERE source = 'demo'")
             conn.execute("DELETE FROM daily_health WHERE source = 'demo'")
             conn.execute("DELETE FROM sleep_records WHERE source = 'demo'")
-            conn.execute("DELETE FROM planned_routes WHERE name = ?", (DEMO_ROUTE_NAME,))
+            conn.execute("DELETE FROM planned_routes WHERE is_demo = 1")
             conn.execute("DELETE FROM app_settings WHERE key = 'demo_dismissed'")
 
         today = date.today()
@@ -495,8 +495,8 @@ def seed_demo_data_if_empty(force: bool = False) -> bool:
             """
             INSERT INTO planned_routes (
                 name, description, activity_profile, anchors_json, segments_json, coordinates_json,
-                distance_m, elevation_gain_m, elevation_loss_m, estimated_duration_sec
-            ) VALUES (?, ?, 'trail', ?, ?, ?, 3500, 95, 110, 2600)
+                distance_m, elevation_gain_m, elevation_loss_m, estimated_duration_sec, is_demo
+            ) VALUES (?, ?, 'trail', ?, ?, ?, 3500, 95, 110, 2600, 1)
             """,
             (
                 DEMO_ROUTE_NAME,

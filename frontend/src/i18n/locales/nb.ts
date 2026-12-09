@@ -417,5 +417,6 @@ export const nb: TranslationDict = {
     PROVIDER_SYNC_FAILED: 'Synk fra {{provider}} feilet: {{reason}}',
     GARMIN_KEY_NOT_CONFIGURED: 'Garmin Personal API-nøkkel er ikke konfigurert.',
     GARMIN_SYNC_FAILED: 'Garmin-synkronisering feilet: {{reason}}',
+    SYNC_ALREADY_RUNNING: 'En synkronisering for {{provider}} kjører allerede.',
   },
 };

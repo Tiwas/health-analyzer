@@ -143,6 +143,7 @@ CREATE TABLE IF NOT EXISTS planned_routes (
     elevation_gain_m REAL DEFAULT 0,
     elevation_loss_m REAL DEFAULT 0,
     estimated_duration_sec REAL DEFAULT 0,
+    is_demo INTEGER DEFAULT 0,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
@@ -211,6 +212,10 @@ def _migrate_existing_tables(conn: sqlite3.Connection) -> None:
     trk_cols = set(_table_columns(conn, "activity_tracks"))
     if "merged_from_activity_id" not in trk_cols:
         conn.execute("ALTER TABLE activity_tracks ADD COLUMN merged_from_activity_id INTEGER")
+
+    route_cols = set(_table_columns(conn, "planned_routes"))
+    if "is_demo" not in route_cols:
+        conn.execute("ALTER TABLE planned_routes ADD COLUMN is_demo INTEGER DEFAULT 0")
 
     # 2. daily_health composite PK (date, source) + new columns
     dh_pk = _pk_columns(conn, "daily_health")

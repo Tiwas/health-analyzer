@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from typing import Any, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, conlist
+
+CoordinatePoint = conlist(float, min_length=2, max_length=3)
 
 
 class TrackPoint(BaseModel):
@@ -100,7 +102,7 @@ class RouteSegment(BaseModel):
     to_anchor_id: str
     mode: Literal["freehand", "trail", "bicycle", "road", "curve"] = "freehand"
     control_point: tuple[float, float] | None = None  # (lon, lat) for curved arc
-    coordinates: list[list[float]] = Field(default_factory=list)  # [[lon, lat, ele?], ...]
+    coordinates: list[CoordinatePoint] = Field(default_factory=list)  # [[lon, lat, ele?], ...]
     distance_m: float = 0.0
     snapped: bool = False
 
@@ -111,7 +113,7 @@ class PlannedRouteIn(BaseModel):
     activity_profile: Literal["trail", "bicycle", "road", "offpiste"] = "trail"
     anchors: list[RouteAnchor]
     segments: list[RouteSegment]
-    coordinates: list[list[float]]  # [[lon, lat, ele?], ...]
+    coordinates: list[CoordinatePoint]  # [[lon, lat, ele?], ...]
     distance_m: float = 0.0
     elevation_gain_m: float = 0.0
     elevation_loss_m: float = 0.0
@@ -130,11 +132,11 @@ class SnapSegmentRequest(BaseModel):
 
 
 class ElevationProfileRequest(BaseModel):
-    coordinates: list[list[float]]  # [[lon, lat], ...]
+    coordinates: list[CoordinatePoint]  # [[lon, lat], ...]
 
 
 class SyncRequest(BaseModel):
-    days_back: int = 14
+    days_back: int = Field(default=14, ge=1, le=3650)
     include_fit_files: bool = True
 
 

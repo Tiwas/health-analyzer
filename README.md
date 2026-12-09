@@ -72,7 +72,7 @@ pip install -r requirements.txt
 python -m app.run
 ```
 
-The backend automatically selects the first available port starting from `8000`, writes the active port to `data/.backend_port`, and logs the active URL in the console.
+The backend automatically selects the first available port starting from `8000`, writes the active port to `data/.backend_port`, and logs the active URL in the console. Auto-reload is disabled by default (`DEV_RELOAD=false`; set `DEV_RELOAD=true` in `.env` during backend development).
 
 ### 3. Start Frontend (React + Vite)
 

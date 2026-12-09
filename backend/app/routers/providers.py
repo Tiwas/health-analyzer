@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from html import escape
 from typing import Any
 
@@ -20,6 +21,15 @@ from ..services.providers import (
 )
 
 router = APIRouter(prefix="/api/providers", tags=["providers"])
+_SYNC_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def _get_sync_lock(provider: str) -> asyncio.Lock:
+    lock = _SYNC_LOCKS.get(provider)
+    if lock is None:
+        lock = asyncio.Lock()
+        _SYNC_LOCKS[provider] = lock
+    return lock
 
 
 class ProviderCredentialsIn(BaseModel):
@@ -109,16 +119,20 @@ async def oauth_callback(
 async def trigger_provider_sync(provider: str, days_back: int = Query(default=30, ge=1, le=3650)) -> dict[str, Any]:
     if provider not in OAUTH_PROVIDERS:
         raise api_error(404, "UNKNOWN_PROVIDER", f"Unknown provider: {provider}.", provider=provider)
-    try:
-        return await sync_provider(provider, days_back=days_back)
-    except Exception as exc:
-        raise api_error(
-            502,
-            "PROVIDER_SYNC_FAILED",
-            f"Sync from {provider} failed: {exc}",
-            provider=provider,
-            reason=str(exc),
-        ) from exc
+    lock = _get_sync_lock(provider)
+    if lock.locked():
+        raise api_error(409, "SYNC_ALREADY_RUNNING", f"Sync for {provider} is already in progress.", provider=provider)
+    async with lock:
+        try:
+            return await sync_provider(provider, days_back=days_back)
+        except Exception as exc:
+            raise api_error(
+                502,
+                "PROVIDER_SYNC_FAILED",
+                f"Sync from {provider} failed: {exc}",
+                provider=provider,
+                reason=str(exc),
+            ) from exc
 
 
 @router.delete("/{provider}")

@@ -14,6 +14,7 @@ from ..services.garmin_api import GarminPersonalApiService
 from ..services.parsers import parse_activity_file
 from ..services.priority import detect_and_resolve_overlaps, get_source_priorities, save_source_priorities
 from ..services.sample_data import clear_demo_data, has_demo_data, seed_demo_data_if_empty
+from .providers import _get_sync_lock
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
@@ -77,10 +78,14 @@ async def trigger_garmin_sync(req: SyncRequest) -> dict[str, Any]:
             "GARMIN_KEY_NOT_CONFIGURED",
             "Garmin Personal API key is not configured.",
         )
-    try:
-        result = await svc.sync_recent_data(days_back=req.days_back, include_fit_files=req.include_fit_files)
-    except Exception as exc:
-        raise api_error(502, "GARMIN_SYNC_FAILED", f"Garmin sync failed: {exc}", reason=str(exc)) from exc
+    lock = _get_sync_lock("garmin")
+    if lock.locked():
+        raise api_error(409, "SYNC_ALREADY_RUNNING", "Sync for garmin is already in progress.", provider="garmin")
+    async with lock:
+        try:
+            result = await svc.sync_recent_data(days_back=req.days_back, include_fit_files=req.include_fit_files)
+        except Exception as exc:
+            raise api_error(502, "GARMIN_SYNC_FAILED", f"Garmin sync failed: {exc}", reason=str(exc)) from exc
     return result
 
 
