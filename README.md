@@ -26,7 +26,7 @@ Licensed under the [MIT License](LICENSE).
   - Tilt (`0°–80°`), rotation (`-180°` to `+180°`), quick *Side view* (`72°`), directional *Follow camera* with terrain-obstacle avoidance, timeline scrub slider (active when paused or playing), and `0.5x–8x` replay speed.
 - **Route Planner:**
   - Address, place-name, and coordinate search plus optional opt-in browser geolocation fallback (`Settings → Privacy Zone & Browser Location`).
-  - Switch seamlessly mid-route between **Freehand**, **Trail**, **Bike**, and **Road**, pull vectors into smooth arcs, split/offset straight sub-vectors, inspect planned elevation profiles, and export `.GPX`.
+  - Import existing `.GPX`, `.KML`, or `.KMZ` routes into editable anchors & legs, switch seamlessly mid-route between **Freehand**, **Trail**, **Bike**, and **Road**, pull vectors into smooth arcs, split/offset straight sub-vectors, inspect planned elevation profiles, export `.GPX`, or use **Send to Garmin** (direct USB copy to `GARMIN/NEWFILES` / `GARMIN/GPX`, configurable via `GARMIN_DEVICE_PATH`, or 1-click GPX download + Garmin Connect / Explore import).
 - **Privacy, i18n & Demo vs. Personal Data:**
   - Built from the ground up with i18n (`frontend/src/i18n/`) for English and Norwegian Bokmål.
   - Optional **Privacy Zone** masking start/end points near your home location.

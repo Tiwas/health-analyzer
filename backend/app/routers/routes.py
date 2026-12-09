@@ -1,20 +1,31 @@
 from __future__ import annotations
 
 import json
+import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, File, Query, UploadFile
 from fastapi.responses import Response
+from starlette.concurrency import run_in_threadpool
 
 from ..db import get_conn
 from ..errors import api_error
-from ..models import ElevationProfileRequest, PlannedRouteIn, SnapSegmentRequest
+from ..models import ElevationProfileRequest, PlannedRouteIn, SendToGarminRequest, SnapSegmentRequest
 from ..services.elevation import fetch_elevations_for_coords
-from ..services.geo import compute_elevation_stats, haversine_m
+from ..services.garmin_device import (
+    GARMIN_CONNECT_COURSES_URL,
+    GARMIN_EXPLORE_URL,
+    discover_garmin_usb_devices,
+    write_gpx_to_garmin_device,
+)
+from ..services.geo import compute_elevation_stats, haversine_m, simplify_point_indices_rdp
 from ..services.geocoding import geocode_query
 from ..services.gpx_export import export_route_to_gpx
+from ..services.parsers import parse_activity_file
 from ..services.routing import route_segment_valhalla
+from ..uploads import read_upload_bytes
 
 router = APIRouter(prefix="/api/routes", tags=["routes"])
 
@@ -22,6 +33,38 @@ router = APIRouter(prefix="/api/routes", tags=["routes"])
 @router.get("/geocode")
 async def search_location(q: str = Query(..., min_length=1)) -> list[dict[str, Any]]:
     return await geocode_query(q)
+
+
+@router.get("/garmin-devices")
+async def list_garmin_devices() -> dict[str, Any]:
+    """List connected Garmin USB devices ready to receive GPX courses/tracks."""
+    devices = await run_in_threadpool(discover_garmin_usb_devices)
+    return {
+        "devices": devices,
+        "garmin_connect_courses_url": GARMIN_CONNECT_COURSES_URL,
+        "garmin_explore_url": GARMIN_EXPLORE_URL,
+    }
+
+
+@router.post("/send-to-garmin")
+async def send_route_to_garmin(req: SendToGarminRequest) -> dict[str, Any]:
+    """Export the planned route as GPX 1.1 directly onto a connected Garmin USB device."""
+    if len(req.route.coordinates) < 2:
+        raise api_error(400, "ROUTE_NO_POINTS", "Add at least 2 points before sending to Garmin.")
+    xml = export_route_to_gpx(
+        name=req.route.name or "Planned route",
+        coordinates=req.route.coordinates,
+        anchors=[a.model_dump() for a in req.route.anchors],
+        description=req.route.description or "",
+    )
+    try:
+        return await run_in_threadpool(write_gpx_to_garmin_device, req.target_dir, req.route.name, xml)
+    except ValueError as exc:
+        if str(exc) == "GARMIN_DEVICE_NOT_FOUND":
+            raise api_error(404, "GARMIN_DEVICE_NOT_FOUND", "Garmin USB device is not connected or unavailable.") from exc
+        raise api_error(400, "GARMIN_WRITE_FAILED", f"Could not write route to Garmin device: {exc}", reason=str(exc)) from exc
+    except OSError as exc:
+        raise api_error(500, "GARMIN_WRITE_FAILED", f"Could not write route to Garmin device: {exc}", reason=str(exc)) from exc
 
 
 @router.get("")
@@ -157,6 +200,133 @@ async def get_elevation_profile(req: ElevationProfileRequest) -> dict[str, Any]:
         "distance_m": round(cum_dist, 1),
         "elevation_gain_m": gain,
         "elevation_loss_m": loss,
+    }
+
+
+@router.post("/import")
+async def import_route_file(
+    file: UploadFile = File(...),
+    track_index: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    """Import a GPX, KML, or KMZ file and convert it into editable anchors and segments for the route planner."""
+    filename = file.filename or "route.gpx"
+    ext = Path(filename).suffix.lower()
+    if ext not in {".gpx", ".kml", ".kmz"}:
+        raise api_error(
+            400,
+            "UNSUPPORTED_ROUTE_FORMAT",
+            "Unsupported route file format. Use .gpx, .kml, or .kmz.",
+            filename=filename,
+        )
+
+    raw = await read_upload_bytes(file)
+    try:
+        parsed = await run_in_threadpool(parse_activity_file, raw, filename)
+    except Exception as exc:
+        raise api_error(400, "FILE_PARSE_FAILED", f"Could not parse file: {exc}", reason=str(exc)) from exc
+
+    tracks = parsed.get("tracks") or []
+    if not tracks:
+        raise api_error(400, "ROUTE_NO_POINTS", "No track or route points found in the uploaded file.")
+
+    chosen_idx = min(track_index, len(tracks) - 1)
+    chosen = tracks[chosen_idx]
+    pts = [
+        p
+        for p in (chosen.get("points") or [])
+        if p.get("lat") is not None and p.get("lon") is not None
+    ]
+    if len(pts) < 2:
+        raise api_error(400, "ROUTE_NO_POINTS", "At least 2 valid GPS points are required to import a route.")
+
+    anchor_indices = simplify_point_indices_rdp([(float(p["lon"]), float(p["lat"])) for p in pts], max_anchors=28)
+
+    # Optionally label anchors that match named waypoints inside 60m
+    named_wpts = [
+        w
+        for w in (chosen.get("waypoints") or [])
+        if (w.get("name") or "").strip() and (w.get("symbol") or "") != "trackpoint"
+    ]
+
+    anchors: list[dict[str, Any]] = []
+    for k, pt_idx in enumerate(anchor_indices):
+        pt = pts[pt_idx]
+        lat = round(float(pt["lat"]), 6)
+        lon = round(float(pt["lon"]), 6)
+        label = f"WP{k + 1}"
+        best_d = 60.0
+        for w in named_wpts:
+            if w.get("lat") is None or w.get("lon") is None:
+                continue
+            d = haversine_m(lat, lon, float(w["lat"]), float(w["lon"]))
+            if d < best_d:
+                best_d = d
+                label = str(w["name"]).strip()
+        anchors.append({"id": f"anc_{uuid.uuid4().hex[:7]}", "lat": lat, "lon": lon, "label": label})
+
+    def _pt_coord(p: dict[str, Any]) -> list[float]:
+        ele = p.get("ele_corrected") if p.get("ele_corrected") is not None else p.get("ele_raw")
+        c = [round(float(p["lon"]), 7), round(float(p["lat"]), 7)]
+        if ele is not None:
+            c.append(round(float(ele), 2))
+        return c
+
+    segments: list[dict[str, Any]] = []
+    for i in range(len(anchor_indices) - 1):
+        i0, i1 = anchor_indices[i], anchor_indices[i + 1]
+        seg_pts = pts[i0 : i1 + 1]
+        seg_coords = [_pt_coord(p) for p in seg_pts]
+        seg_dist = sum(
+            haversine_m(seg_coords[j - 1][1], seg_coords[j - 1][0], seg_coords[j][1], seg_coords[j][0])
+            for j in range(1, len(seg_coords))
+        )
+        segments.append({
+            "id": f"seg_{uuid.uuid4().hex[:7]}",
+            "from_anchor_id": anchors[i]["id"],
+            "to_anchor_id": anchors[i + 1]["id"],
+            "mode": "freehand",
+            "control_point": None,
+            "coordinates": seg_coords,
+            "distance_m": round(seg_dist, 1),
+            "snapped": False,
+        })
+
+    all_coords = [_pt_coord(p) for p in pts]
+    elev_profile: list[dict[str, Any]] = []
+    cum_dist = 0.0
+    for idx, c in enumerate(all_coords):
+        if idx > 0:
+            cum_dist += haversine_m(all_coords[idx - 1][1], all_coords[idx - 1][0], c[1], c[0])
+        if len(c) > 2:
+            elev_profile.append({"dist_m": round(cum_dist, 1), "ele": c[2], "lon": c[0], "lat": c[1]})
+
+    gain, loss = compute_elevation_stats([p["ele"] for p in elev_profile]) if elev_profile else (0.0, 0.0)
+    act_type = str(parsed.get("activity_type") or "").lower()
+    if "cycl" in act_type or "bik" in act_type:
+        profile = "bicycle"
+    elif "driv" in act_type or "road" in act_type:
+        profile = "road"
+    else:
+        profile = "trail"
+
+    speed_mps = 5.2 if profile == "bicycle" else 12.0 if profile == "road" else 1.35
+    est_dur = round(cum_dist / speed_mps + gain * 4.5)
+
+    return {
+        "name": parsed.get("name") or Path(filename).stem,
+        "activity_profile": profile,
+        "anchors": anchors,
+        "segments": segments,
+        "coordinates": all_coords,
+        "distance_m": round(cum_dist, 1),
+        "elevation_gain_m": gain,
+        "elevation_loss_m": loss,
+        "estimated_duration_sec": est_dur,
+        "elevation_profile": elev_profile if len(elev_profile) > 1 else [],
+        "total_points": len(pts),
+        "anchor_count": len(anchors),
+        "track_names": [str(t.get("track_name") or f"Track {i + 1}") for i, t in enumerate(tracks)],
+        "selected_track_index": chosen_idx,
     }
 
 

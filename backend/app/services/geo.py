@@ -201,3 +201,60 @@ def downsample_indices(n: int, max_points: int) -> list[int]:
     if indices[-1] != n - 1:
         indices.append(n - 1)
     return indices
+
+
+def simplify_point_indices_rdp(coords: list[tuple[float, float]], max_anchors: int = 28) -> list[int]:
+    """Select key shape-preserving vertex indices from [(lon, lat), ...] using adaptive Ramer-Douglas-Peucker."""
+    n = len(coords)
+    if n <= max(2, max_anchors):
+        return list(range(n))
+
+    mid_lat_rad = math.radians(sum(c[1] for c in coords) / n)
+    m_per_lat = 111_320.0
+    m_per_lon = max(1000.0, 111_320.0 * math.cos(mid_lat_rad))
+    xy = [(c[0] * m_per_lon, c[1] * m_per_lat) for c in coords]
+
+    def _perp_dist(p: tuple[float, float], a: tuple[float, float], b: tuple[float, float]) -> float:
+        dx = b[0] - a[0]
+        dy = b[1] - a[1]
+        len_sq = dx * dx + dy * dy
+        if len_sq == 0.0:
+            return math.hypot(p[0] - a[0], p[1] - a[1])
+        t = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len_sq
+        t = max(0.0, min(1.0, t))
+        proj_x = a[0] + t * dx
+        proj_y = a[1] + t * dy
+        return math.hypot(p[0] - proj_x, p[1] - proj_y)
+
+    def _rdp(tol_m: float) -> list[int]:
+        keep = {0, n - 1}
+        stack = [(0, n - 1)]
+        while stack:
+            start, end = stack.pop()
+            if end - start < 2:
+                continue
+            a, b = xy[start], xy[end]
+            best_idx = -1
+            best_d = -1.0
+            for idx in range(start + 1, end):
+                d = _perp_dist(xy[idx], a, b)
+                if d > best_d:
+                    best_d = d
+                    best_idx = idx
+            if best_d >= tol_m and best_idx != -1:
+                keep.add(best_idx)
+                stack.append((start, best_idx))
+                stack.append((best_idx, end))
+        return sorted(keep)
+
+    tol = 15.0
+    indices = _rdp(tol)
+    while len(indices) > max_anchors and tol < 50_000.0:
+        tol *= 1.5
+        indices = _rdp(tol)
+
+    if len(indices) > max_anchors:
+        interior_pick = downsample_indices(len(indices) - 2, max_anchors - 2)
+        indices = [indices[0]] + [indices[1 + i] for i in interior_pick] + [indices[-1]]
+
+    return indices

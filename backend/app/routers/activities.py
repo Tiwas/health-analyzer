@@ -11,6 +11,7 @@ from starlette.concurrency import run_in_threadpool
 from .. import config
 from ..db import get_conn, replace_own_activity_tracks, upsert_activity
 from ..errors import api_error
+from ..uploads import read_upload_bytes
 from ..models import CorrectionRequest, SegmentStatsRequest
 from ..services.elevation import correct_track_elevations
 from ..services.geo import (
@@ -135,26 +136,7 @@ def get_activity_detail(
 
 @router.post("/upload")
 async def upload_activity_file(file: UploadFile = File(...)) -> dict[str, Any]:
-    max_upload_mb = config.settings.max_upload_mb
-    max_bytes = max(1, max_upload_mb) * 1024 * 1024
-    chunks: list[bytes] = []
-    total = 0
-    while True:
-        chunk = await file.read(1024 * 1024)
-        if not chunk:
-            break
-        total += len(chunk)
-        if total > max_bytes:
-            raise api_error(
-                413,
-                "FILE_TOO_LARGE",
-                f"File exceeds maximum allowed size ({max_upload_mb} MB).",
-                max_mb=max_upload_mb,
-            )
-        chunks.append(chunk)
-    raw = b"".join(chunks)
-    if not raw:
-        raise api_error(400, "EMPTY_FILE", "Empty file.")
+    raw = await read_upload_bytes(file)
     try:
         parsed = await run_in_threadpool(parse_activity_file, raw, file.filename or "upload.gpx")
     except Exception as exc:

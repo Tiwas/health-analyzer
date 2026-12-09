@@ -134,6 +134,42 @@ export const api = {
   updatePlannedRoute: (id: number, route: PlannedRoute) =>
     request<PlannedRoute>(`/api/routes/${id}`, { method: 'PUT', body: JSON.stringify(route) }),
   deletePlannedRoute: (id: number) => request<{ deleted: boolean }>(`/api/routes/${id}`, { method: 'DELETE' }),
+  listGarminDevices: () =>
+    request<{
+      devices: { id: string; name: string; mount_path: string; target_dir: string; kind: 'newfiles' | 'gpx' }[];
+      garmin_connect_courses_url: string;
+      garmin_explore_url: string;
+    }>('/api/routes/garmin-devices'),
+  sendRouteToGarmin: (route: PlannedRoute, target_dir: string) =>
+    request<{
+      ok: boolean;
+      device_name: string;
+      filename: string;
+      file_path: string;
+      target_dir: string;
+      kind: 'newfiles' | 'gpx';
+    }>('/api/routes/send-to-garmin', {
+      method: 'POST',
+      body: JSON.stringify({ route, target_dir }),
+    }),
+  importRouteFile: async (file: File, trackIndex = 0) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    const resp = await fetch(`/api/routes/import?track_index=${trackIndex}`, { method: 'POST', body: fd });
+    if (!resp.ok) {
+      const body = await resp.json().catch(() => ({}));
+      throw new Error(formatApiErrorDetail(body.detail, resp.status));
+    }
+    return resp.json() as Promise<
+      PlannedRoute & {
+        elevation_profile: { dist_m: number; ele: number | null; lon?: number; lat?: number }[];
+        total_points: number;
+        anchor_count: number;
+        track_names: string[];
+        selected_track_index: number;
+      }
+    >;
+  },
 
   snapSegment: (points: [number, number][], mode: 'trail' | 'bicycle' | 'road') =>
     request<{ coordinates: number[][]; distance_m: number; snapped: boolean; message: string }>(

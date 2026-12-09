@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./data/garmin_dashboard.db"
     alpha_import_dir: str = "./data/alpha_imports"
     alpha_dog_names: str = ""
+    garmin_device_path: str = ""
     valhalla_base_url: str = "https://valhalla1.openstreetmap.de"
     kartverket_elevation_url: str = "https://ws.geonorge.no/hoydedata/v1/punkt"
     opentopodata_url: str = "https://api.opentopodata.org/v1/eudem25m,srtm30m"

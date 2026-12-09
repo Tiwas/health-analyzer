@@ -145,6 +145,11 @@ class ElevationProfileRequest(BaseModel):
     coordinates: list[CoordinatePoint]  # [[lon, lat], ...]
 
 
+class SendToGarminRequest(BaseModel):
+    route: PlannedRouteIn
+    target_dir: str
+
+
 class SyncRequest(BaseModel):
     days_back: int = Field(default=14, ge=1, le=3650)
     include_fit_files: bool = True

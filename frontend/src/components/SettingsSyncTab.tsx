@@ -758,47 +758,76 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
               <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 2 }}>
                 {(t.settings.domains as Record<string, string>)[domain] || domain}
               </div>
-              {list.map((src, idx) => (
-                <div
-                  key={src}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    padding: '5px 8px',
-                    borderRadius: 7,
-                    background: 'var(--surface)',
-                    fontSize: 12.5,
-                  }}
-                >
-                  <span>
-                    <span className="mono" style={{ color: 'var(--muted)', marginRight: 8 }}>
-                      #{idx + 1}
+              {list.map((src, idx) => {
+                const prov = providers.find((p) => p.provider === src);
+                const configured =
+                  src === 'garmin_api'
+                    ? Boolean(status?.garmin_api_configured)
+                    : src === 'demo'
+                      ? Boolean(status?.has_demo_data)
+                      : prov
+                        ? prov.auth_type === 'api_key'
+                          ? Boolean(prov.connected || prov.credentials_configured)
+                          : Boolean(prov.connected)
+                        : true;
+                return (
+                  <div
+                    key={src}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '5px 8px',
+                      borderRadius: 7,
+                      background: configured ? 'var(--surface)' : 'rgba(15, 23, 32, 0.45)',
+                      opacity: configured ? 1 : 0.48,
+                      fontSize: 12.5,
+                    }}
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <span className="mono" style={{ color: 'var(--muted)', marginRight: 2 }}>
+                        #{idx + 1}
+                      </span>
+                      <span style={{ color: configured ? 'var(--text)' : 'var(--muted)' }}>
+                        {sourceLabel(src)}
+                      </span>
+                      {!configured && (
+                        <span
+                          style={{
+                            fontSize: 10.5,
+                            color: 'var(--muted)',
+                            border: '1px solid var(--border)',
+                            borderRadius: 5,
+                            padding: '1px 5px',
+                          }}
+                        >
+                          {t.settings.sourceNotConnected}
+                        </span>
+                      )}
                     </span>
-                    {sourceLabel(src)}
-                  </span>
-                  <div style={{ display: 'flex', gap: 4 }}>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      style={{ padding: '2px 5px' }}
-                      disabled={idx === 0}
-                      onClick={() => movePriority(domain, idx, -1)}
-                    >
-                      <ArrowUp size={12} />
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      style={{ padding: '2px 5px' }}
-                      disabled={idx === list.length - 1}
-                      onClick={() => movePriority(domain, idx, 1)}
-                    >
-                      <ArrowDown size={12} />
-                    </button>
+                    <div style={{ display: 'flex', gap: 4 }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ padding: '2px 5px' }}
+                        disabled={idx === 0}
+                        onClick={() => movePriority(domain, idx, -1)}
+                      >
+                        <ArrowUp size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ padding: '2px 5px' }}
+                        disabled={idx === list.length - 1}
+                        onClick={() => movePriority(domain, idx, 1)}
+                      >
+                        <ArrowDown size={12} />
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           ))}
         </div>
