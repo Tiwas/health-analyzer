@@ -1,0 +1,107 @@
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
+from pydantic import BaseModel
+
+from ..services.providers import (
+    OAUTH_PROVIDERS,
+    build_authorize_url,
+    disconnect_provider,
+    exchange_oauth_code,
+    get_provider_status,
+    save_provider_credentials,
+    sync_provider,
+)
+
+router = APIRouter(prefix="/api/providers", tags=["providers"])
+
+
+class ProviderCredentialsIn(BaseModel):
+    client_id: str = ""
+    client_secret: str = ""
+    api_key: str = ""
+
+
+def _callback_url(request: Request, provider: str) -> str:
+    base = str(request.base_url).rstrip("/").replace("://127.0.0.1", "://localhost")
+    return f"{base}/api/providers/{provider}/callback"
+
+
+@router.get("")
+def list_providers(request: Request) -> list[dict[str, Any]]:
+    out = []
+    for p in OAUTH_PROVIDERS:
+        st = get_provider_status(p)
+        if st["auth_type"] == "oauth2":
+            st["redirect_uri"] = _callback_url(request, p)
+        out.append(st)
+    return out
+
+
+@router.post("/{provider}/credentials")
+def update_credentials(provider: str, body: ProviderCredentialsIn) -> dict[str, Any]:
+    if provider not in OAUTH_PROVIDERS:
+        raise HTTPException(status_code=404, detail="Ukjent leverandør")
+    return save_provider_credentials(
+        provider,
+        client_id=body.client_id,
+        client_secret=body.client_secret,
+        api_key=body.api_key,
+    )
+
+
+@router.get("/{provider}/authorize")
+def get_authorize_url(
+    provider: str,
+    request: Request,
+    frontend_origin: str = Query(default=""),
+) -> dict[str, str]:
+    if provider not in OAUTH_PROVIDERS:
+        raise HTTPException(status_code=404, detail="Ukjent leverandør")
+    redirect_uri = _callback_url(request, provider)
+    try:
+        url = build_authorize_url(provider, redirect_uri=redirect_uri, frontend_origin=frontend_origin)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"authorize_url": url, "redirect_uri": redirect_uri}
+
+
+@router.get("/{provider}/callback", include_in_schema=False)
+async def oauth_callback(
+    provider: str,
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+):
+    if error:
+        return HTMLResponse(f"<h3>OAuth-feil for {provider}: {error}</h3>", status_code=400)
+    if not code:
+        return HTMLResponse(f"<h3>Mangler autorisasjonskode fra {provider}.</h3>", status_code=400)
+    try:
+        frontend_origin = await exchange_oauth_code(provider, code=code, state=state)
+    except Exception as exc:
+        return HTMLResponse(f"<h3>Kunne ikke fullføre innlogging for {provider}: {exc}</h3>", status_code=400)
+
+    target = f"{frontend_origin.rstrip('/')}/?oauth_connected={provider}" if frontend_origin else f"/?oauth_connected={provider}"
+    return RedirectResponse(url=target)
+
+
+@router.post("/{provider}/sync")
+async def trigger_provider_sync(provider: str, days_back: int = Query(default=14, ge=1, le=90)) -> dict[str, Any]:
+    if provider not in OAUTH_PROVIDERS:
+        raise HTTPException(status_code=404, detail="Ukjent leverandør")
+    try:
+        return await sync_provider(provider, days_back=days_back)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Synk fra {provider} feilet: {exc}") from exc
+
+
+@router.delete("/{provider}")
+def remove_provider(provider: str) -> dict[str, bool]:
+    if provider not in OAUTH_PROVIDERS:
+        raise HTTPException(status_code=404, detail="Ukjent leverandør")
+    disconnect_provider(provider)
+    return {"disconnected": True}

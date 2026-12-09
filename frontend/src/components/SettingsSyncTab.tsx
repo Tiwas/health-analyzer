@@ -1,0 +1,735 @@
+import { useEffect, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  Copy,
+  Database,
+  ExternalLink,
+  FolderSearch,
+  HelpCircle,
+  KeyRound,
+  Layers,
+  Link2,
+  RefreshCw,
+  RotateCcw,
+  Shield,
+  Trash2,
+  Unlink,
+} from 'lucide-react';
+import { api } from '../api/client';
+import { useI18n } from '../i18n';
+import type { ProviderStatus, SourcePriorities, SystemStatus } from '../types/garmin';
+
+interface SettingsSyncTabProps {
+  status: SystemStatus | null;
+  onRefreshAll: () => Promise<void>;
+}
+
+const SOURCE_LABELS: Record<string, string> = {
+  oura: 'Oura Ring',
+  garmin_api: 'Garmin Connect',
+  withings: 'Withings',
+  strava: 'Strava',
+  intervals: 'Intervals.icu',
+  alpha_gpx: 'Garmin Alpha',
+  manual_upload: 'GPX/FIT Upload',
+  demo: 'Demo',
+};
+
+export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) {
+  const { t, fmt } = useI18n();
+  const [apiKey, setApiKey] = useState('');
+  const [clearDemoOnSave, setClearDemoOnSave] = useState(true);
+  const [daysBack, setDaysBack] = useState(14);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const [providers, setProviders] = useState<ProviderStatus[]>([]);
+  const [credInputs, setCredInputs] = useState<
+    Record<string, { client_id: string; client_secret: string; api_key: string }>
+  >({});
+  const [priorities, setPriorities] = useState<SourcePriorities>({});
+
+  const [privEnabled, setPrivEnabled] = useState(status?.privacy_settings.enabled ?? false);
+  const [homeLat, setHomeLat] = useState(status?.privacy_settings.home_lat?.toString() ?? '');
+  const [homeLon, setHomeLon] = useState(status?.privacy_settings.home_lon?.toString() ?? '');
+  const [radiusM, setRadiusM] = useState(status?.privacy_settings.radius_m?.toString() ?? '300');
+  const [openHelp, setOpenHelp] = useState<Record<string, boolean>>({});
+  const [copiedUri, setCopiedUri] = useState<string | null>(null);
+
+  const toggleHelp = (key: string) =>
+    setOpenHelp((prev) => ({ ...prev, [key]: !prev[key] }));
+
+  const copyRedirectUri = async (uri: string) => {
+    try {
+      await navigator.clipboard.writeText(uri);
+      setCopiedUri(uri);
+      window.setTimeout(() => setCopiedUri((cur) => (cur === uri ? null : cur)), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const renderHelpBox = (guideKey: string, redirectUri?: string) => {
+    if (!openHelp[guideKey]) return null;
+    const guide = t.settings.guides[guideKey];
+    if (!guide) return null;
+    return (
+      <div
+        style={{
+          padding: '10px 12px',
+          borderRadius: 10,
+          background: 'rgba(56, 189, 248, 0.08)',
+          border: '1px solid rgba(56, 189, 248, 0.35)',
+          fontSize: 12.5,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 7,
+        }}
+      >
+        <ol style={{ margin: 0, paddingLeft: 18, display: 'flex', flexDirection: 'column', gap: 4 }}>
+          {guide.steps.map((step, i) => (
+            <li key={i}>{step}</li>
+          ))}
+        </ol>
+        {redirectUri && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <span style={{ color: 'var(--muted)' }}>{t.settings.redirectUriLabel}</span>
+            <code className="mono" style={{ fontSize: 11.5, wordBreak: 'break-all' }}>
+              {redirectUri}
+            </code>
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ padding: '2px 7px', fontSize: 11 }}
+              onClick={() => copyRedirectUri(redirectUri)}
+            >
+              {copiedUri === redirectUri ? <Check size={12} /> : <Copy size={12} />}
+              {copiedUri === redirectUri ? ` ${t.settings.copied}` : ''}
+            </button>
+          </div>
+        )}
+        <div>
+          <a
+            href={guide.url}
+            target="_blank"
+            rel="noreferrer"
+            className="btn btn-sm"
+            style={{ textDecoration: 'none' }}
+          >
+            <ExternalLink size={12} /> {t.settings.openPortal} ({guide.url})
+          </a>
+        </div>
+      </div>
+    );
+  };
+
+  const loadProvidersAndPriorities = async () => {
+    const [provList, prioMap] = await Promise.all([api.listProviders(), api.getPriorities()]);
+    setProviders(provList);
+    setPriorities(prioMap);
+    setCredInputs((prev) => {
+      const next = { ...prev };
+      for (const p of provList) {
+        if (!next[p.provider]) {
+          next[p.provider] = { client_id: p.client_id || '', client_secret: '', api_key: '' };
+        }
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    loadProvidersAndPriorities().catch(() => {});
+  }, []);
+
+  const handleSaveKey = async () => {
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const res = await api.saveApiKey(apiKey, clearDemoOnSave);
+      setApiKey('');
+      const msg = res.configured ? fmt(t.settings.keySaved, { masked: res.masked }) : t.settings.keyRemoved;
+      setMessage(res.demo_cleared ? `${msg} ${t.settings.demoClearedMsg}` : msg);
+      await onRefreshAll();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSync = async () => {
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const res = await api.triggerSync(daysBack);
+      setMessage(
+        fmt(t.settings.syncDone, {
+          acts: res.activities_synced,
+          health: res.health_days_synced,
+          sleep: res.sleep_days_synced,
+        }) + (res.errors.length ? ` (${res.errors.join(' | ')})` : ''),
+      );
+      await onRefreshAll();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveProviderCreds = async (provider: string) => {
+    const inp = credInputs[provider] || { client_id: '', client_secret: '', api_key: '' };
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      await api.saveProviderCredentials(provider, inp);
+      await loadProvidersAndPriorities();
+      setMessage(`${SOURCE_LABELS[provider] || provider}: ${t.settings.saveCreds} OK`);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConnectOAuth = async (provider: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const { authorize_url } = await api.getProviderAuthorizeUrl(provider);
+      window.location.href = authorize_url;
+    } catch (e) {
+      setError((e as Error).message);
+      setBusy(false);
+    }
+  };
+
+  const handleSyncProvider = async (provider: string) => {
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      await api.syncProvider(provider, daysBack);
+      await loadProvidersAndPriorities();
+      await onRefreshAll();
+      setMessage(fmt(t.settings.providerSynced, { provider: SOURCE_LABELS[provider] || provider }));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDisconnectProvider = async (provider: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.disconnectProvider(provider);
+      await loadProvidersAndPriorities();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const movePriority = (domain: string, index: number, delta: -1 | 1) => {
+    setPriorities((prev) => {
+      const list = [...(prev[domain] || [])];
+      const target = index + delta;
+      if (target < 0 || target >= list.length) return prev;
+      [list[index], list[target]] = [list[target], list[index]];
+      return { ...prev, [domain]: list };
+    });
+  };
+
+  const handleSavePriorities = async () => {
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const saved = await api.savePriorities(priorities);
+      setPriorities(saved);
+      await onRefreshAll();
+      setMessage(t.settings.prioritiesSaved);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleScanAlpha = async () => {
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const res = await api.scanAlphaFolder();
+      setMessage(
+        fmt(t.settings.scanDone, {
+          folder: res.folder,
+          imported: res.imported.length,
+          skipped: res.skipped.length,
+        }) + (res.errors.length ? ` (${res.errors.join(', ')})` : ''),
+      );
+      await onRefreshAll();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSavePrivacy = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.savePrivacy({
+        enabled: privEnabled,
+        home_lat: homeLat ? Number(homeLat) : null,
+        home_lon: homeLon ? Number(homeLon) : null,
+        radius_m: Number(radiusM) || 300,
+      });
+      setMessage(t.settings.privacySaved);
+      await onRefreshAll();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleClearDemo = async () => {
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      await api.clearDemo();
+      setMessage(t.settings.demoClearedMsg);
+      await onRefreshAll();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResetDemo = async () => {
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      await api.resetDemo();
+      setMessage(t.settings.demoSeededMsg);
+      await onRefreshAll();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <div className="page-header">
+        <div>
+          <h2 className="page-title">{t.settings.title}</h2>
+          <p className="page-subtitle">{t.settings.subtitle}</p>
+        </div>
+      </div>
+
+      {message && <div className="alert alert-success">{message}</div>}
+      {error && <div className="alert alert-error">{error}</div>}
+
+      <div className="grid-2">
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="card-title">
+            <span>{t.settings.apiCardTitle}</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <button
+                type="button"
+                className={`btn btn-sm ${openHelp.garmin ? 'btn-active' : ''}`}
+                style={{ padding: '3px 7px' }}
+                onClick={() => toggleHelp('garmin')}
+                title={t.settings.helpBtnTitle}
+              >
+                <HelpCircle size={14} />
+              </button>
+              <KeyRound size={15} />
+            </div>
+          </div>
+          {renderHelpBox('garmin')}
+          <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)' }}>
+            {t.settings.apiHelp}{' '}
+            <span className="mono">{status?.garmin_api_key_masked || t.settings.notSet}</span>
+          </p>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input
+              type="password"
+              className="input"
+              style={{ flex: 1 }}
+              placeholder={t.settings.apiPlaceholder}
+              value={apiKey}
+              onChange={(e) => setApiKey(e.target.value)}
+            />
+            <button className="btn btn-primary" disabled={busy} onClick={handleSaveKey}>
+              {t.settings.saveKey}
+            </button>
+          </div>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, color: 'var(--muted)' }}>
+            <input
+              type="checkbox"
+              checked={clearDemoOnSave}
+              onChange={(e) => setClearDemoOnSave(e.target.checked)}
+            />
+            {t.settings.clearDemoOnSave}
+          </label>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
+            <label style={{ fontSize: 13, color: 'var(--muted)' }}>{t.settings.daysBack}</label>
+            <input
+              type="number"
+              min={1}
+              max={90}
+              className="input"
+              style={{ width: 80 }}
+              value={daysBack}
+              onChange={(e) => setDaysBack(Number(e.target.value))}
+            />
+            <button
+              className="btn"
+              disabled={busy || !status?.garmin_api_configured}
+              onClick={handleSync}
+            >
+              <RefreshCw size={14} /> {t.settings.syncNow}
+            </button>
+          </div>
+          <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+            {t.settings.lastSync} <span className="mono">{status?.last_sync_at || t.settings.never}</span>
+          </div>
+        </div>
+
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="card-title">
+            <span>{t.settings.dataModeTitle}</span>
+            <Database size={15} />
+          </div>
+          <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)' }}>
+            {status?.has_demo_data ? t.settings.dataModeDemoDesc : t.settings.dataModePersonalDesc}
+          </p>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            <button
+              className={`btn ${!status?.has_demo_data ? 'btn-active' : ''}`}
+              disabled={busy || !status?.has_demo_data}
+              onClick={handleClearDemo}
+            >
+              <Trash2 size={14} /> {t.settings.useOwnDataBtn}
+            </button>
+            <button
+              className={`btn ${status?.has_demo_data ? 'btn-active' : ''}`}
+              disabled={busy}
+              onClick={handleResetDemo}
+            >
+              <RotateCcw size={14} /> {t.settings.loadDemoBtn}
+            </button>
+          </div>
+
+          <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12, marginTop: 4 }}>
+            <div className="card-title" style={{ marginBottom: 8 }}>
+              <span>{t.settings.alphaTitle}</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${openHelp.alpha ? 'btn-active' : ''}`}
+                  style={{ padding: '3px 7px' }}
+                  onClick={() => toggleHelp('alpha')}
+                  title={t.settings.helpBtnTitle}
+                >
+                  <HelpCircle size={14} />
+                </button>
+                <FolderSearch size={15} />
+              </div>
+            </div>
+            {renderHelpBox('alpha')}
+            <p style={{ margin: '0 0 8px', fontSize: 12.5, color: 'var(--muted)' }}>
+              {t.settings.alphaHelp}
+            </p>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <div
+                className="mono"
+                style={{
+                  flex: 1,
+                  fontSize: 12,
+                  padding: '8px 10px',
+                  background: 'var(--surface-2)',
+                  borderRadius: 8,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                {status?.alpha_import_dir || './data/alpha_imports'}
+              </div>
+              <button className="btn btn-primary" disabled={busy} onClick={handleScanAlpha}>
+                <FolderSearch size={14} /> {t.settings.scanAlpha}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Multi-provider OAuth 2.0 & API Connections */}
+      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div className="card-title">
+          <span>{t.settings.oauthProvidersTitle}</span>
+          <Link2 size={15} />
+        </div>
+        <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)' }}>{t.settings.oauthProvidersHelp}</p>
+
+        <div className="grid-2">
+          {providers.map((p) => {
+            const inp = credInputs[p.provider] || { client_id: '', client_secret: '', api_key: '' };
+            return (
+              <div
+                key={p.provider}
+                style={{
+                  padding: 14,
+                  borderRadius: 12,
+                  background: 'var(--surface-2)',
+                  border: '1px solid var(--border)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 9,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <strong style={{ fontSize: 14 }}>{p.label}</strong>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${openHelp[p.provider] ? 'btn-active' : ''}`}
+                      style={{ padding: '3px 7px' }}
+                      onClick={() => toggleHelp(p.provider)}
+                      title={t.settings.helpBtnTitle}
+                    >
+                      <HelpCircle size={13} />
+                    </button>
+                    <span className={`badge ${p.connected ? 'badge-green' : ''}`}>
+                      {p.connected ? t.nav.connected : t.nav.notSet}
+                    </span>
+                  </div>
+                </div>
+                {renderHelpBox(p.provider, p.redirect_uri)}
+
+                {p.auth_type === 'oauth2' ? (
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <input
+                      className="input"
+                      style={{ flex: 1, minWidth: 120, fontSize: 12 }}
+                      placeholder={t.settings.clientIdPlaceholder}
+                      value={inp.client_id}
+                      onChange={(e) =>
+                        setCredInputs((prev) => ({
+                          ...prev,
+                          [p.provider]: { ...inp, client_id: e.target.value },
+                        }))
+                      }
+                    />
+                    <input
+                      type="password"
+                      className="input"
+                      style={{ flex: 1, minWidth: 120, fontSize: 12 }}
+                      placeholder={t.settings.clientSecretPlaceholder}
+                      value={inp.client_secret}
+                      onChange={(e) =>
+                        setCredInputs((prev) => ({
+                          ...prev,
+                          [p.provider]: { ...inp, client_secret: e.target.value },
+                        }))
+                      }
+                    />
+                  </div>
+                ) : (
+                  <input
+                    type="password"
+                    className="input"
+                    style={{ fontSize: 12 }}
+                    placeholder={t.settings.apiKeyPlaceholder}
+                    value={inp.api_key}
+                    onChange={(e) =>
+                      setCredInputs((prev) => ({
+                        ...prev,
+                        [p.provider]: { ...inp, api_key: e.target.value },
+                      }))
+                    }
+                  />
+                )}
+
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  <button
+                    className="btn btn-sm"
+                    disabled={busy}
+                    onClick={() => handleSaveProviderCreds(p.provider)}
+                  >
+                    {t.settings.saveCreds}
+                  </button>
+                  {p.auth_type === 'oauth2' && (
+                    <button
+                      className="btn btn-sm btn-primary"
+                      disabled={busy || !p.credentials_configured}
+                      onClick={() => handleConnectOAuth(p.provider)}
+                    >
+                      <ExternalLink size={12} />{' '}
+                      {p.connected ? t.settings.reconnectOAuth : t.settings.connectOAuth}
+                    </button>
+                  )}
+                  <button
+                    className="btn btn-sm"
+                    disabled={busy || !p.connected}
+                    onClick={() => handleSyncProvider(p.provider)}
+                  >
+                    <RefreshCw size={12} /> {t.settings.syncNow}
+                  </button>
+                  {p.connected && (
+                    <button
+                      className="btn btn-sm"
+                      disabled={busy}
+                      onClick={() => handleDisconnectProvider(p.provider)}
+                      title={t.settings.disconnect}
+                    >
+                      <Unlink size={12} />
+                    </button>
+                  )}
+                </div>
+
+                <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+                  {t.settings.lastSync} <span className="mono">{p.last_sync_at || t.settings.never}</span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Per-domain source priorities */}
+      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div className="card-title">
+          <span>{t.settings.prioritiesTitle}</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Layers size={15} />
+            <button className="btn btn-sm btn-primary" disabled={busy} onClick={handleSavePriorities}>
+              {t.settings.savePriorities}
+            </button>
+          </div>
+        </div>
+        <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)' }}>{t.settings.prioritiesHelp}</p>
+
+        <div className="grid-2">
+          {Object.entries(priorities).map(([domain, list]) => (
+            <div
+              key={domain}
+              style={{
+                padding: 12,
+                borderRadius: 11,
+                background: 'var(--surface-2)',
+                border: '1px solid var(--border)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}
+            >
+              <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 2 }}>
+                {t.settings.domains[domain] || domain}
+              </div>
+              {list.map((src, idx) => (
+                <div
+                  key={src}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '5px 8px',
+                    borderRadius: 7,
+                    background: 'var(--surface)',
+                    fontSize: 12.5,
+                  }}
+                >
+                  <span>
+                    <span className="mono" style={{ color: 'var(--muted)', marginRight: 8 }}>
+                      #{idx + 1}
+                    </span>
+                    {SOURCE_LABELS[src] || src}
+                  </span>
+                  <div style={{ display: 'flex', gap: 4 }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ padding: '2px 5px' }}
+                      disabled={idx === 0}
+                      onClick={() => movePriority(domain, idx, -1)}
+                    >
+                      <ArrowUp size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ padding: '2px 5px' }}
+                      disabled={idx === list.length - 1}
+                      onClick={() => movePriority(domain, idx, 1)}
+                    >
+                      <ArrowDown size={12} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div className="card-title">
+          <span>{t.settings.privacyTitle}</span>
+          <Shield size={15} />
+        </div>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
+            <input
+              type="checkbox"
+              checked={privEnabled}
+              onChange={(e) => setPrivEnabled(e.target.checked)}
+            />
+            {t.settings.privacyEnable}
+          </label>
+          <input
+            className="input"
+            placeholder={t.settings.homeLat}
+            value={homeLat}
+            onChange={(e) => setHomeLat(e.target.value)}
+          />
+          <input
+            className="input"
+            placeholder={t.settings.homeLon}
+            value={homeLon}
+            onChange={(e) => setHomeLon(e.target.value)}
+          />
+          <input
+            className="input"
+            style={{ width: 120 }}
+            placeholder={t.settings.radiusM}
+            value={radiusM}
+            onChange={(e) => setRadiusM(e.target.value)}
+          />
+          <button className="btn btn-primary" disabled={busy} onClick={handleSavePrivacy}>
+            {t.settings.savePrivacy}
+          </button>
+        </div>
+      </div>
+    </>
+  );
+}

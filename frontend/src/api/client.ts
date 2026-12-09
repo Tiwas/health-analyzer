@@ -1,0 +1,174 @@
+import type {
+  ActivityDetail,
+  ActivitySummary,
+  CorrelationRow,
+  DailyHealth,
+  OverviewResponse,
+  PlannedRoute,
+  ProviderStatus,
+  SleepRecord,
+  SourcePriorities,
+  SystemStatus,
+} from '../types/garmin';
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const resp = await fetch(url, {
+    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+    ...init,
+  });
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({}));
+    throw new Error(body.detail || `HTTP ${resp.status}`);
+  }
+  return resp.json() as Promise<T>;
+}
+
+export const api = {
+  getOverview: (days = 30) => request<OverviewResponse>(`/api/health/overview?days=${days}`),
+  getDailyHealth: (days = 30) => request<DailyHealth[]>(`/api/health/daily?days=${days}`),
+  getSleep: (days = 30) => request<SleepRecord[]>(`/api/health/sleep?days=${days}`),
+  getCorrelations: (days = 30) => request<CorrelationRow[]>(`/api/health/correlations?days=${days}`),
+
+  listActivities: (params?: { device_type?: string; search?: string; include_duplicates?: boolean }) => {
+    const q = new URLSearchParams();
+    if (params?.device_type && params.device_type !== 'all') q.set('device_type', params.device_type);
+    if (params?.search) q.set('search', params.search);
+    if (params?.include_duplicates) q.set('include_duplicates', 'true');
+    const qs = q.toString();
+    return request<ActivitySummary[]>(`/api/activities${qs ? `?${qs}` : ''}`);
+  },
+
+  mergeActivities: (primaryId: number, secondaryId: number) =>
+    request<{ primary_id: number; secondary_id: number; tracks_copied: number }>(
+      `/api/activities/${primaryId}/merge/${secondaryId}`,
+      { method: 'POST' },
+    ),
+
+  promoteActivity: (id: number) =>
+    request<{ promoted: number }>(`/api/activities/${id}/promote`, { method: 'POST' }),
+
+  getActivity: (id: number, applyPrivacy = false) =>
+    request<ActivityDetail>(`/api/activities/${id}?apply_privacy=${applyPrivacy}`),
+
+  uploadActivity: async (file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    const resp = await fetch('/api/activities/upload', { method: 'POST', body: fd });
+    if (!resp.ok) {
+      const body = await resp.json().catch(() => ({}));
+      throw new Error(body.detail || `HTTP ${resp.status}`);
+    }
+    return resp.json() as Promise<{ id: number; name: string; tracks_count: number; device_type: string }>;
+  },
+
+  correctActivity: (
+    id: number,
+    payload: {
+      correct_elevation: boolean;
+      position_mode: 'none' | 'filter' | 'snap_trail' | 'snap_bicycle' | 'snap_road';
+    },
+  ) =>
+    request<{ ok: boolean; messages: string[]; corrected_gain_m: number; corrected_loss_m: number }>(
+      `/api/activities/${id}/correct`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+
+  getSegmentStats: (
+    id: number,
+    payload: { track_index: number; start_idx: number; end_idx: number; use_snapped: boolean },
+  ) =>
+    request<{
+      start_idx: number;
+      end_idx: number;
+      points_count: number;
+      distance_m: number;
+      elevation_gain_m: number;
+      elevation_loss_m: number;
+      avg_speed_mps: number;
+      max_speed_mps: number;
+      avg_hr: number | null;
+      max_hr: number | null;
+    }>(`/api/activities/${id}/segment-stats`, { method: 'POST', body: JSON.stringify(payload) }),
+
+  deleteActivity: (id: number) => request<{ deleted: boolean }>(`/api/activities/${id}`, { method: 'DELETE' }),
+
+  listPlannedRoutes: () => request<PlannedRoute[]>('/api/routes'),
+  createPlannedRoute: (route: PlannedRoute) =>
+    request<PlannedRoute>('/api/routes', { method: 'POST', body: JSON.stringify(route) }),
+  updatePlannedRoute: (id: number, route: PlannedRoute) =>
+    request<PlannedRoute>(`/api/routes/${id}`, { method: 'PUT', body: JSON.stringify(route) }),
+  deletePlannedRoute: (id: number) => request<{ deleted: boolean }>(`/api/routes/${id}`, { method: 'DELETE' }),
+
+  snapSegment: (points: [number, number][], mode: 'trail' | 'bicycle' | 'road') =>
+    request<{ coordinates: number[][]; distance_m: number; snapped: boolean; message: string }>(
+      '/api/routes/snap-segment',
+      { method: 'POST', body: JSON.stringify({ points, mode }) },
+    ),
+
+  geocode: (q: string) =>
+    request<{ label: string; subtitle: string; lat: number; lon: number; source: string }[]>(
+      `/api/routes/geocode?q=${encodeURIComponent(q)}`,
+    ),
+
+  getElevationProfile: (coordinates: number[][]) =>
+    request<{
+      coordinates: number[][];
+      profile: { dist_m: number; ele: number | null; lon: number; lat: number }[];
+      distance_m: number;
+      elevation_gain_m: number;
+      elevation_loss_m: number;
+    }>('/api/routes/elevation-profile', { method: 'POST', body: JSON.stringify({ coordinates }) }),
+
+  getStatus: () => request<SystemStatus>('/api/settings/status'),
+  saveApiKey: (api_key: string, clear_demo = true) =>
+    request<{ configured: boolean; masked: string; demo_cleared?: Record<string, number> | null }>(
+      '/api/settings/api-key',
+      {
+        method: 'POST',
+        body: JSON.stringify({ api_key, clear_demo }),
+      },
+    ),
+  triggerSync: (days_back = 14) =>
+    request<{ activities_synced: number; health_days_synced: number; sleep_days_synced: number; errors: string[] }>(
+      '/api/settings/sync',
+      { method: 'POST', body: JSON.stringify({ days_back, include_fit_files: true }) },
+    ),
+  scanAlphaFolder: () =>
+    request<{ folder: string; imported: string[]; skipped: string[]; errors: string[] }>(
+      '/api/settings/scan-alpha-folder',
+      { method: 'POST' },
+    ),
+  savePrivacy: (cfg: SystemStatus['privacy_settings']) =>
+    request<SystemStatus['privacy_settings']>('/api/settings/privacy', {
+      method: 'POST',
+      body: JSON.stringify(cfg),
+    }),
+  resetDemo: () => request<{ seeded: boolean }>('/api/settings/reset-demo', { method: 'POST' }),
+  clearDemo: () => request<Record<string, number>>('/api/settings/clear-demo', { method: 'POST' }),
+  getPriorities: () => request<SourcePriorities>('/api/settings/priorities'),
+  savePriorities: (priorities: SourcePriorities) =>
+    request<SourcePriorities>('/api/settings/priorities', {
+      method: 'POST',
+      body: JSON.stringify(priorities),
+    }),
+
+  listProviders: () => request<ProviderStatus[]>('/api/providers'),
+  saveProviderCredentials: (
+    provider: string,
+    payload: { client_id?: string; client_secret?: string; api_key?: string },
+  ) =>
+    request<ProviderStatus>(`/api/providers/${provider}/credentials`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getProviderAuthorizeUrl: (provider: string) =>
+    request<{ authorize_url: string; redirect_uri: string }>(
+      `/api/providers/${provider}/authorize?frontend_origin=${encodeURIComponent(window.location.origin)}`,
+    ),
+  syncProvider: (provider: string, days_back = 14) =>
+    request<Record<string, unknown>>(`/api/providers/${provider}/sync?days_back=${days_back}`, {
+      method: 'POST',
+    }),
+  disconnectProvider: (provider: string) =>
+    request<{ disconnected: boolean }>(`/api/providers/${provider}`, { method: 'DELETE' }),
+};

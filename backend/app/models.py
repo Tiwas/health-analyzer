@@ -1,0 +1,150 @@
+from __future__ import annotations
+
+from typing import Any, Literal
+from pydantic import BaseModel, Field
+
+
+class TrackPoint(BaseModel):
+    lat: float
+    lon: float
+    ele_raw: float | None = None
+    ele_corrected: float | None = None
+    time: str | None = None
+    speed_mps: float | None = None
+    hr: int | None = None
+    cadence: float | None = None
+    power: float | None = None
+    dist_m: float = 0.0
+    grade_pct: float | None = None
+
+
+class Waypoint(BaseModel):
+    lat: float
+    lon: float
+    ele: float | None = None
+    name: str = ""
+    symbol: str = "pin"
+    time: str | None = None
+    description: str = ""
+
+
+class ActivityTrackOut(BaseModel):
+    id: int
+    track_name: str
+    track_role: str
+    color: str
+    points: list[TrackPoint]
+    snapped_points: list[TrackPoint] | None = None
+    waypoints: list[Waypoint] = Field(default_factory=list)
+    stats: dict[str, Any] = Field(default_factory=dict)
+
+
+class ActivitySummary(BaseModel):
+    id: int
+    external_id: str | None = None
+    source: str
+    device_name: str
+    device_type: str
+    name: str
+    activity_type: str
+    start_time: str
+    duration_sec: float
+    moving_duration_sec: float
+    distance_m: float
+    elevation_gain_m: float
+    elevation_loss_m: float
+    corrected_gain_m: float | None = None
+    corrected_loss_m: float | None = None
+    avg_speed_mps: float
+    max_speed_mps: float
+    avg_hr: int | None = None
+    max_hr: int | None = None
+    calories: int | None = None
+    avg_cadence: float | None = None
+    avg_power: float | None = None
+    training_effect_aerobic: float | None = None
+    training_effect_anaerobic: float | None = None
+    has_gps: bool
+    is_snapped: bool
+    is_elevation_corrected: bool
+
+
+class ActivityDetail(ActivitySummary):
+    tracks: list[ActivityTrackOut] = Field(default_factory=list)
+    raw_metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class CorrectionRequest(BaseModel):
+    correct_elevation: bool = True
+    position_mode: Literal["none", "filter", "snap_trail", "snap_bicycle", "snap_road"] = "filter"
+    privacy_radius_m: float = 0.0
+
+
+class SegmentStatsRequest(BaseModel):
+    track_index: int = 0
+    start_idx: int
+    end_idx: int
+    use_snapped: bool = False
+
+
+class RouteAnchor(BaseModel):
+    id: str
+    lat: float
+    lon: float
+    label: str = ""
+
+
+class RouteSegment(BaseModel):
+    id: str
+    from_anchor_id: str
+    to_anchor_id: str
+    mode: Literal["freehand", "trail", "bicycle", "road", "curve"] = "freehand"
+    control_point: tuple[float, float] | None = None  # (lon, lat) for curved arc
+    coordinates: list[list[float]] = Field(default_factory=list)  # [[lon, lat, ele?], ...]
+    distance_m: float = 0.0
+    snapped: bool = False
+
+
+class PlannedRouteIn(BaseModel):
+    name: str
+    description: str = ""
+    activity_profile: Literal["trail", "bicycle", "road", "offpiste"] = "trail"
+    anchors: list[RouteAnchor]
+    segments: list[RouteSegment]
+    coordinates: list[list[float]]  # [[lon, lat, ele?], ...]
+    distance_m: float = 0.0
+    elevation_gain_m: float = 0.0
+    elevation_loss_m: float = 0.0
+    estimated_duration_sec: float = 0.0
+
+
+class PlannedRouteOut(PlannedRouteIn):
+    id: int
+    created_at: str
+    updated_at: str
+
+
+class SnapSegmentRequest(BaseModel):
+    points: list[tuple[float, float]]  # [(lon, lat), ...]
+    mode: Literal["trail", "bicycle", "road"] = "trail"
+
+
+class ElevationProfileRequest(BaseModel):
+    coordinates: list[list[float]]  # [[lon, lat], ...]
+
+
+class SyncRequest(BaseModel):
+    days_back: int = 14
+    include_fit_files: bool = True
+
+
+class PrivacySettingsIn(BaseModel):
+    enabled: bool = False
+    home_lat: float | None = None
+    home_lon: float | None = None
+    radius_m: float = 300.0
+
+
+class ApiKeyUpdateIn(BaseModel):
+    api_key: str
+    clear_demo: bool = True

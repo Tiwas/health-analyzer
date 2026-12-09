@@ -1,0 +1,182 @@
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from fastapi import APIRouter, HTTPException
+
+from ..config import settings
+from ..db import get_conn
+from ..models import ApiKeyUpdateIn, PrivacySettingsIn, SyncRequest
+from ..services.garmin_api import GarminPersonalApiService
+from ..services.parsers import parse_activity_file
+from ..services.priority import get_source_priorities, save_source_priorities
+from ..services.sample_data import clear_demo_data, has_demo_data, seed_demo_data_if_empty
+
+router = APIRouter(prefix="/api/settings", tags=["settings"])
+
+
+def _mask_key(key: str) -> str:
+    if not key:
+        return ""
+    if len(key) <= 8:
+        return "*" * len(key)
+    return f"{key[:4]}...{key[-4:]}"
+
+
+@router.get("/status")
+def get_status() -> dict[str, Any]:
+    svc = GarminPersonalApiService()
+    with get_conn() as conn:
+        last_sync_row = conn.execute("SELECT value FROM app_settings WHERE key = 'last_sync_at'").fetchone()
+        priv_row = conn.execute("SELECT value FROM app_settings WHERE key = 'privacy_settings'").fetchone()
+        act_count = conn.execute("SELECT COUNT(*) FROM activities").fetchone()[0]
+        alpha_count = conn.execute("SELECT COUNT(*) FROM activities WHERE device_type = 'alpha'").fetchone()[0]
+
+    demo_active = has_demo_data()
+    privacy = json.loads(priv_row["value"]) if priv_row else {"enabled": False, "home_lat": None, "home_lon": None, "radius_m": 300.0}
+    return {
+        "garmin_api_configured": svc.is_configured(),
+        "garmin_api_key_masked": _mask_key(svc.api_key),
+        "garmin_api_base_url": svc.base_url,
+        "last_sync_at": last_sync_row["value"] if last_sync_row else None,
+        "alpha_import_dir": str(settings.alpha_dir_path),
+        "valhalla_base_url": settings.valhalla_base_url,
+        "activities_count": act_count,
+        "alpha_activities_count": alpha_count,
+        "has_demo_data": demo_active,
+        "data_mode": "demo" if demo_active else "personal",
+        "privacy_settings": privacy,
+    }
+
+
+@router.post("/api-key")
+def save_api_key(body: ApiKeyUpdateIn) -> dict[str, Any]:
+    key = body.api_key.strip()
+    with get_conn() as conn:
+        if key:
+            conn.execute(
+                "INSERT INTO app_settings(key, value) VALUES ('garmin_api_key', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key,),
+            )
+        else:
+            conn.execute("DELETE FROM app_settings WHERE key = 'garmin_api_key'")
+    demo_cleared = clear_demo_data() if (key and body.clear_demo) else None
+    return {"configured": bool(key), "masked": _mask_key(key), "demo_cleared": demo_cleared}
+
+
+@router.post("/sync")
+async def trigger_garmin_sync(req: SyncRequest) -> dict[str, Any]:
+    svc = GarminPersonalApiService()
+    if not svc.is_configured():
+        raise HTTPException(
+            status_code=400,
+            detail="Garmin Personal API-nøkkel er ikke konfigurert. Hent nøkkel fra Garmin Connect Web -> Kontoinnstillinger -> Personal API Key.",
+        )
+    try:
+        result = await svc.sync_recent_data(days_back=req.days_back, include_fit_files=req.include_fit_files)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Garmin-synkronisering feilet: {exc}") from exc
+    return result
+
+
+@router.post("/scan-alpha-folder")
+def scan_alpha_folder() -> dict[str, Any]:
+    alpha_dir = settings.alpha_dir_path
+    imported: list[str] = []
+    skipped: list[str] = []
+    errors: list[str] = []
+
+    for path in sorted(alpha_dir.iterdir()):
+        if not path.is_file() or path.suffix.lower() not in (".gpx", ".fit", ".kml"):
+            continue
+        ext_id = f"folder_{path.name}"
+        with get_conn() as conn:
+            exists = conn.execute("SELECT id FROM activities WHERE external_id = ?", (ext_id,)).fetchone()
+            if exists:
+                skipped.append(path.name)
+                continue
+        try:
+            parsed = parse_activity_file(path.read_bytes(), path.name)
+            with get_conn() as conn:
+                cur = conn.execute(
+                    """
+                    INSERT INTO activities (
+                        external_id, source, device_name, device_type, name, activity_type,
+                        start_time, duration_sec, moving_duration_sec, distance_m,
+                        elevation_gain_m, elevation_loss_m, avg_speed_mps, max_speed_mps,
+                        avg_hr, max_hr, has_gps
+                    ) VALUES (?, 'alpha_gpx', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        ext_id,
+                        parsed.get("device_name", "Garmin Alpha"),
+                        parsed.get("device_type", "alpha"),
+                        parsed["name"],
+                        parsed.get("activity_type", "hunting_dog_track"),
+                        parsed["start_time"],
+                        parsed.get("duration_sec", 0.0),
+                        parsed.get("moving_duration_sec", 0.0),
+                        parsed.get("distance_m", 0.0),
+                        parsed.get("elevation_gain_m", 0.0),
+                        parsed.get("elevation_loss_m", 0.0),
+                        parsed.get("avg_speed_mps", 0.0),
+                        parsed.get("max_speed_mps", 0.0),
+                        parsed.get("avg_hr"),
+                        parsed.get("max_hr"),
+                        1 if parsed.get("has_gps") else 0,
+                    ),
+                )
+                act_id = cur.lastrowid
+                for trk in parsed.get("tracks", []):
+                    conn.execute(
+                        "INSERT INTO activity_tracks (activity_id, track_name, track_role, color, points_json, waypoints_json, stats_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            act_id,
+                            trk["track_name"],
+                            trk["track_role"],
+                            trk["color"],
+                            json.dumps(trk["points"]),
+                            json.dumps(trk.get("waypoints", [])),
+                            json.dumps(trk.get("stats", {})),
+                        ),
+                    )
+            imported.append(path.name)
+        except Exception as exc:
+            errors.append(f"{path.name}: {exc}")
+
+    return {"folder": str(alpha_dir), "imported": imported, "skipped": skipped, "errors": errors}
+
+
+@router.post("/privacy")
+def update_privacy_settings(cfg: PrivacySettingsIn) -> dict[str, Any]:
+    payload = cfg.model_dump()
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO app_settings(key, value) VALUES ('privacy_settings', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (json.dumps(payload),),
+        )
+    return payload
+
+
+@router.post("/reset-demo")
+def reset_demo_data() -> dict[str, Any]:
+    seeded = seed_demo_data_if_empty(force=True)
+    return {"seeded": seeded}
+
+
+@router.post("/clear-demo")
+def remove_demo_data() -> dict[str, Any]:
+    return clear_demo_data()
+
+
+@router.get("/priorities")
+def read_priorities() -> dict[str, list[str]]:
+    return get_source_priorities()
+
+
+@router.post("/priorities")
+def update_priorities(priorities: dict[str, list[str]]) -> dict[str, list[str]]:
+    return save_source_priorities(priorities)
