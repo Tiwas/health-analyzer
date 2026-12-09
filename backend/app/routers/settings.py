@@ -6,12 +6,12 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from starlette.concurrency import run_in_threadpool
 
-from ..config import settings
+from .. import config
 from ..db import get_conn
 from ..models import ApiKeyUpdateIn, PrivacySettingsIn, SyncRequest
 from ..services.garmin_api import GarminPersonalApiService
 from ..services.parsers import parse_activity_file
-from ..services.priority import get_source_priorities, save_source_priorities
+from ..services.priority import detect_and_resolve_overlaps, get_source_priorities, save_source_priorities
 from ..services.sample_data import clear_demo_data, has_demo_data, seed_demo_data_if_empty
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -41,8 +41,8 @@ def get_status() -> dict[str, Any]:
         "garmin_api_key_masked": _mask_key(svc.api_key),
         "garmin_api_base_url": svc.base_url,
         "last_sync_at": last_sync_row["value"] if last_sync_row else None,
-        "alpha_import_dir": str(settings.alpha_dir_path),
-        "valhalla_base_url": settings.valhalla_base_url,
+        "alpha_import_dir": str(config.settings.alpha_dir_path),
+        "valhalla_base_url": config.settings.valhalla_base_url,
         "activities_count": act_count,
         "alpha_activities_count": alpha_count,
         "has_demo_data": demo_active,
@@ -84,17 +84,19 @@ async def trigger_garmin_sync(req: SyncRequest) -> dict[str, Any]:
 
 @router.post("/scan-alpha-folder")
 async def scan_alpha_folder(force: bool = False) -> dict[str, Any]:
-    alpha_dir = settings.alpha_dir_path
-    max_bytes = max(1, settings.max_upload_mb) * 1024 * 1024
+    alpha_dir = config.settings.alpha_dir_path
+    max_upload_mb = config.settings.max_upload_mb
+    max_bytes = max(1, max_upload_mb) * 1024 * 1024
     imported: list[str] = []
     skipped: list[str] = []
     errors: list[str] = []
+    warnings: list[str] = []
 
     for path in sorted(alpha_dir.iterdir()):
         if not path.is_file() or path.suffix.lower() not in (".gpx", ".fit", ".kml", ".kmz", ".tcx"):
             continue
         if path.stat().st_size > max_bytes:
-            errors.append(f"{path.name}: Filen overskrider maks størrelse ({settings.max_upload_mb} MB).")
+            errors.append(f"{path.name}: Filen overskrider maks størrelse ({max_upload_mb} MB).")
             continue
         ext_id = f"folder_{path.name}"
         with get_conn() as conn:
@@ -115,15 +117,19 @@ async def scan_alpha_folder(force: bool = False) -> dict[str, Any]:
                         skipped.append(path.name)
                         continue
                     act_id = exists["id"]
+                    start_estimated = bool(parsed.get("start_time_estimated"))
+                    if start_estimated:
+                        warnings.append(f"{path.name}: mangler starttid – estimert tid brukt.")
+                    # Keep user-customized `name` intact on forced rescan
                     conn.execute(
                         """
                         UPDATE activities SET
                             device_name = ?, device_type = ?, activity_type = ?,
-                            start_time = ?, duration_sec = ?, moving_duration_sec = ?,
+                            start_time = ?, start_time_estimated = ?, duration_sec = ?, moving_duration_sec = ?,
                             distance_m = ?, elevation_gain_m = ?, elevation_loss_m = ?,
                             avg_speed_mps = ?, max_speed_mps = ?, has_gps = ?,
                             corrected_gain_m = NULL, corrected_loss_m = NULL,
-                            is_elevation_corrected = 0, is_snapped = 0
+                            is_elevation_corrected = 0, elevation_provider = NULL, is_snapped = 0
                         WHERE id = ?
                         """,
                         (
@@ -131,6 +137,7 @@ async def scan_alpha_folder(force: bool = False) -> dict[str, Any]:
                             parsed.get("device_type", "alpha"),
                             parsed.get("activity_type", "hunting_dog_track"),
                             parsed["start_time"],
+                            1 if start_estimated else 0,
                             parsed.get("duration_sec", 0.0),
                             parsed.get("moving_duration_sec", 0.0),
                             parsed.get("distance_m", 0.0),
@@ -142,16 +149,19 @@ async def scan_alpha_folder(force: bool = False) -> dict[str, Any]:
                             act_id,
                         ),
                     )
-                    conn.execute("DELETE FROM activity_tracks WHERE activity_id = ?", (act_id,))
+                    conn.execute("DELETE FROM activity_tracks WHERE activity_id = ? AND merged_from_activity_id IS NULL", (act_id,))
                 else:
+                    start_estimated = bool(parsed.get("start_time_estimated"))
+                    if start_estimated:
+                        warnings.append(f"{path.name}: mangler starttid – estimert tid brukt.")
                     cur = conn.execute(
                         """
                         INSERT INTO activities (
                             external_id, source, device_name, device_type, name, activity_type,
-                            start_time, duration_sec, moving_duration_sec, distance_m,
+                            start_time, start_time_estimated, duration_sec, moving_duration_sec, distance_m,
                             elevation_gain_m, elevation_loss_m, avg_speed_mps, max_speed_mps,
                             avg_hr, max_hr, has_gps
-                        ) VALUES (?, 'alpha_gpx', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, 'alpha_gpx', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             ext_id,
@@ -160,6 +170,7 @@ async def scan_alpha_folder(force: bool = False) -> dict[str, Any]:
                             parsed["name"],
                             parsed.get("activity_type", "hunting_dog_track"),
                             parsed["start_time"],
+                            1 if start_estimated else 0,
                             parsed.get("duration_sec", 0.0),
                             parsed.get("moving_duration_sec", 0.0),
                             parsed.get("distance_m", 0.0),
@@ -190,7 +201,11 @@ async def scan_alpha_folder(force: bool = False) -> dict[str, Any]:
         except Exception as exc:
             errors.append(f"{path.name}: {exc}")
 
-    return {"folder": str(alpha_dir), "imported": imported, "skipped": skipped, "errors": errors}
+    if imported:
+        with get_conn() as conn:
+            detect_and_resolve_overlaps(conn)
+
+    return {"folder": str(alpha_dir), "imported": imported, "skipped": skipped, "errors": errors, "warnings": warnings}
 
 
 @router.post("/privacy")

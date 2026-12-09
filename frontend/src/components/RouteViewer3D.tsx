@@ -388,7 +388,7 @@ export function RouteViewer3D({
   onSelectActivityId,
   privacyMode,
 }: RouteViewer3DProps) {
-  const { t, locale } = useI18n();
+  const { t, locale, fmt } = useI18n();
   const gpsActivities = useMemo(() => activities.filter((a) => a.has_gps), [activities]);
   const activeId = selectedActivityId ?? gpsActivities[0]?.id ?? null;
 
@@ -1033,12 +1033,12 @@ export function RouteViewer3D({
     }
   }, [hoverIdx, primaryPoints, followCamera, playing, is3D, exaggeration]);
 
-  // Replay timer (scales step and interval with replaySpeed)
+  // Replay timer (scales step and interval proportionally with replaySpeed, even on short tracks)
   useEffect(() => {
     if (!playing || primaryPoints.length < 2) return;
     const rawStep = (primaryPoints.length / 350) * replaySpeed;
     const step = rawStep >= 1 ? Math.max(1, Math.round(rawStep)) : 1;
-    const intervalMs = rawStep >= 1 ? 80 : Math.min(400, Math.max(50, Math.round(80 / rawStep)));
+    const intervalMs = rawStep >= 1 ? 80 : Math.max(40, Math.round(80 / rawStep));
     const id = window.setInterval(() => {
       setHoverIdx((prev) => {
         if (prev >= primaryPoints.length - 1) {
@@ -1244,6 +1244,19 @@ export function RouteViewer3D({
         <button className="btn btn-primary btn-sm" disabled={corrBusy || !detail} onClick={handleRunCorrection}>
           <Sparkles size={14} /> {corrBusy ? t.route3d.correcting : t.route3d.runCorrection}
         </button>
+
+        {detail && (
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+            <span className={`badge ${detail.is_elevation_corrected ? 'badge-green' : 'badge-amber'}`}>
+              {detail.is_elevation_corrected
+                ? fmt(t.route3d.statusDemCorrected, { provider: detail.elevation_provider || 'DEM' })
+                : t.route3d.statusRawEle}
+            </span>
+            <span className={`badge ${detail.is_snapped ? 'badge-blue' : ''}`}>
+              {detail.is_snapped ? t.route3d.statusSnapped : t.route3d.statusNotSnapped}
+            </span>
+          </div>
+        )}
 
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center' }}>
           <select

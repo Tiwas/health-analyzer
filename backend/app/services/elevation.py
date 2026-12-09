@@ -15,14 +15,14 @@ def _is_in_norway(lat: float, lon: float) -> bool:
     return 57.5 <= lat <= 71.5 and 4.0 <= lon <= 31.5
 
 
-async def fetch_elevations_for_coords(coords: list[tuple[float, float]]) -> list[float | None]:
+async def fetch_elevations_for_coords(coords: list[tuple[float, float]]) -> tuple[list[float | None], str]:
     """
     Fetch terrain elevations (meters) for [(lon, lat), ...].
     Uses Kartverket Høydedata POST API inside Norway and OpenTopoData elsewhere.
-    Returns None for coordinates that could not be resolved.
+    Returns (elevations, actual_provider_used).
     """
     if not coords:
-        return []
+        return [], "none"
 
     sample_idx = downsample_indices(len(coords), max_points=120)
     sampled = [coords[i] for i in sample_idx]
@@ -30,6 +30,8 @@ async def fetch_elevations_for_coords(coords: list[tuple[float, float]]) -> list
 
     center_lon, center_lat = sampled[len(sampled) // 2]
     in_norway = _is_in_norway(center_lat, center_lon)
+    used_kartverket = False
+    used_opentopo = False
 
     async with httpx.AsyncClient(timeout=15.0) as client:
         if in_norway:
@@ -46,6 +48,7 @@ async def fetch_elevations_for_coords(coords: list[tuple[float, float]]) -> list
                     for j, item in enumerate(pts):
                         if start + j < len(sampled_elevations) and item.get("z") is not None:
                             sampled_elevations[start + j] = round(float(item["z"]), 1)
+                            used_kartverket = True
             except Exception as exc:
                 logger.warning("Kartverket Høydedata feilet, prøver OpenTopoData fallback: %s", exc)
 
@@ -62,6 +65,7 @@ async def fetch_elevations_for_coords(coords: list[tuple[float, float]]) -> list
                         if start + j < len(sampled_elevations) and sampled_elevations[start + j] is None:
                             if item.get("elevation") is not None:
                                 sampled_elevations[start + j] = round(float(item["elevation"]), 1)
+                                used_opentopo = True
             except Exception as exc:
                 logger.warning("OpenTopoData fallback feilet: %s", exc)
 
@@ -77,7 +81,16 @@ async def fetch_elevations_for_coords(coords: list[tuple[float, float]]) -> list
             for idx in range(i0 + 1, i1):
                 t = (idx - i0) / (i1 - i0)
                 result[idx] = round(z0 + t * (z1 - z0), 1)
-    return result
+
+    if used_kartverket and used_opentopo:
+        provider = "kartverket+opentopodata"
+    elif used_kartverket:
+        provider = "kartverket"
+    elif used_opentopo:
+        provider = "opentopodata"
+    else:
+        provider = "raw_smoothed"
+    return result, provider
 
 
 async def correct_track_elevations(
@@ -107,9 +120,13 @@ async def correct_track_elevations(
         return points, gain, loss, "privacy_preserved"
 
     coords = [(float(points[i]["lon"]), float(points[i]["lat"])) for i in public_indices]
-    elevs_public = await fetch_elevations_for_coords(coords)
+    fetched = await fetch_elevations_for_coords(coords)
+    if isinstance(fetched, tuple):
+        elevs_public, provider = fetched
+    else:
+        elevs_public = fetched
+        provider = "kartverket" if _is_in_norway(coords[0][1], coords[0][0]) else "opentopodata"
 
-    provider = "kartverket" if _is_in_norway(coords[0][1], coords[0][0]) else "opentopodata"
     resolved_count = sum(1 for e in elevs_public if e is not None)
     if resolved_count == 0:
         # Offline / API unreachable fallback: smooth raw elevations cleanly (still keeping private indices raw)

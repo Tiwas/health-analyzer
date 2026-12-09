@@ -30,7 +30,8 @@ def get_overview(days: int = Query(default=30, ge=7, le=365)) -> dict[str, Any]:
                 """
                 SELECT id, external_id, source, device_name, device_type, name, activity_type,
                        start_time, duration_sec, distance_m, elevation_gain_m, corrected_gain_m,
-                       avg_speed_mps, avg_hr, has_gps, overlap_group_id, is_duplicate_hidden
+                       avg_speed_mps, avg_hr, has_gps, is_snapped, is_elevation_corrected,
+                       elevation_provider, start_time_estimated, overlap_group_id, is_duplicate_hidden
                 FROM activities
                 WHERE COALESCE(is_duplicate_hidden, 0) = 0
                 ORDER BY start_time DESC
@@ -149,7 +150,7 @@ def get_correlations(days: int = Query(default=30, ge=7, le=180)) -> list[dict[s
             "readiness_score": h.get("readiness_score") or s.get("readiness_score"),
             "temp_deviation_c": h.get("temp_deviation_c") or s.get("temp_deviation_c"),
             "stress_avg": h.get("stress_avg"),
-            "steps": h.get("steps", 0),
+            "steps": h.get("steps"),
             "sleep_duration_sec": s.get("duration_sec"),
             "deep_sec": s.get("deep_sec"),
             "rem_sec": s.get("rem_sec"),

@@ -13,7 +13,7 @@ import httpx
 from .. import config
 from ..db import get_conn
 from .geo import haversine_m
-from .priority import detect_and_resolve_overlaps
+from .priority import detect_and_resolve_overlaps, normalize_utc_iso
 
 logger = logging.getLogger(__name__)
 
@@ -471,14 +471,21 @@ async def _sync_oura(client: httpx.AsyncClient, token: str, start_s: str, end_s:
             )
             summary["health_days"] += 1
 
+        summary["warnings"] = []
         for w in workouts:
             wid = f"oura_{w.get('id')}"
-            st = w.get("start_datetime") or ""
+            st_raw = w.get("start_datetime") or ""
             en = w.get("end_datetime") or ""
+            if st_raw:
+                st, start_estimated = normalize_utc_iso(st_raw, label=wid)
+            else:
+                st = f"{w.get('day', start_s)}T12:00:00+00:00"
+                start_estimated = True
+                summary["warnings"].append(f"Oura {wid}: mangler starttid – bruker estimert tid.")
             dur = 0.0
-            if st and en:
+            if st_raw and en:
                 try:
-                    dur = max(0.0, (datetime.fromisoformat(en) - datetime.fromisoformat(st)).total_seconds())
+                    dur = max(0.0, (datetime.fromisoformat(en) - datetime.fromisoformat(st_raw)).total_seconds())
                 except ValueError:
                     pass
             dist = float(w.get("distance") or 0.0)
@@ -487,10 +494,12 @@ async def _sync_oura(client: httpx.AsyncClient, token: str, start_s: str, end_s:
                 """
                 INSERT INTO activities (
                     external_id, source, device_name, device_type, name, activity_type,
-                    start_time, duration_sec, moving_duration_sec, distance_m, avg_speed_mps,
+                    start_time, start_time_estimated, duration_sec, moving_duration_sec, distance_m, avg_speed_mps,
                     calories, has_gps, raw_metadata_json
-                ) VALUES (?, 'oura', 'Oura Ring', 'ring', ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+                ) VALUES (?, 'oura', 'Oura Ring', 'ring', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
                 ON CONFLICT(external_id) DO UPDATE SET
+                    start_time = excluded.start_time,
+                    start_time_estimated = excluded.start_time_estimated,
                     duration_sec = excluded.duration_sec,
                     distance_m = excluded.distance_m,
                     calories = excluded.calories
@@ -499,7 +508,8 @@ async def _sync_oura(client: httpx.AsyncClient, token: str, start_s: str, end_s:
                     wid,
                     f"Oura: {(w.get('activity') or 'workout').replace('_', ' ').title()}",
                     str(w.get("activity") or "other").lower(),
-                    st or f"{w.get('day', start_s)}T12:00:00+00:00",
+                    st,
+                    1 if start_estimated else 0,
                     dur,
                     dur,
                     dist,
@@ -597,11 +607,15 @@ async def _sync_strava(client: httpx.AsyncClient, token: str, start_d: date) -> 
             break
         page += 1
     synced = 0
+    warnings: list[str] = []
 
     for item in items:
         sid = item.get("id")
         ext_id = f"strava_{sid}"
         points: list[dict[str, Any]] = []
+        start_time_utc, start_estimated = normalize_utc_iso(item.get("start_date"), label=ext_id)
+        if start_estimated:
+            warnings.append(f"Strava {ext_id}: mangler UTC start_date – bruker estimert tid.")
         try:
             sr = await client.get(
                 f"https://www.strava.com/api/v3/activities/{sid}/streams",
@@ -617,7 +631,7 @@ async def _sync_strava(client: httpx.AsyncClient, token: str, start_d: date) -> 
                 watts = (streams.get("watts") or {}).get("data") or []
                 vel = (streams.get("velocity_smooth") or {}).get("data") or []
                 t_sec = (streams.get("time") or {}).get("data") or []
-                start_dt = datetime.fromisoformat((item.get("start_date") or "").replace("Z", "+00:00"))
+                start_dt = datetime.fromisoformat(start_time_utc)
                 cum = 0.0
                 for idx, (lat, lon) in enumerate(latlng):
                     if idx > 0:
@@ -635,23 +649,40 @@ async def _sync_strava(client: httpx.AsyncClient, token: str, start_d: date) -> 
                         "power": float(watts[idx]) if idx < len(watts) else None,
                         "dist_m": round(cum, 1),
                     })
+            else:
+                msg = f"Strava streams hoppet over for {sid} (HTTP {sr.status_code})"
+                logger.warning(msg)
+                warnings.append(msg)
         except Exception as exc:
-            logger.debug("Strava streams skipped for %s: %s", sid, exc)
+            msg = f"Strava streams hoppet over for {sid}: {exc}"
+            logger.warning(msg)
+            warnings.append(msg)
 
         with get_conn() as conn:
             existing = conn.execute("SELECT id FROM activities WHERE external_id = ?", (ext_id,)).fetchone()
             if existing:
                 act_id = existing["id"]
+                has_retained = bool(
+                    conn.execute("SELECT 1 FROM activity_tracks WHERE activity_id = ? LIMIT 1", (act_id,)).fetchone()
+                )
                 conn.execute(
-                    "UPDATE activities SET name = ?, distance_m = ?, duration_sec = ?, elevation_gain_m = ?, avg_speed_mps = ?, avg_hr = ?, has_gps = ? WHERE id = ?",
+                    """
+                    UPDATE activities SET
+                        name = ?, start_time = ?, start_time_estimated = ?,
+                        distance_m = ?, duration_sec = ?, elevation_gain_m = ?,
+                        avg_speed_mps = ?, avg_hr = ?, has_gps = ?
+                    WHERE id = ?
+                    """,
                     (
                         item.get("name") or "Strava Activity",
+                        start_time_utc,
+                        1 if start_estimated else 0,
                         float(item.get("distance") or 0),
                         float(item.get("elapsed_time") or 0),
                         float(item.get("total_elevation_gain") or 0),
                         float(item.get("average_speed") or 0),
                         int(round(item["average_heartrate"])) if item.get("average_heartrate") else None,
-                        1 if points else 0,
+                        1 if (points or has_retained) else 0,
                         act_id,
                     ),
                 )
@@ -660,17 +691,18 @@ async def _sync_strava(client: httpx.AsyncClient, token: str, start_d: date) -> 
                     """
                     INSERT INTO activities (
                         external_id, source, device_name, device_type, name, activity_type,
-                        start_time, duration_sec, moving_duration_sec, distance_m,
+                        start_time, start_time_estimated, duration_sec, moving_duration_sec, distance_m,
                         elevation_gain_m, avg_speed_mps, max_speed_mps, avg_hr, max_hr,
                         calories, avg_power, has_gps, raw_metadata_json
-                    ) VALUES (?, 'strava', ?, 'watch', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, 'strava', ?, 'watch', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         ext_id,
                         item.get("device_name") or "Strava",
                         item.get("name") or "Strava Activity",
                         str(item.get("sport_type") or item.get("type") or "other").lower(),
-                        item.get("start_date_local") or item.get("start_date") or datetime.now(timezone.utc).isoformat(),
+                        start_time_utc,
+                        1 if start_estimated else 0,
                         float(item.get("elapsed_time") or 0),
                         float(item.get("moving_time") or item.get("elapsed_time") or 0),
                         float(item.get("distance") or 0),
@@ -688,7 +720,7 @@ async def _sync_strava(client: httpx.AsyncClient, token: str, start_d: date) -> 
                 act_id = cur.lastrowid
 
             if points:
-                conn.execute("DELETE FROM activity_tracks WHERE activity_id = ?", (act_id,))
+                conn.execute("DELETE FROM activity_tracks WHERE activity_id = ? AND merged_from_activity_id IS NULL", (act_id,))
                 conn.execute(
                     "INSERT INTO activity_tracks (activity_id, track_name, track_role, color, points_json, waypoints_json, stats_json) VALUES (?, ?, 'primary', '#fc4c02', ?, '[]', ?)",
                     (
@@ -700,7 +732,7 @@ async def _sync_strava(client: httpx.AsyncClient, token: str, start_d: date) -> 
                 )
         synced += 1
 
-    return {"provider": "strava", "activities": synced, "errors": []}
+    return {"provider": "strava", "activities": synced, "errors": [], "warnings": warnings}
 
 
 async def _sync_intervals(client: httpx.AsyncClient, api_key: str, start_s: str, end_s: str) -> dict[str, Any]:
@@ -763,17 +795,23 @@ async def _sync_intervals(client: httpx.AsyncClient, api_key: str, start_s: str,
                     ),
                 )
 
+        warnings: list[str] = []
         for a in acts:
             ext_id = f"intervals_{a.get('id')}"
+            start_utc, start_estimated = normalize_utc_iso(a.get("start_date"), label=ext_id)
+            if start_estimated:
+                warnings.append(f"Intervals {ext_id}: mangler UTC start_date – bruker estimert tid.")
             conn.execute(
                 """
                 INSERT INTO activities (
                     external_id, source, device_name, device_type, name, activity_type,
-                    start_time, duration_sec, moving_duration_sec, distance_m,
+                    start_time, start_time_estimated, duration_sec, moving_duration_sec, distance_m,
                     elevation_gain_m, avg_speed_mps, max_speed_mps, avg_hr, max_hr,
                     calories, avg_power, has_gps, raw_metadata_json
-                ) VALUES (?, 'intervals', 'Intervals.icu', 'watch', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+                ) VALUES (?, 'intervals', 'Intervals.icu', 'watch', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
                 ON CONFLICT(external_id) DO UPDATE SET
+                    start_time = excluded.start_time,
+                    start_time_estimated = excluded.start_time_estimated,
                     duration_sec = excluded.duration_sec,
                     distance_m = excluded.distance_m,
                     avg_hr = excluded.avg_hr
@@ -782,7 +820,8 @@ async def _sync_intervals(client: httpx.AsyncClient, api_key: str, start_s: str,
                     ext_id,
                     a.get("name") or "Intervals Activity",
                     str(a.get("type") or "other").lower(),
-                    a.get("start_date_local") or datetime.now(timezone.utc).isoformat(),
+                    start_utc,
+                    1 if start_estimated else 0,
                     float(a.get("elapsed_time") or a.get("moving_time") or 0),
                     float(a.get("moving_time") or 0),
                     float(a.get("distance") or 0),
@@ -796,4 +835,4 @@ async def _sync_intervals(client: httpx.AsyncClient, api_key: str, start_s: str,
                     json.dumps(a),
                 ),
             )
-    return {"provider": "intervals", "health_days": len(wellness), "activities": len(acts), "errors": []}
+    return {"provider": "intervals", "health_days": len(wellness), "activities": len(acts), "errors": [], "warnings": warnings}

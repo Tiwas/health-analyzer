@@ -60,7 +60,14 @@ export const api = {
       const body = await resp.json().catch(() => ({}));
       throw new Error(body.detail || `HTTP ${resp.status}`);
     }
-    return resp.json() as Promise<{ id: number; name: string; tracks_count: number; device_type: string }>;
+    return resp.json() as Promise<{
+      id: number;
+      name: string;
+      tracks_count: number;
+      device_type: string;
+      start_time_estimated?: boolean;
+      warnings?: string[];
+    }>;
   },
 
   correctActivity: (
@@ -70,7 +77,15 @@ export const api = {
       position_mode: 'none' | 'filter' | 'snap_trail' | 'snap_bicycle' | 'snap_road';
     },
   ) =>
-    request<{ ok: boolean; messages: string[]; corrected_gain_m: number; corrected_loss_m: number }>(
+    request<{
+      ok: boolean;
+      messages: string[];
+      corrected_gain_m: number;
+      corrected_loss_m: number;
+      is_elevation_corrected?: boolean;
+      elevation_provider?: string | null;
+      is_snapped?: boolean;
+    }>(
       `/api/activities/${id}/correct`,
       { method: 'POST', body: JSON.stringify(payload) },
     ),
@@ -131,12 +146,18 @@ export const api = {
       },
     ),
   triggerSync: (days_back = 14) =>
-    request<{ activities_synced: number; health_days_synced: number; sleep_days_synced: number; errors: string[] }>(
+    request<{
+      activities_synced: number;
+      health_days_synced: number;
+      sleep_days_synced: number;
+      errors: string[];
+      warnings?: string[];
+    }>(
       '/api/settings/sync',
       { method: 'POST', body: JSON.stringify({ days_back, include_fit_files: true }) },
     ),
   scanAlphaFolder: (force = false) =>
-    request<{ folder: string; imported: string[]; skipped: string[]; errors: string[] }>(
+    request<{ folder: string; imported: string[]; skipped: string[]; errors: string[]; warnings?: string[] }>(
       force ? '/api/settings/scan-alpha-folder?force=true' : '/api/settings/scan-alpha-folder',
       { method: 'POST' },
     ),

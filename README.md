@@ -15,9 +15,9 @@ Licensed under the [MIT License](LICENSE).
   - **Strava (OAuth 2.0) & Intervals.icu (API key):** Activities with GPS/HR/power streams and daily wellness metrics.
   - **Garmin Alpha & Universal File Import (`.GPX`, `.FIT`, `.TCX`, `.KML`, `.KMZ`):** Multi-track 3D visualization for handler + multiple dog collars and waypoints, Garmin Explore `.KMZ`/`.KML` timestamp & speed extraction, folder scanning (`alpha_imports` with optional re-import), and files from Polar, Suunto, and Coros.
 - **Training Log & Column Sorting:**
-  - Filter by device type (`Watch`, `Alpha`, `All`), search activities/devices, toggle overlapping duplicates, and sort across all columns (name, date, device, distance, duration, ascent, speed/pace).
+  - Filter by device category (`All`, `Fitness Watch`, `Alpha & handheld`, `Other`), search activities/devices, toggle overlapping duplicates, and sort across all columns (name, date, device, distance, duration, ascent, speed/pace). Optional custom dog-collar track names can be configured via `ALPHA_DOG_NAMES`.
 - **Source Priorities & Overlapping Workouts:**
-  - Configure source priority per category (*Sleep*, *Recovery/HRV/Temp*, *Weight & Blood Pressure*, *Steps & Stress*, *Workouts & GPS*) without overwriting raw source data.
+  - Configure source priority per category (*Sleep*, *Recovery/HRV/Temp*, *Weight & Blood Pressure*, *Steps & Stress*, *Workouts & GPS*) without overwriting raw source data. Activity timestamps are stored in UTC so concurrent workouts across timezones are matched reliably (existing records from earlier syncs are corrected on next sync).
   - Concurrent workouts recorded across multiple devices are automatically detected; lower-priority duplicates are hidden from aggregate totals and can be inspected, promoted, or **merged** (for example combining Garmin Alpha dog tracks with a watch activity).
 - **3D Topographic Route Analysis & Replay:**
   - **MapLibre GL JS** with 3D terrain (`raster-dem`), **Kartverket Topo / Hiking / Grayscale**, **Carto Voyager** (lightweight overview map), **OpenTopoMap**, and **Satellite (World Imagery / Hybrid)**.

@@ -184,7 +184,9 @@ export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabPr
                       onClick={() => setSelectedDate(row.date)}
                     >
                       <td className="mono">{row.date}</td>
-                      <td className="mono">{row.steps.toLocaleString(locale === 'nb' ? 'nb-NO' : 'en-US')}</td>
+                      <td className="mono">
+                        {row.steps != null ? row.steps.toLocaleString(locale === 'nb' ? 'nb-NO' : 'en-US') : '–'}
+                      </td>
                       <td className="mono">{row.resting_hr ?? '–'} bpm</td>
                       <td className="mono">{row.hrv_ms ?? '–'} ms</td>
                       <td className="mono">

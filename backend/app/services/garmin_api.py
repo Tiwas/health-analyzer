@@ -12,7 +12,7 @@ import httpx
 from ..config import settings
 from ..db import get_conn
 from .parsers import parse_fit_bytes
-from .priority import detect_and_resolve_overlaps
+from .priority import detect_and_resolve_overlaps, normalize_utc_iso
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +141,7 @@ class GarminPersonalApiService:
             "health_days_synced": 0,
             "sleep_days_synced": 0,
             "errors": [],
+            "warnings": [],
         }
 
         # Preload existing activity IDs that already have tracks so incremental syncs don't re-download FIT files
@@ -176,7 +177,9 @@ class GarminPersonalApiService:
                         try:
                             ext_id = f"garmin_{item.get('activityId')}"
                             need_fit = include_fit_files and (ext_id not in existing_with_tracks)
-                            await self._upsert_api_activity(client, item, need_fit)
+                            act_warnings = await self._upsert_api_activity(client, item, need_fit)
+                            if act_warnings:
+                                summary["warnings"].extend(act_warnings)
                             summary["activities_synced"] += 1
                         except Exception as exc:
                             summary["errors"].append(f"Aktivitet {item.get('activityId')}: {exc}")
@@ -233,7 +236,9 @@ class GarminPersonalApiService:
                                 self._upsert_sleep(str(c_date)[:10], dto)
                                 summary["sleep_days_synced"] += 1
                 except Exception as exc:
-                    logger.debug("Sleep range summary %s..%s skipped: %s", cs, ce, exc)
+                    msg = f"Søvnoversikt {cs}..{ce} hoppet over: {exc}"
+                    logger.warning(msg)
+                    summary["warnings"].append(msg)
 
                 chunk_end = chunk_start - timedelta(days=1)
 
@@ -243,7 +248,9 @@ class GarminPersonalApiService:
                 if isinstance(fa, dict) and fa.get("fitnessAge") is not None:
                     ensure_day(end_s)["fitness_age"] = int(round(float(fa["fitnessAge"])))
             except Exception as exc:
-                logger.debug("Fitness age skipped: %s", exc)
+                msg = f"Fitness age hoppet over: {exc}"
+                logger.warning(msg)
+                summary["warnings"].append(msg)
 
             # 4. Per-day detailed sleep only for the most recent 7 days (gives sleepScores/levels if missing in range summary)
             cur = max(start_d, end_d - timedelta(days=6))
@@ -256,7 +263,9 @@ class GarminPersonalApiService:
                         if int(inner.get("sleepTimeSeconds") or 0) > 0:
                             self._upsert_sleep(d_str, sl)
                 except Exception as exc:
-                    logger.debug("Sleep %s skipped: %s", d_str, exc)
+                    msg = f"Søvndetaljer {d_str} hoppet over: {exc}"
+                    logger.warning(msg)
+                    summary["warnings"].append(msg)
                 cur += timedelta(days=1)
 
             with get_conn() as conn:
@@ -491,11 +500,15 @@ class GarminPersonalApiService:
 
     async def _upsert_api_activity(
         self, client: httpx.AsyncClient, item: dict[str, Any], include_fit_files: bool
-    ) -> None:
+    ) -> list[str]:
         ext_id = f"garmin_{item.get('activityId')}"
         act_type = (item.get("activityType", {}) or {}).get("typeKey", "other")
         name = item.get("activityName") or act_type
-        start_time = item.get("startTimeLocal") or item.get("startTimeGMT") or datetime.now(timezone.utc).isoformat()
+        warnings: list[str] = []
+        raw_gmt = item.get("startTimeGMT") or item.get("beginTimestamp")
+        start_time, start_estimated = normalize_utc_iso(raw_gmt, label=ext_id)
+        if start_estimated:
+            warnings.append(f"{name} ({ext_id}): mangler UTC-starttid – bruker estimert nåtid.")
         parsed_fit: dict[str, Any] | None = None
 
         if include_fit_files and item.get("hasPolyline", True):
@@ -503,7 +516,9 @@ class GarminPersonalApiService:
                 raw_fit = await self._get_bytes(client, f"/download-service/files/activity/{item['activityId']}")
                 parsed_fit = parse_fit_bytes(raw_fit, filename=f"{name}.fit")
             except Exception as exc:
-                logger.debug("FIT download skipped for %s: %s", ext_id, exc)
+                msg = f"FIT-nedlasting hoppet over for {ext_id}: {exc}"
+                logger.warning(msg)
+                warnings.append(msg)
 
         tracks = parsed_fit["tracks"] if parsed_fit else []
         device_name = (parsed_fit or {}).get("device_name") or item.get("deviceId") or "Garmin Connect"
@@ -520,8 +535,8 @@ class GarminPersonalApiService:
                 conn.execute(
                     """
                     UPDATE activities SET
-                        name = ?, activity_type = ?, start_time = ?, duration_sec = ?,
-                        moving_duration_sec = ?, distance_m = ?, elevation_gain_m = ?,
+                        name = ?, activity_type = ?, start_time = ?, start_time_estimated = ?,
+                        duration_sec = ?, moving_duration_sec = ?, distance_m = ?, elevation_gain_m = ?,
                         elevation_loss_m = ?, avg_speed_mps = ?, max_speed_mps = ?,
                         avg_hr = ?, max_hr = ?, calories = ?, has_gps = ?
                     WHERE id = ?
@@ -530,6 +545,7 @@ class GarminPersonalApiService:
                         name,
                         act_type,
                         start_time,
+                        1 if start_estimated else 0,
                         float(item.get("duration") or 0),
                         float(item.get("movingDuration") or item.get("duration") or 0),
                         float(item.get("distance") or 0),
@@ -549,11 +565,11 @@ class GarminPersonalApiService:
                     """
                     INSERT INTO activities (
                         external_id, source, device_name, device_type, name, activity_type,
-                        start_time, duration_sec, moving_duration_sec, distance_m,
+                        start_time, start_time_estimated, duration_sec, moving_duration_sec, distance_m,
                         elevation_gain_m, elevation_loss_m, avg_speed_mps, max_speed_mps,
                         avg_hr, max_hr, calories, avg_cadence, avg_power,
                         training_effect_aerobic, training_effect_anaerobic, has_gps, raw_metadata_json
-                    ) VALUES (?, 'garmin_api', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, 'garmin_api', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         ext_id,
@@ -562,6 +578,7 @@ class GarminPersonalApiService:
                         name,
                         act_type,
                         start_time,
+                        1 if start_estimated else 0,
                         float(item.get("duration") or 0),
                         float(item.get("movingDuration") or item.get("duration") or 0),
                         float(item.get("distance") or 0),
@@ -583,7 +600,7 @@ class GarminPersonalApiService:
                 act_id = cur.lastrowid
 
             if tracks:
-                conn.execute("DELETE FROM activity_tracks WHERE activity_id = ?", (act_id,))
+                conn.execute("DELETE FROM activity_tracks WHERE activity_id = ? AND merged_from_activity_id IS NULL", (act_id,))
                 for trk in tracks:
                     conn.execute(
                         """
@@ -601,3 +618,4 @@ class GarminPersonalApiService:
                             json.dumps(trk.get("stats", {})),
                         ),
                     )
+        return warnings

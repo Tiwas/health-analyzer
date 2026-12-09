@@ -197,12 +197,13 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
     setMessage(null);
     try {
       const res = await api.triggerSync(daysBack);
+      const issues = [...(res.errors || []), ...(res.warnings || [])];
       setMessage(
         fmt(t.settings.syncDone, {
           acts: res.activities_synced,
           health: res.health_days_synced,
           sleep: res.sleep_days_synced,
-        }) + (res.errors.length ? ` (${res.errors.join(' | ')})` : ''),
+        }) + (issues.length ? ` (${issues.join(' | ')})` : ''),
       );
       await onRefreshAll();
     } catch (e) {
@@ -256,10 +257,15 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
     setError(null);
     setMessage(null);
     try {
-      await api.syncProvider(provider, daysBack);
+      const res = await api.syncProvider(provider, daysBack);
       await loadProvidersAndPriorities();
       await onRefreshAll();
-      const okText = fmt(t.settings.providerSynced, { provider: SOURCE_LABELS[provider] || provider });
+      const errs = Array.isArray(res.errors) ? (res.errors as string[]) : [];
+      const warns = Array.isArray(res.warnings) ? (res.warnings as string[]) : [];
+      const issues = [...errs, ...warns];
+      const okText =
+        fmt(t.settings.providerSynced, { provider: SOURCE_LABELS[provider] || provider }) +
+        (issues.length ? ` (${issues.join(' | ')})` : '');
       setMessage(okText);
       setProviderMsg((prev) => ({ ...prev, [provider]: { kind: 'ok', text: okText } }));
     } catch (e) {
@@ -316,12 +322,13 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
     setMessage(null);
     try {
       const res = await api.scanAlphaFolder(forceAlphaRescan);
+      const issues = [...(res.errors || []), ...(res.warnings || [])];
       setMessage(
         fmt(t.settings.scanDone, {
           folder: res.folder,
           imported: res.imported.length,
           skipped: res.skipped.length,
-        }) + (res.errors.length ? ` (${res.errors.join(', ')})` : ''),
+        }) + (issues.length ? ` (${issues.join(', ')})` : ''),
       );
       await onRefreshAll();
     } catch (e) {

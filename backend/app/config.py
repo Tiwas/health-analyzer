@@ -25,6 +25,7 @@ class Settings(BaseSettings):
 
     database_url: str = "sqlite:///./data/garmin_dashboard.db"
     alpha_import_dir: str = "./data/alpha_imports"
+    alpha_dog_names: str = ""
     valhalla_base_url: str = "https://valhalla1.openstreetmap.de"
     kartverket_elevation_url: str = "https://ws.geonorge.no/hoydedata/v1/punkt"
     opentopodata_url: str = "https://api.opentopodata.org/v1/eudem25m"
@@ -68,6 +69,10 @@ class Settings(BaseSettings):
     @property
     def allowed_host_list(self) -> list[str]:
         return [h.strip() for h in self.allowed_hosts.split(",") if h.strip()]
+
+    @property
+    def alpha_dog_name_list(self) -> list[str]:
+        return [n.strip().lower() for n in self.alpha_dog_names.split(",") if n.strip()]
 
     def is_allowed_origin(self, origin: str | None) -> bool:
         if not origin:

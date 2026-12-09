@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
@@ -31,6 +32,7 @@ def _row_to_summary(r: Any) -> dict[str, Any]:
     d["has_gps"] = bool(d.get("has_gps"))
     d["is_snapped"] = bool(d.get("is_snapped"))
     d["is_elevation_corrected"] = bool(d.get("is_elevation_corrected"))
+    d["start_time_estimated"] = bool(d.get("start_time_estimated"))
     d["is_duplicate_hidden"] = bool(d.get("is_duplicate_hidden"))
     return d
 
@@ -60,12 +62,12 @@ def list_activities(
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     sql = f"""
         SELECT id, external_id, source, device_name, device_type, name, activity_type,
-               start_time, duration_sec, moving_duration_sec, distance_m,
+               start_time, start_time_estimated, duration_sec, moving_duration_sec, distance_m,
                elevation_gain_m, elevation_loss_m, corrected_gain_m, corrected_loss_m,
                avg_speed_mps, max_speed_mps, avg_hr, max_hr, calories, avg_cadence, avg_power,
                training_effect_aerobic, training_effect_anaerobic,
-               has_gps, is_snapped, is_elevation_corrected,
-               overlap_group_id, is_duplicate_hidden
+               has_gps, is_snapped, is_elevation_corrected, elevation_provider,
+               user_promoted_at, overlap_group_id, is_duplicate_hidden
         FROM activities
         {where}
         ORDER BY start_time DESC
@@ -157,17 +159,23 @@ async def upload_activity_file(file: UploadFile = File(...)) -> dict[str, Any]:
 
     ext_id = f"upload_{uuid.uuid4().hex[:12]}"
     source = "alpha_gpx" if parsed["device_type"] == "alpha" else "manual_upload"
+    start_estimated = bool(parsed.get("start_time_estimated"))
+    warnings = (
+        [f"{parsed['name']}: Mangler starttid i filen – estimert tidspunkt brukt."]
+        if start_estimated
+        else []
+    )
 
     with get_conn() as conn:
         cur = conn.execute(
             """
             INSERT INTO activities (
                 external_id, source, device_name, device_type, name, activity_type,
-                start_time, duration_sec, moving_duration_sec, distance_m,
+                start_time, start_time_estimated, duration_sec, moving_duration_sec, distance_m,
                 elevation_gain_m, elevation_loss_m, avg_speed_mps, max_speed_mps,
                 avg_hr, max_hr, calories, avg_cadence, avg_power,
                 training_effect_aerobic, training_effect_anaerobic, has_gps, raw_metadata_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 ext_id,
@@ -177,6 +185,7 @@ async def upload_activity_file(file: UploadFile = File(...)) -> dict[str, Any]:
                 parsed["name"],
                 parsed.get("activity_type", "other"),
                 parsed["start_time"],
+                1 if start_estimated else 0,
                 parsed.get("duration_sec", 0.0),
                 parsed.get("moving_duration_sec", 0.0),
                 parsed.get("distance_m", 0.0),
@@ -215,7 +224,14 @@ async def upload_activity_file(file: UploadFile = File(...)) -> dict[str, Any]:
             )
         detect_and_resolve_overlaps(conn)
 
-    return {"id": act_id, "name": parsed["name"], "tracks_count": len(parsed.get("tracks", [])), "device_type": parsed["device_type"]}
+    return {
+        "id": act_id,
+        "name": parsed["name"],
+        "tracks_count": len(parsed.get("tracks", [])),
+        "device_type": parsed["device_type"],
+        "start_time_estimated": start_estimated,
+        "warnings": warnings,
+    }
 
 
 @router.post("/{primary_id}/merge/{secondary_id}")
@@ -223,24 +239,30 @@ def merge_overlapping_activity(primary_id: int, secondary_id: int) -> dict[str, 
     with get_conn() as conn:
         try:
             return merge_activities_tracks(conn, primary_id, secondary_id)
-        except ValueError as exc:
+        except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/{activity_id}/promote")
 def promote_overlapping_activity(activity_id: int) -> dict[str, Any]:
     """Manually make this overlapping activity the active visible one in its overlap group."""
+    now_iso = datetime.now(timezone.utc).isoformat()
     with get_conn() as conn:
         row = conn.execute("SELECT id, overlap_group_id FROM activities WHERE id = ?", (activity_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Aktivitet ikke funnet")
         if row["overlap_group_id"]:
             conn.execute(
-                "UPDATE activities SET is_duplicate_hidden = 1 WHERE overlap_group_id = ?",
+                "UPDATE activities SET is_duplicate_hidden = 1, user_promoted_at = NULL WHERE overlap_group_id = ?",
                 (row["overlap_group_id"],),
             )
-        conn.execute("UPDATE activities SET is_duplicate_hidden = 0 WHERE id = ?", (activity_id,))
-    return {"promoted": activity_id}
+        conn.execute(
+            "UPDATE activities SET is_duplicate_hidden = 0, user_promoted_at = ? WHERE id = ?",
+            (now_iso, activity_id),
+        )
+    return {"promoted": activity_id, "user_promoted_at": now_iso}
 
 
 async def _snap_respecting_privacy(
@@ -248,13 +270,13 @@ async def _snap_respecting_privacy(
     mode: str,
     anchors: list[tuple[float, float]],
     radius_m: float,
-) -> tuple[list[dict[str, Any]], str]:
+) -> tuple[list[dict[str, Any]], bool, str]:
     """Snap track segments outside the privacy zone via Valhalla, leaving in-zone points raw."""
     if not anchors or radius_m <= 0:
         snapped, ok, msg = await snap_gps_track_valhalla(pts, mode=mode)
         if not ok:
             snapped = filter_gps_outliers_and_smooth(pts)
-        return snapped, msg
+        return snapped, ok, msg
 
     runs: list[tuple[bool, list[dict[str, Any]]]] = []
     for p in pts:
@@ -266,12 +288,15 @@ async def _snap_respecting_privacy(
 
     stitched: list[dict[str, Any]] = []
     msgs: list[str] = []
+    any_ok = False
     for in_priv, chunk in runs:
         if in_priv or len(chunk) < 2:
             stitched.extend(dict(p) for p in chunk)
         else:
             snapped_chunk, ok, msg = await snap_gps_track_valhalla(chunk, mode=mode)
-            if not ok:
+            if ok:
+                any_ok = True
+            else:
                 snapped_chunk = filter_gps_outliers_and_smooth(chunk)
             stitched.extend(snapped_chunk)
             msgs.append(msg)
@@ -282,7 +307,7 @@ async def _snap_respecting_privacy(
             cum_dist += haversine_m(stitched[i - 1]["lat"], stitched[i - 1]["lon"], p["lat"], p["lon"])
         p["dist_m"] = round(cum_dist, 2)
 
-    return stitched, (msgs[-1] if msgs else "Ingen punkter utenfor personvernsone å snappe.")
+    return stitched, any_ok, (msgs[-1] if msgs else "Ingen punkter utenfor personvernsone å snappe.")
 
 
 @router.post("/{activity_id}/correct")
@@ -306,7 +331,9 @@ async def correct_activity(activity_id: int, req: CorrectionRequest) -> dict[str
     messages: list[str] = []
     primary_gain = act["corrected_gain_m"]
     primary_loss = act["corrected_loss_m"]
-    any_snapped = False
+    any_snapped_ok = False
+    any_ele_ok = False
+    primary_ele_provider: str | None = act["elevation_provider"] if "elevation_provider" in act.keys() else None
 
     for idx, tr in enumerate(track_rows):
         pts = json.loads(tr["points_json"])
@@ -315,17 +342,16 @@ async def correct_activity(activity_id: int, req: CorrectionRequest) -> dict[str
 
         if req.position_mode == "filter":
             snapped_pts = filter_gps_outliers_and_smooth(pts)
-            any_snapped = True
             messages.append(f"{tr['track_name']}: GPS-støy filtrert og jevnet ut ({len(snapped_pts)} pkt).")
         elif req.position_mode in ("snap_trail", "snap_bicycle", "snap_road"):
             # Do not force dog tracks onto roads/trails unless primary/handler
             if tr["track_role"] == "dog":
                 snapped_pts = filter_gps_outliers_and_smooth(pts)
-                any_snapped = True
                 messages.append(f"{tr['track_name']} (hund): GPS-filtrert i terreng (ikke tvunget til sti).")
             else:
-                snapped_pts, msg = await _snap_respecting_privacy(pts, req.position_mode, anchors, priv_radius_m)
-                any_snapped = True
+                snapped_pts, snap_ok, msg = await _snap_respecting_privacy(pts, req.position_mode, anchors, priv_radius_m)
+                if snap_ok:
+                    any_snapped_ok = True
                 messages.append(f"{tr['track_name']}: {msg}")
 
         if req.correct_elevation:
@@ -339,6 +365,7 @@ async def correct_activity(activity_id: int, req: CorrectionRequest) -> dict[str
                 else set()
             )
             pts, gain, loss, provider = await correct_track_elevations(pts, skip_indices=skip_pts)
+            used_provider = provider
             if snapped_pts:
                 skip_snapped = (
                     {
@@ -349,20 +376,34 @@ async def correct_activity(activity_id: int, req: CorrectionRequest) -> dict[str
                     if privacy_enabled
                     else set()
                 )
-                snapped_pts, gain_s, loss_s, _ = await correct_track_elevations(
+                snapped_pts, gain_s, loss_s, provider_s = await correct_track_elevations(
                     snapped_pts, skip_indices=skip_snapped
                 )
+                if provider_s not in ("raw_smoothed", "none", "privacy_preserved"):
+                    used_provider = provider_s
                 if idx == 0:
                     primary_gain, primary_loss = gain_s, loss_s
+                    primary_ele_provider = used_provider
             elif idx == 0:
                 primary_gain, primary_loss = gain, loss
-            messages.append(f"{tr['track_name']}: Høyde korrigert via {provider} (+{gain} m / -{loss} m).")
+                primary_ele_provider = used_provider
+            if used_provider not in ("raw_smoothed", "none", "privacy_preserved"):
+                any_ele_ok = True
+            messages.append(f"{tr['track_name']}: Høyde korrigert via {used_provider} (+{gain} m / -{loss} m).")
 
         with get_conn() as conn:
             conn.execute(
                 "UPDATE activity_tracks SET points_json = ?, snapped_points_json = ? WHERE id = ?",
                 (json.dumps(pts), json.dumps(snapped_pts) if snapped_pts else None, tr["id"]),
             )
+
+    new_ele_flag = (1 if any_ele_ok else 0) if req.correct_elevation else act["is_elevation_corrected"]
+    if req.position_mode in ("snap_trail", "snap_bicycle", "snap_road"):
+        new_snap_flag = 1 if any_snapped_ok else 0
+    elif req.position_mode in ("none", "filter"):
+        new_snap_flag = 0
+    else:
+        new_snap_flag = act["is_snapped"]
 
     with get_conn() as conn:
         conn.execute(
@@ -371,19 +412,29 @@ async def correct_activity(activity_id: int, req: CorrectionRequest) -> dict[str
                 corrected_gain_m = COALESCE(?, corrected_gain_m),
                 corrected_loss_m = COALESCE(?, corrected_loss_m),
                 is_elevation_corrected = ?,
+                elevation_provider = ?,
                 is_snapped = ?
             WHERE id = ?
             """,
             (
                 primary_gain,
                 primary_loss,
-                1 if req.correct_elevation else act["is_elevation_corrected"],
-                1 if any_snapped else (0 if req.position_mode == "none" else act["is_snapped"]),
+                new_ele_flag,
+                primary_ele_provider,
+                new_snap_flag,
                 activity_id,
             ),
         )
 
-    return {"ok": True, "messages": messages, "corrected_gain_m": primary_gain, "corrected_loss_m": primary_loss}
+    return {
+        "ok": True,
+        "messages": messages,
+        "corrected_gain_m": primary_gain,
+        "corrected_loss_m": primary_loss,
+        "is_elevation_corrected": bool(new_ele_flag),
+        "elevation_provider": primary_ele_provider,
+        "is_snapped": bool(new_snap_flag),
+    }
 
 
 @router.post("/{activity_id}/segment-stats")

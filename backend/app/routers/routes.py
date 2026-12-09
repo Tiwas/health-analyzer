@@ -136,7 +136,7 @@ async def get_elevation_profile(req: ElevationProfileRequest) -> dict[str, Any]:
         return {"coordinates": req.coordinates, "profile": [], "distance_m": 0.0, "elevation_gain_m": 0.0, "elevation_loss_m": 0.0}
 
     lon_lat = [(float(c[0]), float(c[1])) for c in req.coordinates]
-    elevs = await fetch_elevations_for_coords(lon_lat)
+    elevs, _ = await fetch_elevations_for_coords(lon_lat)
 
     out_coords: list[list[float]] = []
     profile: list[dict[str, Any]] = []

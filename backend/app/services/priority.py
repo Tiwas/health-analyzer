@@ -1,11 +1,35 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from datetime import datetime, timezone
 from typing import Any
 
 from ..db import get_conn
+
+logger = logging.getLogger(__name__)
+
+
+def normalize_utc_iso(raw: Any, label: str = "activity") -> tuple[str, bool]:
+    """Normalize a timestamp/datetime into UTC ISO-8601 (`+00:00`), flagging estimated fallbacks."""
+    if isinstance(raw, (int, float)) and raw > 0:
+        ts = float(raw) / 1000.0 if raw > 1e11 else float(raw)
+        return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat(), False
+    if raw:
+        s = str(raw).strip()
+        if s:
+            try:
+                dt = datetime.fromisoformat(s.replace("Z", "+00:00").replace(" ", "T"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                else:
+                    dt = dt.astimezone(timezone.utc)
+                return dt.isoformat(), False
+            except ValueError:
+                pass
+    logger.warning("Mangler gyldig starttid for %s (%r) – bruker estimert nåtid.", label, raw)
+    return datetime.now(timezone.utc).isoformat(), True
 
 DEFAULT_PRIORITIES: dict[str, list[str]] = {
     "sleep": ["oura", "garmin_api", "intervals", "demo"],
@@ -125,8 +149,8 @@ def merge_daily_health_rows(
         candidates = by_date[d_str]
         out: dict[str, Any] = {
             "date": d_str,
-            "steps": 0,
-            "step_goal": 10000,
+            "steps": None,
+            "step_goal": None,
             "available_sources": sorted({c["source"] for c in candidates}),
             "sources_used": {},
             "tags": [],
@@ -230,7 +254,7 @@ def detect_and_resolve_overlaps(
         dict(r)
         for r in conn.execute(
             """
-            SELECT id, source, device_type, start_time, duration_sec, has_gps, merged_from_ids_json
+            SELECT id, source, device_type, start_time, duration_sec, has_gps, merged_from_ids_json, user_promoted_at
             FROM activities
             ORDER BY start_time ASC, id ASC
             """
@@ -291,12 +315,18 @@ def detect_and_resolve_overlaps(
         if len(comp) > 1:
             groups.append(comp)
 
+    def _win_key(r: dict[str, Any]) -> tuple[int, float, int, int, int]:
+        prom_ts = 0.0
+        has_prom = 1
+        if r.get("user_promoted_at"):
+            has_prom = 0
+            p_dt = _parse_dt(str(r["user_promoted_at"]))
+            prom_ts = -p_dt.timestamp() if p_dt is not None else 0.0
+        return (has_prom, prom_ts, _rank(r["source"], act_order), 0 if r["has_gps"] else 1, r["id"])
+
     for g_idx, comp in enumerate(groups, start=1):
         group_id = f"ov_{g_idx}_{comp[0]['id']}"
-        ordered = sorted(
-            comp,
-            key=lambda r: (_rank(r["source"], act_order), 0 if r["has_gps"] else 1, r["id"]),
-        )
+        ordered = sorted(comp, key=_win_key)
         winner_id = ordered[0]["id"]
         for r in comp:
             conn.execute(
@@ -308,10 +338,22 @@ def detect_and_resolve_overlaps(
 
 def merge_activities_tracks(conn: sqlite3.Connection, primary_id: int, secondary_id: int) -> dict[str, Any]:
     """Attach tracks/waypoints from a concurrent activity (e.g. Alpha dog collars) onto primary_id."""
+    if primary_id == secondary_id:
+        raise ValueError("Kan ikke slå sammen en aktivitet med seg selv.")
+
     prim = conn.execute("SELECT * FROM activities WHERE id = ?", (primary_id,)).fetchone()
     sec = conn.execute("SELECT * FROM activities WHERE id = ?", (secondary_id,)).fetchone()
     if not prim or not sec:
-        raise ValueError("Aktivitet ikke funnet")
+        raise LookupError("Aktivitet ikke funnet")
+
+    try:
+        merged_ids = [int(x) for x in json.loads(prim["merged_from_ids_json"] or "[]")]
+    except Exception:
+        merged_ids = []
+
+    if secondary_id in merged_ids:
+        conn.execute("UPDATE activities SET is_duplicate_hidden = 1 WHERE id = ?", (secondary_id,))
+        return {"primary_id": primary_id, "secondary_id": secondary_id, "tracks_copied": 0, "already_merged": True}
 
     sec_tracks = conn.execute(
         "SELECT * FROM activity_tracks WHERE activity_id = ? ORDER BY id ASC",
@@ -322,8 +364,8 @@ def merge_activities_tracks(conn: sqlite3.Connection, primary_id: int, secondary
         conn.execute(
             """
             INSERT INTO activity_tracks (
-                activity_id, track_name, track_role, color, points_json, snapped_points_json, waypoints_json, stats_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                activity_id, track_name, track_role, color, points_json, snapped_points_json, waypoints_json, stats_json, merged_from_activity_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 primary_id,
@@ -334,16 +376,12 @@ def merge_activities_tracks(conn: sqlite3.Connection, primary_id: int, secondary
                 tr["snapped_points_json"],
                 tr["waypoints_json"],
                 tr["stats_json"],
+                secondary_id,
             ),
         )
         copied += 1
 
-    try:
-        merged_ids = json.loads(prim["merged_from_ids_json"] or "[]")
-    except Exception:
-        merged_ids = []
-    if secondary_id not in merged_ids:
-        merged_ids.append(secondary_id)
+    merged_ids.append(secondary_id)
 
     conn.execute(
         "UPDATE activities SET merged_from_ids_json = ?, has_gps = 1, is_duplicate_hidden = 0 WHERE id = ?",

@@ -61,6 +61,15 @@ export function formatDateTime(iso: string | null | undefined, locale: LocaleCod
   });
 }
 
+export type DeviceCategory = 'watch' | 'alpha_handheld' | 'other';
+
+export function getDeviceCategory(deviceType: string | null | undefined): DeviceCategory {
+  const dt = (deviceType || '').toLowerCase();
+  if (dt === 'watch') return 'watch';
+  if (dt === 'alpha' || dt === 'handheld') return 'alpha_handheld';
+  return 'other';
+}
+
 export function translateActivityType(t: string, locale: LocaleCode = 'nb'): string {
   const dict = LOCALES[locale].dict.activityTypes;
   return dict[t] || t.replace(/_/g, ' ');

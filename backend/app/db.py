@@ -38,6 +38,9 @@ CREATE TABLE IF NOT EXISTS activities (
     has_gps INTEGER DEFAULT 0,
     is_snapped INTEGER DEFAULT 0,
     is_elevation_corrected INTEGER DEFAULT 0,
+    elevation_provider TEXT,
+    start_time_estimated INTEGER DEFAULT 0,
+    user_promoted_at TEXT,
     overlap_group_id TEXT,
     is_duplicate_hidden INTEGER DEFAULT 0,
     merged_from_ids_json TEXT DEFAULT '[]',
@@ -57,7 +60,8 @@ CREATE TABLE IF NOT EXISTS activity_tracks (
     points_json TEXT NOT NULL,
     snapped_points_json TEXT,
     waypoints_json TEXT DEFAULT '[]',
-    stats_json TEXT DEFAULT '{}'
+    stats_json TEXT DEFAULT '{}',
+    merged_from_activity_id INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_tracks_activity_id ON activity_tracks(activity_id);
@@ -194,12 +198,19 @@ def _migrate_existing_tables(conn: sqlite3.Connection) -> None:
     # 1. activities new columns
     act_cols = set(_table_columns(conn, "activities"))
     for col, ddl in (
+        ("elevation_provider", "TEXT"),
+        ("start_time_estimated", "INTEGER DEFAULT 0"),
+        ("user_promoted_at", "TEXT"),
         ("overlap_group_id", "TEXT"),
         ("is_duplicate_hidden", "INTEGER DEFAULT 0"),
         ("merged_from_ids_json", "TEXT DEFAULT '[]'"),
     ):
         if col not in act_cols:
             conn.execute(f"ALTER TABLE activities ADD COLUMN {col} {ddl}")
+
+    trk_cols = set(_table_columns(conn, "activity_tracks"))
+    if "merged_from_activity_id" not in trk_cols:
+        conn.execute("ALTER TABLE activity_tracks ADD COLUMN merged_from_activity_id INTEGER")
 
     # 2. daily_health composite PK (date, source) + new columns
     dh_pk = _pk_columns(conn, "daily_health")

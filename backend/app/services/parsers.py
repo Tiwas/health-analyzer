@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import io
+import logging
 import math
+import re
 import zipfile
 from collections import deque
 from datetime import datetime, timezone
@@ -14,6 +16,8 @@ import gpxpy
 
 from .. import config
 from .geo import haversine_m, compute_elevation_stats, smooth_speeds
+
+logger = logging.getLogger(__name__)
 
 
 SEMICIRCLE_TO_DEG = 180.0 / (2**31)
@@ -46,11 +50,23 @@ def _detect_device_type(device_name: str, track_roles: list[str], name: str = ""
     return "watch"
 
 
+_BASE_DOG_KEYWORDS = ("dog", "hund", "t5", "tt15", "t20", "tt25", "collar", "halsbånd")
+_HANDLER_KEYWORDS = ("handler", "fører", "hunter", "jeger", "alpha", "me", "egen")
+
+
+def _has_word(text: str, keywords: tuple[str, ...] | list[str]) -> bool:
+    if not keywords:
+        return False
+    pattern = r"(?<!\w)(?:" + "|".join(re.escape(k) for k in keywords) + r")(?!\w)"
+    return bool(re.search(pattern, text))
+
+
 def _detect_track_role(track_name: str, index: int) -> str:
     lowered = track_name.lower()
-    if any(k in lowered for k in ("dog", "hund", "t5", "tt15", "t20", "tt25", "collar", "halsbånd", "kira", "birk", "storm", "bella")):
+    dog_keywords = list(_BASE_DOG_KEYWORDS) + list(config.settings.alpha_dog_name_list)
+    if _has_word(lowered, dog_keywords):
         return "dog"
-    if any(k in lowered for k in ("handler", "fører", "hunter", "jeger", "alpha", "me", "egen")):
+    if _has_word(lowered, _HANDLER_KEYWORDS):
         return "handler"
     return "primary" if index == 0 else "dog"
 
@@ -219,13 +235,18 @@ def parse_gpx_bytes(raw: bytes, filename: str = "upload.gpx") -> dict[str, Any]:
     act_name = gpx.name or (tracks_out[0]["track_name"] if tracks_out else Path(filename).stem)
     device_type = _detect_device_type(creator, roles, act_name)
     act_type = "hunting_dog_track" if (device_type == "alpha" or len(tracks_out) > 1) else "hiking"
+    start_estimated = not bool(start_time)
+    if start_estimated:
+        logger.warning("Fant ingen starttid i %s – bruker estimert nåtid.", filename)
+        start_time = datetime.now(timezone.utc).isoformat()
 
     return {
         "name": act_name,
         "activity_type": act_type,
         "device_name": creator or ("Garmin Alpha GPX" if device_type == "alpha" else "GPX Device"),
         "device_type": device_type,
-        "start_time": start_time or datetime.now(timezone.utc).isoformat(),
+        "start_time": start_time,
+        "start_time_estimated": start_estimated,
         "duration_sec": primary.get("duration_sec", 0.0),
         "moving_duration_sec": primary.get("moving_duration_sec", 0.0),
         "distance_m": primary.get("distance_m", 0.0),
@@ -340,12 +361,19 @@ def parse_fit_bytes(raw: bytes, filename: str = "upload.fit") -> dict[str, Any]:
             "stats": stats,
         })
 
+    raw_start = session_meta.get("start_time") or (enriched[0]["time"] if enriched and enriched[0].get("time") else None)
+    start_estimated = not bool(raw_start)
+    if start_estimated:
+        logger.warning("Fant ingen starttid i %s – bruker estimert nåtid.", filename)
+        raw_start = datetime.now(timezone.utc).isoformat()
+
     return {
         "name": act_name,
         "activity_type": sport,
         "device_name": device_name,
         "device_type": device_type,
-        "start_time": session_meta.get("start_time") or (enriched[0]["time"] if enriched and enriched[0].get("time") else datetime.now(timezone.utc).isoformat()),
+        "start_time": raw_start,
+        "start_time_estimated": start_estimated,
         "duration_sec": float(session_meta.get("total_elapsed_time") or stats.get("duration_sec") or 0.0),
         "moving_duration_sec": float(session_meta.get("total_timer_time") or stats.get("moving_duration_sec") or 0.0),
         "distance_m": float(session_meta.get("total_distance") or stats.get("distance_m") or 0.0),
@@ -639,6 +667,9 @@ def _parse_kml_document(raw: bytes, filename: str = "upload.kml") -> tuple[dict[
         orphan_waypoints = []
 
     primary = tracks_out[0]["stats"] if tracks_out else {}
+    start_estimated = earliest_time is None
+    if start_estimated:
+        logger.warning("Fant ingen starttid i %s – bruker estimert nåtid.", filename)
     return (
         {
             "name": Path(filename).stem,
@@ -646,6 +677,7 @@ def _parse_kml_document(raw: bytes, filename: str = "upload.kml") -> tuple[dict[
             "device_name": "Garmin Explore KML",
             "device_type": "alpha" if len(tracks_out) > 1 else "handheld",
             "start_time": (earliest_time or datetime.now(timezone.utc)).isoformat(),
+            "start_time_estimated": start_estimated,
             "duration_sec": primary.get("duration_sec", 0.0),
             "moving_duration_sec": primary.get("moving_duration_sec", 0.0),
             "distance_m": primary.get("distance_m", 0.0),
@@ -710,12 +742,16 @@ def parse_kmz_bytes(raw: bytes, filename: str = "upload.kmz") -> dict[str, Any]:
         all_tracks[0]["waypoints"].extend(all_orphan_waypoints)
 
     primary = all_tracks[0]["stats"] if all_tracks else {}
+    start_estimated = earliest_start is None
+    if start_estimated:
+        logger.warning("Fant ingen starttid i %s – bruker estimert nåtid.", filename)
     return {
         "name": Path(filename).stem,
         "activity_type": "hunting_dog_track" if len(all_tracks) > 1 else "hiking",
         "device_name": "Garmin Explore KMZ",
         "device_type": "alpha" if len(all_tracks) > 1 else "handheld",
         "start_time": (earliest_start or datetime.now(timezone.utc)).isoformat(),
+        "start_time_estimated": start_estimated,
         "duration_sec": primary.get("duration_sec", 0.0),
         "moving_duration_sec": primary.get("moving_duration_sec", 0.0),
         "distance_m": primary.get("distance_m", 0.0),
@@ -790,12 +826,18 @@ def parse_tcx_bytes(raw: bytes, filename: str = "upload.tcx") -> dict[str, Any]:
             "stats": stats,
         })
 
+    start_estimated = not bool(start_time)
+    if start_estimated:
+        logger.warning("Fant ingen starttid i %s – bruker estimert nåtid.", filename)
+        start_time = datetime.now(timezone.utc).isoformat()
+
     return {
         "name": act_name,
         "activity_type": sport,
         "device_name": "TCX Device",
         "device_type": "watch",
-        "start_time": start_time or datetime.now(timezone.utc).isoformat(),
+        "start_time": start_time,
+        "start_time_estimated": start_estimated,
         "duration_sec": stats.get("duration_sec", 0.0),
         "moving_duration_sec": stats.get("moving_duration_sec", 0.0),
         "distance_m": stats.get("distance_m", 0.0),

@@ -9,7 +9,9 @@ import {
   formatDuration,
   formatPace,
   formatSpeedKmh,
+  getDeviceCategory,
   translateActivityType,
+  type DeviceCategory,
 } from '../utils/format';
 
 type SortKey = 'name' | 'date' | 'device' | 'distance' | 'duration' | 'gain' | 'speed';
@@ -31,7 +33,7 @@ export function TrainingTab({
   onOpen3D,
 }: TrainingTabProps) {
   const { t, locale, fmt } = useI18n();
-  const [deviceFilter, setDeviceFilter] = useState<'all' | 'watch' | 'alpha'>('all');
+  const [deviceFilter, setDeviceFilter] = useState<'all' | DeviceCategory>('all');
   const [search, setSearch] = useState('');
   const [sortKey, setSortKey] = useState<SortKey>('date');
   const [sortDir, setSortDir] = useState<SortDir>('desc');
@@ -57,7 +59,7 @@ export function TrainingTab({
 
   const filtered = useMemo(() => {
     const base = activities.filter((a) => {
-      if (deviceFilter !== 'all' && a.device_type !== deviceFilter) return false;
+      if (deviceFilter !== 'all' && getDeviceCategory(a.device_type) !== deviceFilter) return false;
       if (search.trim()) {
         const q = search.toLowerCase();
         return a.name.toLowerCase().includes(q) || a.device_name.toLowerCase().includes(q);
@@ -113,12 +115,13 @@ export function TrainingTab({
     setUploadMsg(null);
     try {
       const res = await api.uploadActivity(files[0]);
+      const warnSuffix = res.warnings?.length ? ` (${res.warnings.join('; ')})` : '';
       setUploadMsg(
         fmt(t.training.importSuccess, {
           name: res.name,
           tracks: res.tracks_count,
           type: res.device_type,
-        }),
+        }) + warnSuffix,
       );
       await onRefresh();
       await handleSelect(res.id);
@@ -188,10 +191,16 @@ export function TrainingTab({
             <Watch size={14} /> {t.training.watch}
           </button>
           <button
-            className={`btn btn-sm ${deviceFilter === 'alpha' ? 'btn-active' : ''}`}
-            onClick={() => setDeviceFilter('alpha')}
+            className={`btn btn-sm ${deviceFilter === 'alpha_handheld' ? 'btn-active' : ''}`}
+            onClick={() => setDeviceFilter('alpha_handheld')}
           >
-            <Dog size={14} /> {t.training.alpha}
+            <Dog size={14} /> {t.training.alphaHandheld}
+          </button>
+          <button
+            className={`btn btn-sm ${deviceFilter === 'other' ? 'btn-active' : ''}`}
+            onClick={() => setDeviceFilter('other')}
+          >
+            <Compass size={14} /> {t.training.otherDevices}
           </button>
         </div>
 
@@ -302,6 +311,11 @@ export function TrainingTab({
                     <td>
                       <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                         <span>{act.name}</span>
+                        {act.start_time_estimated && (
+                          <span className="badge badge-amber" style={{ fontSize: 10 }}>
+                            {t.training.estimatedStart}
+                          </span>
+                        )}
                         {act.overlap_group_id && (
                           <span className="badge" style={{ fontSize: 10 }}>
                             {act.is_duplicate_hidden ? t.training.hiddenDupBadge : t.training.overlapBadge}
