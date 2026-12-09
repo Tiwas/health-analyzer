@@ -4,7 +4,9 @@ import os
 import socket
 import uvicorn
 
-from .config import settings
+from .config import BASE_DIR, settings
+
+BACKEND_PORT_FILE = BASE_DIR / "data" / ".backend_port"
 
 
 def find_free_port(host: str, start_port: int, max_tries: int = 100) -> int:
@@ -28,6 +30,8 @@ def main() -> None:
             flush=True,
         )
     os.environ["BACKEND_PORT"] = str(chosen)
+    BACKEND_PORT_FILE.parent.mkdir(parents=True, exist_ok=True)
+    BACKEND_PORT_FILE.write_text(str(chosen), encoding="utf-8")
     print(f"[{settings.app_name} Backend] Starter server på http://{host}:{chosen}", flush=True)
     uvicorn.run("app.main:app", host=host, port=chosen, reload=True)
 

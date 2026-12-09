@@ -7,6 +7,7 @@ from fastapi import APIRouter, Query
 
 from ..db import get_conn
 from ..services.priority import get_source_priorities, merge_daily_health_rows, merge_sleep_rows
+from ..services.sample_data import has_demo_data
 
 router = APIRouter(prefix="/api/health", tags=["health"])
 
@@ -50,8 +51,9 @@ def get_overview(days: int = Query(default=30, ge=7, le=365)) -> dict[str, Any]:
             """
         ).fetchone()
 
-    health_asc = merge_daily_health_rows(raw_health, priorities)[-days:]
-    sleep_asc = merge_sleep_rows(raw_sleep, priorities)[-days:]
+    exclude_demo = not has_demo_data()
+    health_asc = merge_daily_health_rows(raw_health, priorities, exclude_demo=exclude_demo)[-days:]
+    sleep_asc = merge_sleep_rows(raw_sleep, priorities, exclude_demo=exclude_demo)[-days:]
 
     latest_health = health_asc[-1] if health_asc else None
     latest_sleep = next(
@@ -88,7 +90,8 @@ def get_daily_health(days: int = Query(default=30, ge=1, le=365)) -> list[dict[s
             dict(r)
             for r in conn.execute("SELECT * FROM daily_health WHERE date >= ? ORDER BY date ASC", (cutoff,)).fetchall()
         ]
-    return merge_daily_health_rows(raw_rows, priorities)[-days:]
+    exclude_demo = not has_demo_data()
+    return merge_daily_health_rows(raw_rows, priorities, exclude_demo=exclude_demo)[-days:]
 
 
 @router.get("/sleep")
@@ -100,7 +103,8 @@ def get_sleep_records(days: int = Query(default=30, ge=1, le=365)) -> list[dict[
             dict(r)
             for r in conn.execute("SELECT * FROM sleep_records WHERE date >= ? ORDER BY date ASC", (cutoff,)).fetchall()
         ]
-    return merge_sleep_rows(raw_rows, priorities)[-days:]
+    exclude_demo = not has_demo_data()
+    return merge_sleep_rows(raw_rows, priorities, exclude_demo=exclude_demo)[-days:]
 
 
 @router.get("/correlations")
@@ -132,8 +136,9 @@ def get_correlations(days: int = Query(default=30, ge=7, le=180)) -> list[dict[s
             ).fetchall()
         ]
 
-    health_by_date = {r["date"]: r for r in merge_daily_health_rows(raw_health, priorities)}
-    sleep_by_date = {r["date"]: r for r in merge_sleep_rows(raw_sleep, priorities)}
+    exclude_demo = not has_demo_data()
+    health_by_date = {r["date"]: r for r in merge_daily_health_rows(raw_health, priorities, exclude_demo=exclude_demo)}
+    sleep_by_date = {r["date"]: r for r in merge_sleep_rows(raw_sleep, priorities, exclude_demo=exclude_demo)}
     act_by_date = {r["act_date"]: r for r in act_rows}
 
     all_dates = sorted(set(health_by_date) | set(sleep_by_date))[-days:]

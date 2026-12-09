@@ -134,6 +134,7 @@ export const nb: TranslationDict = {
     alphaTag: 'Alpha',
     terrainOn: '3D Terreng: På',
     map2D: '2D Kart',
+    auto2DHint: 'Auto-2D (>25 km) — klikk for 3D',
     correctionLabel: 'Korreksjon & Snapping:',
     correctElevation: 'Høydekorreksjon (Kartverket / DEM)',
     posFilter: 'GPS-støyfilter (off-piste / hund)',

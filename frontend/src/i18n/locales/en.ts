@@ -132,6 +132,7 @@ export const en = {
     alphaTag: 'Alpha',
     terrainOn: '3D Terrain: On',
     map2D: '2D Map',
+    auto2DHint: 'Auto-2D (>25 km) — click to switch to 3D',
     correctionLabel: 'Correction & Snapping:',
     correctElevation: 'Elevation correction (Kartverket / DEM)',
     posFilter: 'GPS noise filter (off-piste / dog)',

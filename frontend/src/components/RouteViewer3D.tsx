@@ -1198,6 +1198,7 @@ export function RouteViewer3D({
 
           <button
             className={`btn ${is3D ? 'btn-active' : ''}`}
+            title={!is3D && !manual3DRef.current ? t.route3d.auto2DHint : undefined}
             onClick={() => {
               manual3DRef.current = true;
               const next3D = !is3D;

@@ -330,6 +330,44 @@ async def sync_provider(provider: str, days_back: int = 14) -> dict[str, Any]:
     return res
 
 
+_OURA_PHASE_MAP: dict[str, tuple[float, str]] = {
+    "1": (0.0, "deep"),
+    "2": (1.0, "light"),
+    "3": (2.0, "rem"),
+    "4": (3.0, "awake"),
+}
+
+
+def _map_oura_sleep_phases(bedtime_start: str | None, phases_str: str | None) -> list[dict[str, Any]]:
+    """Convert Oura 5-min hypnogram string ('1'..'4') to Garmin-compatible sleep level spans."""
+    if not bedtime_start or not phases_str:
+        return []
+    try:
+        start_dt = datetime.fromisoformat(bedtime_start.replace("Z", "+00:00"))
+    except ValueError:
+        return []
+
+    spans: list[dict[str, Any]] = []
+    i = 0
+    n = len(phases_str)
+    while i < n:
+        ch = phases_str[i]
+        j = i + 1
+        while j < n and phases_str[j] == ch:
+            j += 1
+        mapped = _OURA_PHASE_MAP.get(ch)
+        if mapped:
+            level, stage = mapped
+            spans.append({
+                "startGMT": (start_dt + timedelta(minutes=5 * i)).isoformat(),
+                "endGMT": (start_dt + timedelta(minutes=5 * j)).isoformat(),
+                "activityLevel": level,
+                "stage": stage,
+            })
+        i = j
+    return spans
+
+
 async def _sync_oura(client: httpx.AsyncClient, token: str, start_s: str, end_s: str) -> dict[str, Any]:
     headers = {"Authorization": f"Bearer {token}"}
     base = "https://api.ouraring.com/v2/usercollection"
@@ -386,13 +424,14 @@ async def _sync_oura(client: httpx.AsyncClient, token: str, start_s: str, end_s:
             if dur <= 0:
                 continue
             rd = readiness_map.get(d_str, {})
+            stages = _map_oura_sleep_phases(sp.get("bedtime_start"), sp.get("sleep_phase_5_min"))
             conn.execute(
                 """
                 INSERT INTO sleep_records (
                     date, source, sleep_start, sleep_end, duration_sec, deep_sec, light_sec, rem_sec,
                     awake_sec, sleep_score, avg_hr, avg_hrv, avg_respiration, restless_moments,
-                    readiness_score, temp_deviation_c, tags_json
-                ) VALUES (?, 'oura', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    readiness_score, temp_deviation_c, tags_json, stages_json
+                ) VALUES (?, 'oura', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(date, source) DO UPDATE SET
                     sleep_start = excluded.sleep_start,
                     sleep_end = excluded.sleep_end,
@@ -407,7 +446,12 @@ async def _sync_oura(client: httpx.AsyncClient, token: str, start_s: str, end_s:
                     avg_respiration = COALESCE(excluded.avg_respiration, sleep_records.avg_respiration),
                     readiness_score = COALESCE(excluded.readiness_score, sleep_records.readiness_score),
                     temp_deviation_c = COALESCE(excluded.temp_deviation_c, sleep_records.temp_deviation_c),
-                    tags_json = excluded.tags_json
+                    tags_json = excluded.tags_json,
+                    stages_json = CASE
+                        WHEN excluded.stages_json IN ('', '[]') AND sleep_records.stages_json NOT IN ('', '[]')
+                        THEN sleep_records.stages_json
+                        ELSE excluded.stages_json
+                    END
                 """,
                 (
                     d_str,
@@ -426,6 +470,7 @@ async def _sync_oura(client: httpx.AsyncClient, token: str, start_s: str, end_s:
                     rd.get("score"),
                     rd.get("temperature_deviation"),
                     json.dumps(tags_by_day.get(d_str, [])),
+                    json.dumps(stages),
                 ),
             )
             summary["sleep_days"] += 1
@@ -531,7 +576,7 @@ async def _sync_withings(client: httpx.AsyncClient, token: str, start_d: date, e
         data={
             "action": "getmeas",
             "category": 1,
-            "meastypes": "1,6,8,9,10,11",
+            "meastypes": "1,6,8,9,10",
             "startdate": start_ts,
             "enddate": end_ts,
         },
@@ -559,21 +604,18 @@ async def _sync_withings(client: httpx.AsyncClient, token: str, start_d: date, e
                 day_row["bp_diastolic"] = int(round(val))
             elif t == 10:
                 day_row["bp_systolic"] = int(round(val))
-            elif t == 11:
-                day_row["resting_hr"] = int(round(val))
 
     with get_conn() as conn:
         for d_str, row in by_day.items():
             conn.execute(
                 """
-                INSERT INTO daily_health (date, source, weight_kg, body_fat_pct, bp_systolic, bp_diastolic, resting_hr)
-                VALUES (?, 'withings', ?, ?, ?, ?, ?)
+                INSERT INTO daily_health (date, source, weight_kg, body_fat_pct, bp_systolic, bp_diastolic)
+                VALUES (?, 'withings', ?, ?, ?, ?)
                 ON CONFLICT(date, source) DO UPDATE SET
                     weight_kg = COALESCE(excluded.weight_kg, daily_health.weight_kg),
                     body_fat_pct = COALESCE(excluded.body_fat_pct, daily_health.body_fat_pct),
                     bp_systolic = COALESCE(excluded.bp_systolic, daily_health.bp_systolic),
-                    bp_diastolic = COALESCE(excluded.bp_diastolic, daily_health.bp_diastolic),
-                    resting_hr = COALESCE(excluded.resting_hr, daily_health.resting_hr)
+                    bp_diastolic = COALESCE(excluded.bp_diastolic, daily_health.bp_diastolic)
                 """,
                 (
                     d_str,
@@ -581,7 +623,6 @@ async def _sync_withings(client: httpx.AsyncClient, token: str, start_d: date, e
                     row.get("body_fat_pct"),
                     row.get("bp_systolic"),
                     row.get("bp_diastolic"),
-                    row.get("resting_hr"),
                 ),
             )
     return {"provider": "withings", "health_days": len(by_day), "errors": []}
@@ -735,6 +776,91 @@ async def _sync_strava(client: httpx.AsyncClient, token: str, start_d: date) -> 
     return {"provider": "strava", "activities": synced, "errors": [], "warnings": warnings}
 
 
+async def _fetch_intervals_streams(
+    client: httpx.AsyncClient,
+    headers: dict[str, str],
+    activity_id: Any,
+    start_utc: str,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Fetch GPS/HR/power/altitude streams for an Intervals.icu activity."""
+    try:
+        sr = await client.get(
+            f"https://intervals.icu/api/v1/activity/{activity_id}/streams.json",
+            headers=headers,
+            params={"types": "time,latlng,altitude,heartrate,cadence,watts,velocity_smooth"},
+        )
+        if not sr.is_success:
+            return [], f"Intervals streams hoppet over for {activity_id} (HTTP {sr.status_code})"
+        raw = sr.json() or []
+    except Exception as exc:
+        return [], f"Intervals streams hoppet over for {activity_id}: {exc}"
+
+    if isinstance(raw, list):
+        by_type = {str(s.get("type") or s.get("name") or ""): s for s in raw if isinstance(s, dict)}
+    elif isinstance(raw, dict):
+        by_type = raw
+    else:
+        return [], None
+
+    latlng_entry = by_type.get("latlng") or {}
+    if isinstance(latlng_entry, dict):
+        lats = latlng_entry.get("data") or []
+        lons = latlng_entry.get("data2") or []
+        coord_pairs: list[tuple[Any, Any]] = list(zip(lats, lons))
+    elif isinstance(latlng_entry, list):
+        coord_pairs = [(p[0], p[1]) if isinstance(p, (list, tuple)) and len(p) >= 2 else (None, None) for p in latlng_entry]
+    else:
+        coord_pairs = []
+
+    if not coord_pairs:
+        return [], None
+
+    def _vals(key: str) -> list[Any]:
+        entry = by_type.get(key)
+        if isinstance(entry, dict):
+            return entry.get("data") or []
+        return entry if isinstance(entry, list) else []
+
+    alt = _vals("altitude")
+    hr = _vals("heartrate")
+    cad = _vals("cadence")
+    watts = _vals("watts")
+    vel = _vals("velocity_smooth")
+    t_sec = _vals("time")
+
+    try:
+        start_dt = datetime.fromisoformat(start_utc)
+    except ValueError:
+        start_dt = None
+
+    points: list[dict[str, Any]] = []
+    cum = 0.0
+    for idx, (lat_v, lon_v) in enumerate(coord_pairs):
+        if lat_v is None or lon_v is None:
+            continue
+        lat, lon = float(lat_v), float(lon_v)
+        if points:
+            cum += haversine_m(points[-1]["lat"], points[-1]["lon"], lat, lon)
+        pt_t = (
+            (start_dt + timedelta(seconds=int(t_sec[idx]))).isoformat()
+            if start_dt is not None and idx < len(t_sec) and t_sec[idx] is not None
+            else None
+        )
+        points.append({
+            "lat": round(lat, 6),
+            "lon": round(lon, 6),
+            "ele_raw": round(float(alt[idx]), 1) if idx < len(alt) and alt[idx] is not None else None,
+            "ele_corrected": None,
+            "time": pt_t,
+            "speed_mps": round(float(vel[idx]), 2) if idx < len(vel) and vel[idx] is not None else None,
+            "hr": int(hr[idx]) if idx < len(hr) and hr[idx] is not None else None,
+            "cadence": float(cad[idx]) if idx < len(cad) and cad[idx] is not None else None,
+            "power": float(watts[idx]) if idx < len(watts) and watts[idx] is not None else None,
+            "dist_m": round(cum, 1),
+        })
+    return points, None
+
+
 async def _sync_intervals(client: httpx.AsyncClient, api_key: str, start_s: str, end_s: str) -> dict[str, Any]:
     auth_raw = base64.b64encode(f"API_KEY:{api_key}".encode("utf-8")).decode("ascii")
     headers = {"Authorization": f"Basic {auth_raw}"}
@@ -747,6 +873,19 @@ async def _sync_intervals(client: httpx.AsyncClient, api_key: str, start_s: str,
     a_resp = await client.get(f"{base}/activities", headers=headers, params={"oldest": start_s, "newest": end_s})
     a_resp.raise_for_status()
     acts = a_resp.json() or []
+
+    warnings: list[str] = []
+    act_records: list[tuple[dict[str, Any], str, bool, list[dict[str, Any]]]] = []
+    for a in acts:
+        ext_id = f"intervals_{a.get('id')}"
+        start_utc, start_estimated = normalize_utc_iso(a.get("start_date"), label=ext_id)
+        if start_estimated:
+            warnings.append(f"Intervals {ext_id}: mangler UTC start_date – bruker estimert tid.")
+        pts, stream_warn = await _fetch_intervals_streams(client, headers, a.get("id"), start_utc)
+        if stream_warn:
+            logger.warning(stream_warn)
+            warnings.append(stream_warn)
+        act_records.append((a, start_utc, start_estimated, pts))
 
     with get_conn() as conn:
         for w in wellness:
@@ -795,44 +934,73 @@ async def _sync_intervals(client: httpx.AsyncClient, api_key: str, start_s: str,
                     ),
                 )
 
-        warnings: list[str] = []
-        for a in acts:
+        for a, start_utc, start_estimated, pts in act_records:
             ext_id = f"intervals_{a.get('id')}"
-            start_utc, start_estimated = normalize_utc_iso(a.get("start_date"), label=ext_id)
-            if start_estimated:
-                warnings.append(f"Intervals {ext_id}: mangler UTC start_date – bruker estimert tid.")
-            conn.execute(
-                """
-                INSERT INTO activities (
-                    external_id, source, device_name, device_type, name, activity_type,
-                    start_time, start_time_estimated, duration_sec, moving_duration_sec, distance_m,
-                    elevation_gain_m, avg_speed_mps, max_speed_mps, avg_hr, max_hr,
-                    calories, avg_power, has_gps, raw_metadata_json
-                ) VALUES (?, 'intervals', 'Intervals.icu', 'watch', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
-                ON CONFLICT(external_id) DO UPDATE SET
-                    start_time = excluded.start_time,
-                    start_time_estimated = excluded.start_time_estimated,
-                    duration_sec = excluded.duration_sec,
-                    distance_m = excluded.distance_m,
-                    avg_hr = excluded.avg_hr
-                """,
-                (
-                    ext_id,
-                    a.get("name") or "Intervals Activity",
-                    str(a.get("type") or "other").lower(),
-                    start_utc,
-                    1 if start_estimated else 0,
-                    float(a.get("elapsed_time") or a.get("moving_time") or 0),
-                    float(a.get("moving_time") or 0),
-                    float(a.get("distance") or 0),
-                    float(a.get("total_elevation_gain") or 0),
-                    float(a.get("average_speed") or 0),
-                    float(a.get("max_speed") or 0),
-                    a.get("average_heartrate"),
-                    a.get("max_heartrate"),
-                    a.get("calories"),
-                    a.get("icu_average_watts"),
-                    json.dumps(a),
-                ),
-            )
+            existing = conn.execute("SELECT id FROM activities WHERE external_id = ?", (ext_id,)).fetchone()
+            if existing:
+                act_id = existing["id"]
+                has_retained = bool(
+                    conn.execute("SELECT 1 FROM activity_tracks WHERE activity_id = ? LIMIT 1", (act_id,)).fetchone()
+                )
+                conn.execute(
+                    """
+                    UPDATE activities SET
+                        name = ?, start_time = ?, start_time_estimated = ?,
+                        duration_sec = ?, distance_m = ?, avg_hr = ?, has_gps = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        a.get("name") or "Intervals Activity",
+                        start_utc,
+                        1 if start_estimated else 0,
+                        float(a.get("elapsed_time") or a.get("moving_time") or 0),
+                        float(a.get("distance") or 0),
+                        a.get("average_heartrate"),
+                        1 if (pts or has_retained) else 0,
+                        act_id,
+                    ),
+                )
+            else:
+                cur = conn.execute(
+                    """
+                    INSERT INTO activities (
+                        external_id, source, device_name, device_type, name, activity_type,
+                        start_time, start_time_estimated, duration_sec, moving_duration_sec, distance_m,
+                        elevation_gain_m, avg_speed_mps, max_speed_mps, avg_hr, max_hr,
+                        calories, avg_power, has_gps, raw_metadata_json
+                    ) VALUES (?, 'intervals', 'Intervals.icu', 'watch', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        ext_id,
+                        a.get("name") or "Intervals Activity",
+                        str(a.get("type") or "other").lower(),
+                        start_utc,
+                        1 if start_estimated else 0,
+                        float(a.get("elapsed_time") or a.get("moving_time") or 0),
+                        float(a.get("moving_time") or 0),
+                        float(a.get("distance") or 0),
+                        float(a.get("total_elevation_gain") or 0),
+                        float(a.get("average_speed") or 0),
+                        float(a.get("max_speed") or 0),
+                        a.get("average_heartrate"),
+                        a.get("max_heartrate"),
+                        a.get("calories"),
+                        a.get("icu_average_watts"),
+                        1 if pts else 0,
+                        json.dumps(a),
+                    ),
+                )
+                act_id = cur.lastrowid
+
+            if pts:
+                conn.execute("DELETE FROM activity_tracks WHERE activity_id = ? AND merged_from_activity_id IS NULL", (act_id,))
+                conn.execute(
+                    "INSERT INTO activity_tracks (activity_id, track_name, track_role, color, points_json, waypoints_json, stats_json) VALUES (?, ?, 'primary', '#0ea5e9', ?, '[]', ?)",
+                    (
+                        act_id,
+                        a.get("name") or "Intervals.icu",
+                        json.dumps(pts),
+                        json.dumps({"distance_m": a.get("distance"), "avg_speed_mps": a.get("average_speed")}),
+                    ),
+                )
     return {"provider": "intervals", "health_days": len(wellness), "activities": len(acts), "errors": [], "warnings": warnings}

@@ -135,9 +135,18 @@ def _rank(source: str, order: list[str]) -> int:
         return len(order) + 1
 
 
+def _filter_demo_candidates(candidates: list[dict[str, Any]], exclude_demo: bool) -> list[dict[str, Any]]:
+    """Exclude synthetic demo rows in personal mode or whenever real non-demo data exists for that day."""
+    non_demo = [c for c in candidates if c.get("source") != "demo"]
+    if exclude_demo or non_demo:
+        return non_demo
+    return candidates
+
+
 def merge_daily_health_rows(
     raw_rows: list[dict[str, Any]],
     priorities: dict[str, list[str]],
+    exclude_demo: bool = False,
 ) -> list[dict[str, Any]]:
     """Collapse multi-source daily_health rows into one effective row per date using domain priority."""
     by_date: dict[str, list[dict[str, Any]]] = {}
@@ -146,7 +155,9 @@ def merge_daily_health_rows(
 
     merged_list: list[dict[str, Any]] = []
     for d_str in sorted(by_date.keys()):
-        candidates = by_date[d_str]
+        candidates = _filter_demo_candidates(by_date[d_str], exclude_demo)
+        if not candidates:
+            continue
         out: dict[str, Any] = {
             "date": d_str,
             "steps": None,
@@ -190,6 +201,7 @@ def merge_daily_health_rows(
 def merge_sleep_rows(
     raw_rows: list[dict[str, Any]],
     priorities: dict[str, list[str]],
+    exclude_demo: bool = False,
 ) -> list[dict[str, Any]]:
     """Pick the winning sleep record per date by sleep priority while exposing available sources."""
     order = priorities.get("sleep", DEFAULT_PRIORITIES["sleep"])
@@ -199,7 +211,9 @@ def merge_sleep_rows(
 
     result: list[dict[str, Any]] = []
     for d_str in sorted(by_date.keys()):
-        candidates = by_date[d_str]
+        candidates = _filter_demo_candidates(by_date[d_str], exclude_demo)
+        if not candidates:
+            continue
         # Prefer records with actual sleep duration > 0, sorted by priority
         ordered = sorted(
             candidates,

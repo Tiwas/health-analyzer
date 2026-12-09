@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 
@@ -21,10 +23,24 @@ function portLoggerPlugin(requestedPort: number, apiTarget: string): Plugin {
   };
 }
 
+function resolveBackendTarget(rootDir: string, env: Record<string, string>): string {
+  if (env.VITE_API_PROXY) return env.VITE_API_PROXY;
+  if (process.env.VITE_API_PROXY) return process.env.VITE_API_PROXY;
+  const portFile = path.resolve(rootDir, 'data', '.backend_port');
+  if (fs.existsSync(portFile)) {
+    const portStr = fs.readFileSync(portFile, 'utf8').trim();
+    if (/^\d+$/.test(portStr)) {
+      return `http://127.0.0.1:${portStr}`;
+    }
+  }
+  return 'http://127.0.0.1:8000';
+}
+
 export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, '.', '');
-  const apiTarget = env.VITE_API_PROXY || 'http://127.0.0.1:8000';
-  const port = Number(env.VITE_PORT || 5173);
+  const rootDir = path.resolve(__dirname, '..');
+  const env = loadEnv(mode, rootDir, '');
+  const apiTarget = resolveBackendTarget(rootDir, env);
+  const port = Number(env.VITE_PORT || process.env.VITE_PORT || 5173);
 
   return {
     plugins: [react(), portLoggerPlugin(port, apiTarget)],

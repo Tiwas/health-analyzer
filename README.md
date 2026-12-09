@@ -72,7 +72,7 @@ pip install -r requirements.txt
 python -m app.run
 ```
 
-The backend automatically selects the first available port starting from `8000` and logs the active URL in the console.
+The backend automatically selects the first available port starting from `8000`, writes the active port to `data/.backend_port`, and logs the active URL in the console.
 
 ### 3. Start Frontend (React + Vite)
 
@@ -84,7 +84,7 @@ npm install
 npm run dev
 ```
 
-Open the URL printed in the console (default `http://localhost:5173`, or the next available port).
+Vite reads `.env` from the repository root (`VITE_PORT`, default `5173`; and optional `VITE_API_PROXY`, otherwise auto-detected from `data/.backend_port` or `http://127.0.0.1:8000`). Open the URL printed in the console.
 
 ---
 

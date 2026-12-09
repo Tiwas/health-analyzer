@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     alpha_dog_names: str = ""
     valhalla_base_url: str = "https://valhalla1.openstreetmap.de"
     kartverket_elevation_url: str = "https://ws.geonorge.no/hoydedata/v1/punkt"
-    opentopodata_url: str = "https://api.opentopodata.org/v1/eudem25m"
+    opentopodata_url: str = "https://api.opentopodata.org/v1/eudem25m,srtm30m"
     seed_demo_data: bool = True
     backend_host: str = "127.0.0.1"
     backend_port: int = 8000
