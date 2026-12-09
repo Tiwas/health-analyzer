@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
+from .. import config
 from ..services.providers import (
     OAUTH_PROVIDERS,
     build_authorize_url,
@@ -62,6 +63,8 @@ def get_authorize_url(
 ) -> dict[str, str]:
     if provider not in OAUTH_PROVIDERS:
         raise HTTPException(status_code=404, detail="Ukjent leverandør")
+    if frontend_origin.strip() and not config.settings.is_allowed_origin(frontend_origin):
+        raise HTTPException(status_code=400, detail="Ugyldig frontend_origin.")
     redirect_uri = _callback_url(request, provider)
     try:
         url = build_authorize_url(provider, redirect_uri=redirect_uri, frontend_origin=frontend_origin)
@@ -80,6 +83,8 @@ async def oauth_callback(
     # Every value below comes from the query string or the URL path, so it must be
     # HTML-escaped before it is reflected into the page (reflected XSS otherwise).
     safe_provider = escape(provider)
+    if provider not in OAUTH_PROVIDERS:
+        return HTMLResponse(f"<h3>Ukjent leverandør: {safe_provider}.</h3>", status_code=400)
     if error:
         return HTMLResponse(f"<h3>OAuth-feil for {safe_provider}: {escape(error)}</h3>", status_code=400)
     if not code:
@@ -92,7 +97,10 @@ async def oauth_callback(
             status_code=400,
         )
 
-    target = f"{frontend_origin.rstrip('/')}/?oauth_connected={provider}" if frontend_origin else f"/?oauth_connected={provider}"
+    cleaned_origin = (frontend_origin or "").strip().rstrip("/")
+    if cleaned_origin and not config.settings.is_allowed_origin(cleaned_origin):
+        return HTMLResponse("<h3>Ugyldig redirect-mål.</h3>", status_code=400)
+    target = f"{cleaned_origin}/?oauth_connected={provider}" if cleaned_origin else f"/?oauth_connected={provider}"
     return RedirectResponse(url=target)
 
 

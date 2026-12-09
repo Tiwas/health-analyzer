@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -62,6 +62,16 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
   const [homeLat, setHomeLat] = useState(status?.privacy_settings.home_lat?.toString() ?? '');
   const [homeLon, setHomeLon] = useState(status?.privacy_settings.home_lon?.toString() ?? '');
   const [radiusM, setRadiusM] = useState(status?.privacy_settings.radius_m?.toString() ?? '300');
+  const privDirtyRef = useRef(false);
+
+  useEffect(() => {
+    const ps = status?.privacy_settings;
+    if (!ps || privDirtyRef.current) return;
+    setPrivEnabled(Boolean(ps.enabled));
+    setHomeLat(ps.home_lat != null ? String(ps.home_lat) : '');
+    setHomeLon(ps.home_lon != null ? String(ps.home_lon) : '');
+    setRadiusM(ps.radius_m != null ? String(ps.radius_m) : '300');
+  }, [status?.privacy_settings]);
   const [allowBrowserGeo, setAllowBrowserGeo] = useState(() => getBrowserGeolocationEnabled());
   const [geoBusy, setGeoBusy] = useState(false);
   const [forceAlphaRescan, setForceAlphaRescan] = useState(false);
@@ -331,6 +341,7 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
         home_lon: homeLon ? Number(homeLon) : null,
         radius_m: Number(radiusM) || 300,
       });
+      privDirtyRef.current = false;
       setMessage(t.settings.privacySaved);
       await onRefreshAll();
     } catch (e) {
@@ -345,6 +356,7 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
     setError(null);
     try {
       const pos = await getBrowserPosition();
+      privDirtyRef.current = true;
       setHomeLat(pos.lat.toFixed(6));
       setHomeLon(pos.lon.toFixed(6));
     } catch (e) {
@@ -796,7 +808,10 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
             <input
               type="checkbox"
               checked={privEnabled}
-              onChange={(e) => setPrivEnabled(e.target.checked)}
+              onChange={(e) => {
+                privDirtyRef.current = true;
+                setPrivEnabled(e.target.checked);
+              }}
             />
             {t.settings.privacyEnable}
           </label>
@@ -804,20 +819,29 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
             className="input"
             placeholder={t.settings.homeLat}
             value={homeLat}
-            onChange={(e) => setHomeLat(e.target.value)}
+            onChange={(e) => {
+              privDirtyRef.current = true;
+              setHomeLat(e.target.value);
+            }}
           />
           <input
             className="input"
             placeholder={t.settings.homeLon}
             value={homeLon}
-            onChange={(e) => setHomeLon(e.target.value)}
+            onChange={(e) => {
+              privDirtyRef.current = true;
+              setHomeLon(e.target.value);
+            }}
           />
           <input
             className="input"
             style={{ width: 120 }}
             placeholder={t.settings.radiusM}
             value={radiusM}
-            onChange={(e) => setRadiusM(e.target.value)}
+            onChange={(e) => {
+              privDirtyRef.current = true;
+              setRadiusM(e.target.value);
+            }}
           />
           <button
             type="button"
@@ -827,7 +851,7 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
           >
             <LocateFixed size={13} /> {t.settings.useBrowserCoords}
           </button>
-          <button className="btn btn-primary" disabled={busy} onClick={handleSavePrivacy}>
+          <button className="btn btn-primary" disabled={busy || !status} onClick={handleSavePrivacy}>
             {t.settings.savePrivacy}
           </button>
         </div>

@@ -486,7 +486,7 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
       const latestGps = activities.find((a) => a.has_gps);
       if (latestGps) {
         try {
-          const detail = await api.getActivity(latestGps.id, false);
+          const detail = await api.getActivity(latestGps.id);
           const firstPt = detail.tracks?.[0]?.points?.find(
             (p) => Number.isFinite(p.lon) && Number.isFinite(p.lat),
           );

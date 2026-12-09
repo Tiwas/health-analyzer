@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -163,8 +164,16 @@ CREATE TABLE IF NOT EXISTS app_settings (
 """
 
 
+def _restrict_db_permissions(db_path: Path) -> None:
+    if os.name == "posix" and db_path.exists():
+        os.chmod(db_path, 0o600)
+
+
 def _connect(db_path: Path) -> sqlite3.Connection:
+    newly_created = not db_path.exists()
     conn = sqlite3.connect(str(db_path), check_same_thread=False)
+    if newly_created:
+        _restrict_db_permissions(db_path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
     return conn
@@ -308,6 +317,7 @@ def init_db(db_path: Path | None = None) -> None:
         conn.executescript(SCHEMA_SQL)
         _migrate_existing_tables(conn)
         conn.commit()
+    _restrict_db_permissions(path)
 
 
 @contextmanager

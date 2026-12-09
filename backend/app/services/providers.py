@@ -10,7 +10,7 @@ from urllib.parse import urlencode
 
 import httpx
 
-from ..config import settings
+from .. import config
 from ..db import get_conn
 from .geo import haversine_m
 from .priority import detect_and_resolve_overlaps
@@ -51,13 +51,13 @@ OAUTH_PROVIDERS: dict[str, dict[str, str]] = {
 
 def _env_credentials(provider: str) -> tuple[str, str, str]:
     if provider == "oura":
-        return settings.oura_client_id, settings.oura_client_secret, ""
+        return config.settings.oura_client_id, config.settings.oura_client_secret, ""
     if provider == "withings":
-        return settings.withings_client_id, settings.withings_client_secret, ""
+        return config.settings.withings_client_id, config.settings.withings_client_secret, ""
     if provider == "strava":
-        return settings.strava_client_id, settings.strava_client_secret, ""
+        return config.settings.strava_client_id, config.settings.strava_client_secret, ""
     if provider == "intervals":
-        return "", "", settings.intervals_api_key
+        return "", "", config.settings.intervals_api_key
     return "", "", ""
 
 
@@ -144,6 +144,9 @@ def build_authorize_url(provider: str, redirect_uri: str, frontend_origin: str =
     meta = OAUTH_PROVIDERS.get(provider)
     if not meta or meta["auth_type"] != "oauth2":
         raise ValueError(f"{provider} bruker ikke OAuth 2.0")
+    normalized_origin = frontend_origin.strip().rstrip("/")
+    if normalized_origin and not config.settings.is_allowed_origin(normalized_origin):
+        raise ValueError("Ugyldig frontend_origin.")
     rec = get_provider_record(provider)
     if not rec["client_id"] or not rec["client_secret"]:
         raise RuntimeError(f"Mangler Client ID og Client Secret for {meta['label']}.")
@@ -152,7 +155,7 @@ def build_authorize_url(provider: str, redirect_uri: str, frontend_origin: str =
     with get_conn() as conn:
         conn.execute(
             "INSERT INTO app_settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (f"oauth_state_{provider}", json.dumps({"state": state, "redirect_uri": redirect_uri, "frontend": frontend_origin})),
+            (f"oauth_state_{provider}", json.dumps({"state": state, "redirect_uri": redirect_uri, "frontend": normalized_origin})),
         )
 
     params = {
@@ -175,10 +178,17 @@ async def exchange_oauth_code(provider: str, code: str, state: str | None) -> st
     rec = get_provider_record(provider)
     with get_conn() as conn:
         st_row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (f"oauth_state_{provider}",)).fetchone()
-    st_data = json.loads(st_row["value"]) if st_row else {}
-    if st_data.get("state") and state != st_data["state"]:
+        conn.execute("DELETE FROM app_settings WHERE key = ?", (f"oauth_state_{provider}",))
+    if not st_row:
+        raise RuntimeError("Mangler eller utløpt OAuth state i sesjonen.")
+    st_data = json.loads(st_row["value"])
+    expected_state = st_data.get("state")
+    if not expected_state or not state or not secrets.compare_digest(state, expected_state):
         raise RuntimeError("Ugyldig OAuth state-parameter.")
     redirect_uri = st_data.get("redirect_uri", "")
+    frontend_origin = (st_data.get("frontend") or "").strip().rstrip("/")
+    if frontend_origin and not config.settings.is_allowed_origin(frontend_origin):
+        raise RuntimeError("Ugyldig redirect-mål i OAuth state.")
 
     form: dict[str, str] = {
         "grant_type": "authorization_code",
@@ -224,7 +234,7 @@ async def exchange_oauth_code(provider: str, code: str, state: str | None) -> st
             """,
             (provider, rec["client_id"], rec["client_secret"], access_token, refresh_token, exp_dt.isoformat(), meta["scope"]),
         )
-    return st_data.get("frontend") or "/"
+    return frontend_origin or "/"
 
 
 async def _ensure_valid_access_token(provider: str, client: httpx.AsyncClient) -> str:

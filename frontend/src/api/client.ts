@@ -47,8 +47,10 @@ export const api = {
   promoteActivity: (id: number) =>
     request<{ promoted: number }>(`/api/activities/${id}/promote`, { method: 'POST' }),
 
-  getActivity: (id: number, applyPrivacy = false) =>
-    request<ActivityDetail>(`/api/activities/${id}?apply_privacy=${applyPrivacy}`),
+  getActivity: (id: number, applyPrivacy?: boolean) =>
+    request<ActivityDetail>(
+      applyPrivacy === undefined ? `/api/activities/${id}` : `/api/activities/${id}?apply_privacy=${applyPrivacy}`,
+    ),
 
   uploadActivity: async (file: File) => {
     const fd = new FormData();

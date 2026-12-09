@@ -99,6 +99,15 @@ Both ports (`8000` and `5173`) are published on `127.0.0.1` only. The API has no
 
 ---
 
+## Security & Configuration
+
+- **Local credential storage:** Garmin API keys, OAuth 2.0 client secrets, and access/refresh tokens configured via the UI are stored in your local SQLite database (`data/garmin_dashboard.db`). File permissions are restricted (`0600`) on POSIX systems when the database is created, but secrets are **not encrypted at rest** — treat `data/garmin_dashboard.db` and `.env` as sensitive files and keep `data/` out of version control or shared backups.
+- **Host & CSRF protection (`ALLOWED_HOSTS`, `CORS_ORIGINS`):** Requests with unrecognized `Host` headers (`TrustedHostMiddleware`) or mutating requests (`POST`/`PUT`/`PATCH`/`DELETE`) from non-local `Origin` headers are rejected. Add custom hostnames/origins to `.env` if you run behind a local reverse proxy.
+- **Upload & archive limits (`MAX_UPLOAD_MB`, `MAX_UNZIPPED_MB`):** Default limits are `50` MB per upload and `150` MB total extracted archive size (to guard against zip bombs in `.KMZ` / zipped `.FIT`).
+- **Privacy Zone:** When enabled under **Settings**, points and waypoints inside the privacy radius are masked by default on activity detail responses and excluded from external elevation/map-matching API calls (Kartverket, OpenTopoData, Valhalla).
+
+---
+
 ## Running Tests & Build
 
 **Backend tests:**

@@ -5,7 +5,9 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from starlette.concurrency import run_in_threadpool
 
+from .. import config
 from ..db import get_conn
 from ..models import CorrectionRequest, SegmentStatsRequest
 from ..services.elevation import correct_track_elevations
@@ -14,6 +16,8 @@ from ..services.geo import (
     compute_elevation_stats,
     filter_gps_outliers_and_smooth,
     haversine_m,
+    is_point_in_privacy_zone,
+    privacy_anchors,
 )
 from ..services.parsers import parse_activity_file
 from ..services.priority import detect_and_resolve_overlaps, merge_activities_tracks
@@ -76,7 +80,7 @@ def list_activities(
 @router.get("/{activity_id}")
 def get_activity_detail(
     activity_id: int,
-    apply_privacy: bool = Query(default=False),
+    apply_privacy: bool | None = Query(default=None),
 ) -> dict[str, Any]:
     with get_conn() as conn:
         act = conn.execute("SELECT * FROM activities WHERE id = ?", (activity_id,)).fetchone()
@@ -89,6 +93,8 @@ def get_activity_detail(
         priv_row = conn.execute("SELECT value FROM app_settings WHERE key = 'privacy_settings'").fetchone()
 
     privacy_cfg = json.loads(priv_row["value"]) if priv_row else {}
+    privacy_enabled = bool(privacy_cfg.get("enabled"))
+    should_mask = privacy_enabled and (apply_privacy is not False)
     summary = _row_to_summary(act)
     raw_meta = {}
     try:
@@ -100,11 +106,16 @@ def get_activity_detail(
     for tr in track_rows:
         pts = json.loads(tr["points_json"])
         snapped = json.loads(tr["snapped_points_json"]) if tr["snapped_points_json"] else None
-        if apply_privacy and privacy_cfg.get("enabled"):
+        wpts = json.loads(tr["waypoints_json"] or "[]")
+        if should_mask:
             r_m = float(privacy_cfg.get("radius_m", 300.0))
-            pts = apply_privacy_mask(pts, privacy_cfg.get("home_lat"), privacy_cfg.get("home_lon"), r_m)
+            home_lat = privacy_cfg.get("home_lat")
+            home_lon = privacy_cfg.get("home_lon")
+            anchors = privacy_anchors(pts, home_lat, home_lon)
+            pts = apply_privacy_mask(pts, home_lat, home_lon, r_m, anchors=anchors)
             if snapped:
-                snapped = apply_privacy_mask(snapped, privacy_cfg.get("home_lat"), privacy_cfg.get("home_lon"), r_m)
+                snapped = apply_privacy_mask(snapped, home_lat, home_lon, r_m, anchors=anchors)
+            wpts = apply_privacy_mask(wpts, home_lat, home_lon, r_m, anchors=anchors)
         tracks.append({
             "id": tr["id"],
             "track_name": tr["track_name"],
@@ -112,7 +123,7 @@ def get_activity_detail(
             "color": tr["color"],
             "points": pts,
             "snapped_points": snapped,
-            "waypoints": json.loads(tr["waypoints_json"] or "[]"),
+            "waypoints": wpts,
             "stats": json.loads(tr["stats_json"] or "{}"),
         })
 
@@ -121,11 +132,26 @@ def get_activity_detail(
 
 @router.post("/upload")
 async def upload_activity_file(file: UploadFile = File(...)) -> dict[str, Any]:
-    raw = await file.read()
+    max_upload_mb = config.settings.max_upload_mb
+    max_bytes = max(1, max_upload_mb) * 1024 * 1024
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Filen overskrider maks tillatt størrelse ({max_upload_mb} MB).",
+            )
+        chunks.append(chunk)
+    raw = b"".join(chunks)
     if not raw:
         raise HTTPException(status_code=400, detail="Tom fil.")
     try:
-        parsed = parse_activity_file(raw, file.filename or "upload.gpx")
+        parsed = await run_in_threadpool(parse_activity_file, raw, file.filename or "upload.gpx")
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Kunne ikke lese filen: {exc}") from exc
 
@@ -217,6 +243,48 @@ def promote_overlapping_activity(activity_id: int) -> dict[str, Any]:
     return {"promoted": activity_id}
 
 
+async def _snap_respecting_privacy(
+    pts: list[dict[str, Any]],
+    mode: str,
+    anchors: list[tuple[float, float]],
+    radius_m: float,
+) -> tuple[list[dict[str, Any]], str]:
+    """Snap track segments outside the privacy zone via Valhalla, leaving in-zone points raw."""
+    if not anchors or radius_m <= 0:
+        snapped, ok, msg = await snap_gps_track_valhalla(pts, mode=mode)
+        if not ok:
+            snapped = filter_gps_outliers_and_smooth(pts)
+        return snapped, msg
+
+    runs: list[tuple[bool, list[dict[str, Any]]]] = []
+    for p in pts:
+        in_priv = is_point_in_privacy_zone(float(p["lat"]), float(p["lon"]), anchors, radius_m)
+        if not runs or runs[-1][0] != in_priv:
+            runs.append((in_priv, [p]))
+        else:
+            runs[-1][1].append(p)
+
+    stitched: list[dict[str, Any]] = []
+    msgs: list[str] = []
+    for in_priv, chunk in runs:
+        if in_priv or len(chunk) < 2:
+            stitched.extend(dict(p) for p in chunk)
+        else:
+            snapped_chunk, ok, msg = await snap_gps_track_valhalla(chunk, mode=mode)
+            if not ok:
+                snapped_chunk = filter_gps_outliers_and_smooth(chunk)
+            stitched.extend(snapped_chunk)
+            msgs.append(msg)
+
+    cum_dist = 0.0
+    for i, p in enumerate(stitched):
+        if i > 0:
+            cum_dist += haversine_m(stitched[i - 1]["lat"], stitched[i - 1]["lon"], p["lat"], p["lon"])
+        p["dist_m"] = round(cum_dist, 2)
+
+    return stitched, (msgs[-1] if msgs else "Ingen punkter utenfor personvernsone å snappe.")
+
+
 @router.post("/{activity_id}/correct")
 async def correct_activity(activity_id: int, req: CorrectionRequest) -> dict[str, Any]:
     with get_conn() as conn:
@@ -227,6 +295,13 @@ async def correct_activity(activity_id: int, req: CorrectionRequest) -> dict[str
             "SELECT * FROM activity_tracks WHERE activity_id = ? ORDER BY id ASC",
             (activity_id,),
         ).fetchall()
+        priv_row = conn.execute("SELECT value FROM app_settings WHERE key = 'privacy_settings'").fetchone()
+
+    privacy_cfg = json.loads(priv_row["value"]) if priv_row else {}
+    privacy_enabled = bool(privacy_cfg.get("enabled"))
+    priv_radius_m = float(privacy_cfg.get("radius_m", 300.0))
+    priv_home_lat = privacy_cfg.get("home_lat")
+    priv_home_lon = privacy_cfg.get("home_lon")
 
     messages: list[str] = []
     primary_gain = act["corrected_gain_m"]
@@ -236,6 +311,7 @@ async def correct_activity(activity_id: int, req: CorrectionRequest) -> dict[str
     for idx, tr in enumerate(track_rows):
         pts = json.loads(tr["points_json"])
         snapped_pts: list[dict[str, Any]] | None = None
+        anchors = privacy_anchors(pts, priv_home_lat, priv_home_lon) if privacy_enabled else []
 
         if req.position_mode == "filter":
             snapped_pts = filter_gps_outliers_and_smooth(pts)
@@ -248,16 +324,34 @@ async def correct_activity(activity_id: int, req: CorrectionRequest) -> dict[str
                 any_snapped = True
                 messages.append(f"{tr['track_name']} (hund): GPS-filtrert i terreng (ikke tvunget til sti).")
             else:
-                snapped_pts, ok, msg = await snap_gps_track_valhalla(pts, mode=req.position_mode)
-                if not ok:
-                    snapped_pts = filter_gps_outliers_and_smooth(pts)
+                snapped_pts, msg = await _snap_respecting_privacy(pts, req.position_mode, anchors, priv_radius_m)
                 any_snapped = True
                 messages.append(f"{tr['track_name']}: {msg}")
 
         if req.correct_elevation:
-            pts, gain, loss, provider = await correct_track_elevations(pts)
+            skip_pts = (
+                {
+                    i
+                    for i, p in enumerate(pts)
+                    if is_point_in_privacy_zone(float(p["lat"]), float(p["lon"]), anchors, priv_radius_m)
+                }
+                if privacy_enabled
+                else set()
+            )
+            pts, gain, loss, provider = await correct_track_elevations(pts, skip_indices=skip_pts)
             if snapped_pts:
-                snapped_pts, gain_s, loss_s, _ = await correct_track_elevations(snapped_pts)
+                skip_snapped = (
+                    {
+                        i
+                        for i, p in enumerate(snapped_pts)
+                        if is_point_in_privacy_zone(float(p["lat"]), float(p["lon"]), anchors, priv_radius_m)
+                    }
+                    if privacy_enabled
+                    else set()
+                )
+                snapped_pts, gain_s, loss_s, _ = await correct_track_elevations(
+                    snapped_pts, skip_indices=skip_snapped
+                )
                 if idx == 0:
                     primary_gain, primary_loss = gain_s, loss_s
             elif idx == 0:

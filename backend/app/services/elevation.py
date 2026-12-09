@@ -80,29 +80,57 @@ async def fetch_elevations_for_coords(coords: list[tuple[float, float]]) -> list
     return result
 
 
-async def correct_track_elevations(points: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], float, float, str]:
+async def correct_track_elevations(
+    points: list[dict[str, Any]],
+    skip_indices: set[int] | None = None,
+) -> tuple[list[dict[str, Any]], float, float, str]:
     """
     Populate `ele_corrected` and recalculate `grade_pct` + elevation gain/loss.
+    Points at `skip_indices` (e.g. inside the privacy zone) keep raw elevations and are never sent to external APIs.
     Returns (updated_points, corrected_gain, corrected_loss, provider_used).
     """
     if not points:
         return points, 0.0, 0.0, "none"
 
-    coords = [(float(p["lon"]), float(p["lat"])) for p in points]
-    elevs = await fetch_elevations_for_coords(coords)
+    skipped = skip_indices or set()
+    public_indices = [i for i in range(len(points)) if i not in skipped]
+    if not public_indices:
+        for p in points:
+            p["ele_corrected"] = p.get("ele_raw")
+        for i in range(1, len(points)):
+            d = haversine_m(points[i - 1]["lat"], points[i - 1]["lon"], points[i]["lat"], points[i]["lon"])
+            e0 = points[i - 1].get("ele_corrected")
+            e1 = points[i].get("ele_corrected")
+            if d > 2.0 and e0 is not None and e1 is not None:
+                points[i]["grade_pct"] = round(((e1 - e0) / d) * 100.0, 1)
+        gain, loss = compute_elevation_stats([p.get("ele_corrected") for p in points])
+        return points, gain, loss, "privacy_preserved"
+
+    coords = [(float(points[i]["lon"]), float(points[i]["lat"])) for i in public_indices]
+    elevs_public = await fetch_elevations_for_coords(coords)
 
     provider = "kartverket" if _is_in_norway(coords[0][1], coords[0][0]) else "opentopodata"
-    resolved_count = sum(1 for e in elevs if e is not None)
+    resolved_count = sum(1 for e in elevs_public if e is not None)
     if resolved_count == 0:
-        # Offline / API unreachable fallback: smooth raw elevations cleanly
+        # Offline / API unreachable fallback: smooth raw elevations cleanly (still keeping private indices raw)
         provider = "raw_smoothed"
         raw_vals = [p.get("ele_raw") for p in points]
         for i, p in enumerate(points):
-            window = [raw_vals[j] for j in range(max(0, i - 2), min(len(points), i + 3)) if raw_vals[j] is not None]
-            p["ele_corrected"] = round(sum(window) / len(window), 1) if window else p.get("ele_raw")
+            if i in skipped:
+                p["ele_corrected"] = p.get("ele_raw")
+            else:
+                window = [
+                    raw_vals[j]
+                    for j in range(max(0, i - 2), min(len(points), i + 3))
+                    if j not in skipped and raw_vals[j] is not None
+                ]
+                p["ele_corrected"] = round(sum(window) / len(window), 1) if window else p.get("ele_raw")
     else:
         for i, p in enumerate(points):
-            p["ele_corrected"] = elevs[i] if elevs[i] is not None else p.get("ele_raw")
+            p["ele_corrected"] = p.get("ele_raw")
+        for k, orig_i in enumerate(public_indices):
+            if elevs_public[k] is not None:
+                points[orig_i]["ele_corrected"] = elevs_public[k]
 
     for i in range(1, len(points)):
         d = haversine_m(points[i - 1]["lat"], points[i - 1]["lon"], points[i]["lat"], points[i]["lon"])

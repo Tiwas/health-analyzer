@@ -19,7 +19,7 @@ def _make_test_client(tmp_path: Path) -> TestClient:
     importlib.reload(cfg_mod)
     importlib.reload(db_mod)
     importlib.reload(main_mod)
-    return TestClient(main_mod.app)
+    return TestClient(main_mod.app, base_url="http://localhost")
 
 
 def test_overview_activities_and_route_planner_crud(tmp_path: Path):

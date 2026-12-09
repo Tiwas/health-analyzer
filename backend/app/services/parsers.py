@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 import fitdecode
 import gpxpy
 
+from .. import config
 from .geo import haversine_m, compute_elevation_stats, smooth_speeds
 
 
@@ -241,12 +242,25 @@ def parse_gpx_bytes(raw: bytes, filename: str = "upload.gpx") -> dict[str, Any]:
     }
 
 
-def _unpack_fit_if_zip(raw: bytes) -> bytes:
+def _read_zip_entry_bounded(zf: zipfile.ZipFile, name: str, max_bytes: int) -> bytes:
+    max_unzipped_mb = config.settings.max_unzipped_mb
+    info = zf.getinfo(name)
+    if info.file_size > max_bytes:
+        raise ValueError(f"Utpakket innhold overskrider maks størrelse ({max_unzipped_mb} MB).")
+    with zf.open(info, "r") as stream:
+        data = stream.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"Utpakket innhold overskrider maks størrelse ({max_unzipped_mb} MB).")
+    return data
+
+
+def _unpack_fit_if_zip(raw: bytes, max_unzipped_bytes: int | None = None) -> bytes:
     if raw[:2] == b"PK":
+        limit = max_unzipped_bytes if max_unzipped_bytes is not None else max(1, config.settings.max_unzipped_mb) * 1024 * 1024
         with zipfile.ZipFile(io.BytesIO(raw)) as zf:
             for name in zf.namelist():
                 if name.lower().endswith(".fit"):
-                    return zf.read(name)
+                    return _read_zip_entry_bounded(zf, name, limit)
     return raw
 
 
@@ -653,6 +667,8 @@ def parse_kml_bytes(raw: bytes, filename: str = "upload.kml") -> dict[str, Any]:
 
 def parse_kmz_bytes(raw: bytes, filename: str = "upload.kmz") -> dict[str, Any]:
     """Parse a KMZ archive (ZIP containing one or more KML documents such as Garmin Explore exports)."""
+    max_unzipped_mb = config.settings.max_unzipped_mb
+    max_total_bytes = max(1, max_unzipped_mb) * 1024 * 1024
     with zipfile.ZipFile(io.BytesIO(raw)) as zf:
         kml_names = sorted(
             (n for n in zf.namelist() if n.lower().endswith(".kml") and not n.startswith("__MACOSX/")),
@@ -661,12 +677,19 @@ def parse_kmz_bytes(raw: bytes, filename: str = "upload.kmz") -> dict[str, Any]:
         if not kml_names:
             raise ValueError(f"Fant ingen KML-fil inni {filename}.")
 
+        declared_total = sum(zf.getinfo(n).file_size for n in kml_names)
+        if declared_total > max_total_bytes:
+            raise ValueError(f"Utpakket innhold overskrider maks størrelse ({max_unzipped_mb} MB).")
+
         all_tracks: list[dict[str, Any]] = []
         all_orphan_waypoints: list[dict[str, Any]] = []
         earliest_start: datetime | None = None
+        remaining_budget = max_total_bytes
 
         for kml_name in kml_names:
-            parsed, unattached_wpts = _parse_kml_document(zf.read(kml_name), filename=filename)
+            kml_bytes = _read_zip_entry_bounded(zf, kml_name, remaining_budget)
+            remaining_budget -= len(kml_bytes)
+            parsed, unattached_wpts = _parse_kml_document(kml_bytes, filename=filename)
             if unattached_wpts:
                 all_orphan_waypoints.extend(unattached_wpts)
             if parsed["tracks"]:

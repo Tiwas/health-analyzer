@@ -93,25 +93,51 @@ def filter_gps_outliers_and_smooth(points: list[dict[str, Any]], max_jump_mps: f
     return smoothed
 
 
+def privacy_anchors(
+    points: list[dict[str, Any]],
+    home_lat: float | None,
+    home_lon: float | None,
+) -> list[tuple[float, float]]:
+    """Return coordinate centers used to evaluate whether items fall inside the privacy zone."""
+    if home_lat is not None and home_lon is not None:
+        return [(float(home_lat), float(home_lon))]
+    if not points:
+        return []
+    return [
+        (float(points[0]["lat"]), float(points[0]["lon"])),
+        (float(points[-1]["lat"]), float(points[-1]["lon"])),
+    ]
+
+
+def is_point_in_privacy_zone(
+    lat: float,
+    lon: float,
+    anchors: list[tuple[float, float]],
+    radius_m: float,
+) -> bool:
+    """Return True when (lat, lon) lies within radius_m of any privacy anchor."""
+    if radius_m <= 0 or not anchors:
+        return False
+    return any(haversine_m(lat, lon, a_lat, a_lon) <= radius_m for a_lat, a_lon in anchors)
+
+
 def apply_privacy_mask(
     points: list[dict[str, Any]],
     home_lat: float | None,
     home_lon: float | None,
     radius_m: float,
+    anchors: list[tuple[float, float]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Hide track points within radius_m of a home coordinate (or start/end if home not specified)."""
+    """Hide track points or waypoints within radius_m of a home coordinate (or start/end if home not specified)."""
     if not points or radius_m <= 0:
         return points
-    if home_lat is not None and home_lon is not None:
-        return [p for p in points if haversine_m(p["lat"], p["lon"], home_lat, home_lon) > radius_m]
-
-    start_lat, start_lon = points[0]["lat"], points[0]["lon"]
-    end_lat, end_lon = points[-1]["lat"], points[-1]["lon"]
+    resolved_anchors = anchors if anchors is not None else privacy_anchors(points, home_lat, home_lon)
+    if not resolved_anchors:
+        return points
     return [
         p
         for p in points
-        if haversine_m(p["lat"], p["lon"], start_lat, start_lon) > radius_m
-        and haversine_m(p["lat"], p["lon"], end_lat, end_lon) > radius_m
+        if not is_point_in_privacy_zone(float(p["lat"]), float(p["lon"]), resolved_anchors, radius_m)
     ]
 
 

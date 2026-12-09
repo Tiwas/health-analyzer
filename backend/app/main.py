@@ -4,12 +4,14 @@ import logging
 import os
 import sys
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from .config import BASE_DIR, settings
+from . import config
+from .config import BASE_DIR, LOCAL_ORIGIN_REGEX, settings
 from .db import init_db
 from .routers import activities, health, providers, routes, settings as settings_router
 from .services.sample_data import seed_demo_data_if_empty
@@ -63,11 +65,26 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+    allow_origin_regex=LOCAL_ORIGIN_REGEX.pattern,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def csrf_origin_guard(request: Request, call_next):
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        origin = request.headers.get("origin")
+        if origin is not None and not config.settings.is_allowed_origin(origin):
+            return JSONResponse(
+                {"detail": "Blocked mutating request from disallowed Origin."},
+                status_code=403,
+            )
+    return await call_next(request)
+
+
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_host_list)
 
 app.include_router(health.router)
 app.include_router(activities.router)

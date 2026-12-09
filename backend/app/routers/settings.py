@@ -4,6 +4,7 @@ import json
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
+from starlette.concurrency import run_in_threadpool
 
 from ..config import settings
 from ..db import get_conn
@@ -82,14 +83,18 @@ async def trigger_garmin_sync(req: SyncRequest) -> dict[str, Any]:
 
 
 @router.post("/scan-alpha-folder")
-def scan_alpha_folder(force: bool = False) -> dict[str, Any]:
+async def scan_alpha_folder(force: bool = False) -> dict[str, Any]:
     alpha_dir = settings.alpha_dir_path
+    max_bytes = max(1, settings.max_upload_mb) * 1024 * 1024
     imported: list[str] = []
     skipped: list[str] = []
     errors: list[str] = []
 
     for path in sorted(alpha_dir.iterdir()):
         if not path.is_file() or path.suffix.lower() not in (".gpx", ".fit", ".kml", ".kmz", ".tcx"):
+            continue
+        if path.stat().st_size > max_bytes:
+            errors.append(f"{path.name}: Filen overskrider maks størrelse ({settings.max_upload_mb} MB).")
             continue
         ext_id = f"folder_{path.name}"
         with get_conn() as conn:
@@ -101,7 +106,7 @@ def scan_alpha_folder(force: bool = False) -> dict[str, Any]:
                 skipped.append(path.name)
                 continue
         try:
-            parsed = parse_activity_file(path.read_bytes(), path.name)
+            parsed = await run_in_threadpool(parse_activity_file, path.read_bytes(), path.name)
             with get_conn() as conn:
                 if exists:
                     # Re-parse upgrade when forced or previously imported without GPS tracks or timestamps/speeds

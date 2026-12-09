@@ -22,7 +22,7 @@ def _make_client(tmp_path: Path) -> TestClient:
     importlib.reload(cfg_mod)
     importlib.reload(db_mod)
     importlib.reload(main_mod)
-    return TestClient(main_mod.app)
+    return TestClient(main_mod.app, base_url="http://localhost")
 
 
 def test_per_domain_priority_merges_oura_garmin_withings():
