@@ -7,7 +7,7 @@ from fastapi import APIRouter
 from starlette.concurrency import run_in_threadpool
 
 from .. import config
-from ..db import get_conn
+from ..db import get_conn, replace_own_activity_tracks, upsert_activity
 from ..errors import api_error
 from ..models import ApiKeyUpdateIn, PrivacySettingsIn, SyncRequest
 from ..services.garmin_api import GarminPersonalApiService
@@ -123,87 +123,33 @@ async def scan_alpha_folder(force: bool = False) -> dict[str, Any]:
                     if not force and not gains_gps and (parsed.get("duration_sec") or 0.0) <= (exists["duration_sec"] or 0.0):
                         skipped.append(path.name)
                         continue
-                    act_id = exists["id"]
-                    start_estimated = bool(parsed.get("start_time_estimated"))
-                    if start_estimated:
-                        warnings.append(f"{path.name}: mangler starttid – estimert tid brukt.")
-                    # Keep user-customized `name` intact on forced rescan
-                    conn.execute(
-                        """
-                        UPDATE activities SET
-                            device_name = ?, device_type = ?, activity_type = ?,
-                            start_time = ?, start_time_estimated = ?, duration_sec = ?, moving_duration_sec = ?,
-                            distance_m = ?, elevation_gain_m = ?, elevation_loss_m = ?,
-                            avg_speed_mps = ?, max_speed_mps = ?, has_gps = ?,
-                            corrected_gain_m = NULL, corrected_loss_m = NULL,
-                            is_elevation_corrected = 0, elevation_provider = NULL, is_snapped = 0
-                        WHERE id = ?
-                        """,
-                        (
-                            parsed.get("device_name", "Garmin Alpha"),
-                            parsed.get("device_type", "alpha"),
-                            parsed.get("activity_type", "hunting_dog_track"),
-                            parsed["start_time"],
-                            1 if start_estimated else 0,
-                            parsed.get("duration_sec", 0.0),
-                            parsed.get("moving_duration_sec", 0.0),
-                            parsed.get("distance_m", 0.0),
-                            parsed.get("elevation_gain_m", 0.0),
-                            parsed.get("elevation_loss_m", 0.0),
-                            parsed.get("avg_speed_mps", 0.0),
-                            parsed.get("max_speed_mps", 0.0),
-                            1 if parsed.get("has_gps") else 0,
-                            act_id,
-                        ),
-                    )
-                    conn.execute("DELETE FROM activity_tracks WHERE activity_id = ? AND merged_from_activity_id IS NULL", (act_id,))
-                else:
-                    start_estimated = bool(parsed.get("start_time_estimated"))
-                    if start_estimated:
-                        warnings.append(f"{path.name}: mangler starttid – estimert tid brukt.")
-                    cur = conn.execute(
-                        """
-                        INSERT INTO activities (
-                            external_id, source, device_name, device_type, name, activity_type,
-                            start_time, start_time_estimated, duration_sec, moving_duration_sec, distance_m,
-                            elevation_gain_m, elevation_loss_m, avg_speed_mps, max_speed_mps,
-                            avg_hr, max_hr, has_gps
-                        ) VALUES (?, 'alpha_gpx', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            ext_id,
-                            parsed.get("device_name", "Garmin Alpha"),
-                            parsed.get("device_type", "alpha"),
-                            parsed["name"],
-                            parsed.get("activity_type", "hunting_dog_track"),
-                            parsed["start_time"],
-                            1 if start_estimated else 0,
-                            parsed.get("duration_sec", 0.0),
-                            parsed.get("moving_duration_sec", 0.0),
-                            parsed.get("distance_m", 0.0),
-                            parsed.get("elevation_gain_m", 0.0),
-                            parsed.get("elevation_loss_m", 0.0),
-                            parsed.get("avg_speed_mps", 0.0),
-                            parsed.get("max_speed_mps", 0.0),
-                            parsed.get("avg_hr"),
-                            parsed.get("max_hr"),
-                            1 if parsed.get("has_gps") else 0,
-                        ),
-                    )
-                    act_id = cur.lastrowid
-                for trk in parsed.get("tracks", []):
-                    conn.execute(
-                        "INSERT INTO activity_tracks (activity_id, track_name, track_role, color, points_json, waypoints_json, stats_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                        (
-                            act_id,
-                            trk["track_name"],
-                            trk["track_role"],
-                            trk["color"],
-                            json.dumps(trk["points"]),
-                            json.dumps(trk.get("waypoints", [])),
-                            json.dumps(trk.get("stats", {})),
-                        ),
-                    )
+                start_estimated = bool(parsed.get("start_time_estimated"))
+                if start_estimated:
+                    warnings.append(f"{path.name}: mangler starttid – estimert tid brukt.")
+                act_id = upsert_activity(
+                    conn,
+                    external_id=ext_id,
+                    source="alpha_gpx",
+                    device_name=parsed.get("device_name", "Garmin Alpha"),
+                    device_type=parsed.get("device_type", "alpha"),
+                    name=parsed["name"],
+                    activity_type=parsed.get("activity_type", "hunting_dog_track"),
+                    start_time=parsed["start_time"],
+                    start_time_estimated=start_estimated,
+                    duration_sec=parsed.get("duration_sec", 0.0),
+                    moving_duration_sec=parsed.get("moving_duration_sec", 0.0),
+                    distance_m=parsed.get("distance_m", 0.0),
+                    elevation_gain_m=parsed.get("elevation_gain_m", 0.0),
+                    elevation_loss_m=parsed.get("elevation_loss_m", 0.0),
+                    avg_speed_mps=parsed.get("avg_speed_mps", 0.0),
+                    max_speed_mps=parsed.get("max_speed_mps", 0.0),
+                    avg_hr=parsed.get("avg_hr"),
+                    max_hr=parsed.get("max_hr"),
+                    has_gps=bool(parsed.get("has_gps")),
+                    preserve_name_on_update=True,
+                    reset_corrections_on_update=bool(exists),
+                )
+                replace_own_activity_tracks(conn, act_id, parsed.get("tracks", []))
             imported.append(path.name)
         except Exception as exc:
             errors.append(f"{path.name}: {exc}")

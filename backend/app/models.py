@@ -3,6 +3,16 @@ from __future__ import annotations
 from typing import Any, Literal
 from pydantic import BaseModel, Field, conlist
 
+SourceId = Literal[
+    "oura",
+    "garmin_api",
+    "withings",
+    "strava",
+    "intervals",
+    "alpha_gpx",
+    "manual_upload",
+    "demo",
+]
 CoordinatePoint = conlist(float, min_length=2, max_length=3)
 
 
@@ -44,7 +54,7 @@ class ActivityTrackOut(BaseModel):
 class ActivitySummary(BaseModel):
     id: int
     external_id: str | None = None
-    source: str
+    source: SourceId
     device_name: str
     device_type: str
     name: str

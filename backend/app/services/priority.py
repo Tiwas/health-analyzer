@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from ..db import get_conn
+from ..models import SourceId
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +32,7 @@ def normalize_utc_iso(raw: Any, label: str = "activity") -> tuple[str, bool]:
     logger.warning("Mangler gyldig starttid for %s (%r) – bruker estimert nåtid.", label, raw)
     return datetime.now(timezone.utc).isoformat(), True
 
-DEFAULT_PRIORITIES: dict[str, list[str]] = {
+DEFAULT_PRIORITIES: dict[str, list[SourceId]] = {
     "sleep": ["oura", "garmin_api", "intervals", "demo"],
     "recovery": ["oura", "garmin_api", "intervals", "demo"],
     "body": ["withings", "garmin_api", "oura", "intervals", "demo"],

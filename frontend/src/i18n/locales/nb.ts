@@ -13,6 +13,7 @@ export const nb: TranslationDict = {
     errorPrefix: 'Feil: {{error}}',
     geolocationUnsupported: 'Geolokasjon støttes ikke i denne nettleseren.',
     geolocationFailed: 'Kunne ikke hente nettleserposisjon.',
+    loading: 'Laster...',
   },
   sources: {
     oura: 'Oura Ring',

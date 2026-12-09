@@ -11,7 +11,7 @@ from urllib.parse import urlencode
 import httpx
 
 from .. import config
-from ..db import get_conn
+from ..db import get_conn, replace_own_activity_tracks, upsert_activity
 from .geo import haversine_m
 from .priority import detect_and_resolve_overlaps, normalize_utc_iso
 
@@ -535,33 +535,23 @@ async def _sync_oura(client: httpx.AsyncClient, token: str, start_s: str, end_s:
                     pass
             dist = float(w.get("distance") or 0.0)
             avg_spd = dist / dur if dur > 0 else 0.0
-            conn.execute(
-                """
-                INSERT INTO activities (
-                    external_id, source, device_name, device_type, name, activity_type,
-                    start_time, start_time_estimated, duration_sec, moving_duration_sec, distance_m, avg_speed_mps,
-                    calories, has_gps, raw_metadata_json
-                ) VALUES (?, 'oura', 'Oura Ring', 'ring', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
-                ON CONFLICT(external_id) DO UPDATE SET
-                    start_time = excluded.start_time,
-                    start_time_estimated = excluded.start_time_estimated,
-                    duration_sec = excluded.duration_sec,
-                    distance_m = excluded.distance_m,
-                    calories = excluded.calories
-                """,
-                (
-                    wid,
-                    f"Oura: {(w.get('activity') or 'workout').replace('_', ' ').title()}",
-                    str(w.get("activity") or "other").lower(),
-                    st,
-                    1 if start_estimated else 0,
-                    dur,
-                    dur,
-                    dist,
-                    round(avg_spd, 3),
-                    int(w["calories"]) if w.get("calories") else None,
-                    json.dumps(w),
-                ),
+            upsert_activity(
+                conn,
+                external_id=wid,
+                source="oura",
+                device_name="Oura Ring",
+                device_type="ring",
+                name=f"Oura: {(w.get('activity') or 'workout').replace('_', ' ').title()}",
+                activity_type=str(w.get("activity") or "other").lower(),
+                start_time=st,
+                start_time_estimated=start_estimated,
+                duration_sec=dur,
+                moving_duration_sec=dur,
+                distance_m=dist,
+                avg_speed_mps=round(avg_spd, 3),
+                calories=int(w["calories"]) if w.get("calories") else None,
+                has_gps=False,
+                raw_metadata=w,
             )
             summary["activities"] += 1
     return summary
@@ -700,76 +690,43 @@ async def _sync_strava(client: httpx.AsyncClient, token: str, start_d: date) -> 
             warnings.append(msg)
 
         with get_conn() as conn:
-            existing = conn.execute("SELECT id FROM activities WHERE external_id = ?", (ext_id,)).fetchone()
-            if existing:
-                act_id = existing["id"]
-                has_retained = bool(
-                    conn.execute("SELECT 1 FROM activity_tracks WHERE activity_id = ? LIMIT 1", (act_id,)).fetchone()
-                )
-                conn.execute(
-                    """
-                    UPDATE activities SET
-                        name = ?, start_time = ?, start_time_estimated = ?,
-                        distance_m = ?, duration_sec = ?, elevation_gain_m = ?,
-                        avg_speed_mps = ?, avg_hr = ?, has_gps = ?
-                    WHERE id = ?
-                    """,
-                    (
-                        item.get("name") or "Strava Activity",
-                        start_time_utc,
-                        1 if start_estimated else 0,
-                        float(item.get("distance") or 0),
-                        float(item.get("elapsed_time") or 0),
-                        float(item.get("total_elevation_gain") or 0),
-                        float(item.get("average_speed") or 0),
-                        int(round(item["average_heartrate"])) if item.get("average_heartrate") else None,
-                        1 if (points or has_retained) else 0,
-                        act_id,
-                    ),
-                )
-            else:
-                cur = conn.execute(
-                    """
-                    INSERT INTO activities (
-                        external_id, source, device_name, device_type, name, activity_type,
-                        start_time, start_time_estimated, duration_sec, moving_duration_sec, distance_m,
-                        elevation_gain_m, avg_speed_mps, max_speed_mps, avg_hr, max_hr,
-                        calories, avg_power, has_gps, raw_metadata_json
-                    ) VALUES (?, 'strava', ?, 'watch', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        ext_id,
-                        item.get("device_name") or "Strava",
-                        item.get("name") or "Strava Activity",
-                        str(item.get("sport_type") or item.get("type") or "other").lower(),
-                        start_time_utc,
-                        1 if start_estimated else 0,
-                        float(item.get("elapsed_time") or 0),
-                        float(item.get("moving_time") or item.get("elapsed_time") or 0),
-                        float(item.get("distance") or 0),
-                        float(item.get("total_elevation_gain") or 0),
-                        float(item.get("average_speed") or 0),
-                        float(item.get("max_speed") or 0),
-                        int(round(item["average_heartrate"])) if item.get("average_heartrate") else None,
-                        int(round(item["max_heartrate"])) if item.get("max_heartrate") else None,
-                        int(round(item["calories"])) if item.get("calories") else None,
-                        item.get("average_watts"),
-                        1 if points else 0,
-                        json.dumps(item),
-                    ),
-                )
-                act_id = cur.lastrowid
-
+            act_id = upsert_activity(
+                conn,
+                external_id=ext_id,
+                source="strava",
+                device_name=item.get("device_name") or "Strava",
+                device_type="watch",
+                name=item.get("name") or "Strava Activity",
+                activity_type=str(item.get("sport_type") or item.get("type") or "other").lower(),
+                start_time=start_time_utc,
+                start_time_estimated=start_estimated,
+                duration_sec=float(item.get("elapsed_time") or 0),
+                moving_duration_sec=float(item.get("moving_time") or item.get("elapsed_time") or 0),
+                distance_m=float(item.get("distance") or 0),
+                elevation_gain_m=float(item.get("total_elevation_gain") or 0),
+                avg_speed_mps=float(item.get("average_speed") or 0),
+                max_speed_mps=float(item.get("max_speed") or 0),
+                avg_hr=int(round(item["average_heartrate"])) if item.get("average_heartrate") else None,
+                max_hr=int(round(item["max_heartrate"])) if item.get("max_heartrate") else None,
+                calories=int(round(item["calories"])) if item.get("calories") else None,
+                avg_power=item.get("average_watts"),
+                has_gps=bool(points),
+                raw_metadata=item,
+            )
             if points:
-                conn.execute("DELETE FROM activity_tracks WHERE activity_id = ? AND merged_from_activity_id IS NULL", (act_id,))
-                conn.execute(
-                    "INSERT INTO activity_tracks (activity_id, track_name, track_role, color, points_json, waypoints_json, stats_json) VALUES (?, ?, 'primary', '#fc4c02', ?, '[]', ?)",
-                    (
-                        act_id,
-                        item.get("name") or "Strava",
-                        json.dumps(points),
-                        json.dumps({"distance_m": item.get("distance"), "avg_speed_mps": item.get("average_speed")}),
-                    ),
+                replace_own_activity_tracks(
+                    conn,
+                    act_id,
+                    [
+                        {
+                            "track_name": item.get("name") or "Strava",
+                            "track_role": "primary",
+                            "color": "#fc4c02",
+                            "points": points,
+                            "waypoints": [],
+                            "stats": {"distance_m": item.get("distance"), "avg_speed_mps": item.get("average_speed")},
+                        }
+                    ],
                 )
         synced += 1
 
@@ -936,71 +893,42 @@ async def _sync_intervals(client: httpx.AsyncClient, api_key: str, start_s: str,
 
         for a, start_utc, start_estimated, pts in act_records:
             ext_id = f"intervals_{a.get('id')}"
-            existing = conn.execute("SELECT id FROM activities WHERE external_id = ?", (ext_id,)).fetchone()
-            if existing:
-                act_id = existing["id"]
-                has_retained = bool(
-                    conn.execute("SELECT 1 FROM activity_tracks WHERE activity_id = ? LIMIT 1", (act_id,)).fetchone()
-                )
-                conn.execute(
-                    """
-                    UPDATE activities SET
-                        name = ?, start_time = ?, start_time_estimated = ?,
-                        duration_sec = ?, distance_m = ?, avg_hr = ?, has_gps = ?
-                    WHERE id = ?
-                    """,
-                    (
-                        a.get("name") or "Intervals Activity",
-                        start_utc,
-                        1 if start_estimated else 0,
-                        float(a.get("elapsed_time") or a.get("moving_time") or 0),
-                        float(a.get("distance") or 0),
-                        a.get("average_heartrate"),
-                        1 if (pts or has_retained) else 0,
-                        act_id,
-                    ),
-                )
-            else:
-                cur = conn.execute(
-                    """
-                    INSERT INTO activities (
-                        external_id, source, device_name, device_type, name, activity_type,
-                        start_time, start_time_estimated, duration_sec, moving_duration_sec, distance_m,
-                        elevation_gain_m, avg_speed_mps, max_speed_mps, avg_hr, max_hr,
-                        calories, avg_power, has_gps, raw_metadata_json
-                    ) VALUES (?, 'intervals', 'Intervals.icu', 'watch', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        ext_id,
-                        a.get("name") or "Intervals Activity",
-                        str(a.get("type") or "other").lower(),
-                        start_utc,
-                        1 if start_estimated else 0,
-                        float(a.get("elapsed_time") or a.get("moving_time") or 0),
-                        float(a.get("moving_time") or 0),
-                        float(a.get("distance") or 0),
-                        float(a.get("total_elevation_gain") or 0),
-                        float(a.get("average_speed") or 0),
-                        float(a.get("max_speed") or 0),
-                        a.get("average_heartrate"),
-                        a.get("max_heartrate"),
-                        a.get("calories"),
-                        a.get("icu_average_watts"),
-                        1 if pts else 0,
-                        json.dumps(a),
-                    ),
-                )
-                act_id = cur.lastrowid
-
+            act_id = upsert_activity(
+                conn,
+                external_id=ext_id,
+                source="intervals",
+                device_name="Intervals.icu",
+                device_type="watch",
+                name=a.get("name") or "Intervals Activity",
+                activity_type=str(a.get("type") or "other").lower(),
+                start_time=start_utc,
+                start_time_estimated=start_estimated,
+                duration_sec=float(a.get("elapsed_time") or a.get("moving_time") or 0),
+                moving_duration_sec=float(a.get("moving_time") or 0),
+                distance_m=float(a.get("distance") or 0),
+                elevation_gain_m=float(a.get("total_elevation_gain") or 0),
+                avg_speed_mps=float(a.get("average_speed") or 0),
+                max_speed_mps=float(a.get("max_speed") or 0),
+                avg_hr=a.get("average_heartrate"),
+                max_hr=a.get("max_heartrate"),
+                calories=a.get("calories"),
+                avg_power=a.get("icu_average_watts"),
+                has_gps=bool(pts),
+                raw_metadata=a,
+            )
             if pts:
-                conn.execute("DELETE FROM activity_tracks WHERE activity_id = ? AND merged_from_activity_id IS NULL", (act_id,))
-                conn.execute(
-                    "INSERT INTO activity_tracks (activity_id, track_name, track_role, color, points_json, waypoints_json, stats_json) VALUES (?, ?, 'primary', '#0ea5e9', ?, '[]', ?)",
-                    (
-                        act_id,
-                        a.get("name") or "Intervals.icu",
-                        json.dumps(pts),
-                        json.dumps({"distance_m": a.get("distance"), "avg_speed_mps": a.get("average_speed")}),
-                    ),
+                replace_own_activity_tracks(
+                    conn,
+                    act_id,
+                    [
+                        {
+                            "track_name": a.get("name") or "Intervals.icu",
+                            "track_role": "primary",
+                            "color": "#0ea5e9",
+                            "points": pts,
+                            "waypoints": [],
+                            "stats": {"distance_m": a.get("distance"), "avg_speed_mps": a.get("average_speed")},
+                        }
+                    ],
                 )
     return {"provider": "intervals", "health_days": len(wellness), "activities": len(acts), "errors": [], "warnings": warnings}

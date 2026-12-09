@@ -9,7 +9,7 @@ from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from starlette.concurrency import run_in_threadpool
 
 from .. import config
-from ..db import get_conn
+from ..db import get_conn, replace_own_activity_tracks, upsert_activity
 from ..errors import api_error
 from ..models import CorrectionRequest, SegmentStatsRequest
 from ..services.elevation import correct_track_elevations
@@ -170,61 +170,34 @@ async def upload_activity_file(file: UploadFile = File(...)) -> dict[str, Any]:
     )
 
     with get_conn() as conn:
-        cur = conn.execute(
-            """
-            INSERT INTO activities (
-                external_id, source, device_name, device_type, name, activity_type,
-                start_time, start_time_estimated, duration_sec, moving_duration_sec, distance_m,
-                elevation_gain_m, elevation_loss_m, avg_speed_mps, max_speed_mps,
-                avg_hr, max_hr, calories, avg_cadence, avg_power,
-                training_effect_aerobic, training_effect_anaerobic, has_gps, raw_metadata_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                ext_id,
-                source,
-                parsed.get("device_name", ""),
-                parsed.get("device_type", "watch"),
-                parsed["name"],
-                parsed.get("activity_type", "other"),
-                parsed["start_time"],
-                1 if start_estimated else 0,
-                parsed.get("duration_sec", 0.0),
-                parsed.get("moving_duration_sec", 0.0),
-                parsed.get("distance_m", 0.0),
-                parsed.get("elevation_gain_m", 0.0),
-                parsed.get("elevation_loss_m", 0.0),
-                parsed.get("avg_speed_mps", 0.0),
-                parsed.get("max_speed_mps", 0.0),
-                parsed.get("avg_hr"),
-                parsed.get("max_hr"),
-                parsed.get("calories"),
-                parsed.get("avg_cadence"),
-                parsed.get("avg_power"),
-                parsed.get("training_effect_aerobic"),
-                parsed.get("training_effect_anaerobic"),
-                1 if parsed.get("has_gps") else 0,
-                json.dumps(parsed.get("raw_metadata", {})),
-            ),
+        act_id = upsert_activity(
+            conn,
+            external_id=ext_id,
+            source=source,
+            device_name=parsed.get("device_name", ""),
+            device_type=parsed.get("device_type", "watch"),
+            name=parsed["name"],
+            activity_type=parsed.get("activity_type", "other"),
+            start_time=parsed["start_time"],
+            start_time_estimated=start_estimated,
+            duration_sec=parsed.get("duration_sec", 0.0),
+            moving_duration_sec=parsed.get("moving_duration_sec", 0.0),
+            distance_m=parsed.get("distance_m", 0.0),
+            elevation_gain_m=parsed.get("elevation_gain_m", 0.0),
+            elevation_loss_m=parsed.get("elevation_loss_m", 0.0),
+            avg_speed_mps=parsed.get("avg_speed_mps", 0.0),
+            max_speed_mps=parsed.get("max_speed_mps", 0.0),
+            avg_hr=parsed.get("avg_hr"),
+            max_hr=parsed.get("max_hr"),
+            calories=parsed.get("calories"),
+            avg_cadence=parsed.get("avg_cadence"),
+            avg_power=parsed.get("avg_power"),
+            training_effect_aerobic=parsed.get("training_effect_aerobic"),
+            training_effect_anaerobic=parsed.get("training_effect_anaerobic"),
+            has_gps=bool(parsed.get("has_gps")),
+            raw_metadata=parsed.get("raw_metadata", {}),
         )
-        act_id = cur.lastrowid
-        for trk in parsed.get("tracks", []):
-            conn.execute(
-                """
-                INSERT INTO activity_tracks (
-                    activity_id, track_name, track_role, color, points_json, waypoints_json, stats_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    act_id,
-                    trk["track_name"],
-                    trk["track_role"],
-                    trk["color"],
-                    json.dumps(trk["points"]),
-                    json.dumps(trk.get("waypoints", [])),
-                    json.dumps(trk.get("stats", {})),
-                ),
-            )
+        replace_own_activity_tracks(conn, act_id, parsed.get("tracks", []))
         detect_and_resolve_overlaps(conn)
 
     return {

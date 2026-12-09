@@ -1,5 +1,15 @@
 export type NavTab = 'overview' | 'training' | 'sleep' | 'route3d' | 'planner' | 'settings';
 
+export type SourceId =
+  | 'oura'
+  | 'garmin_api'
+  | 'withings'
+  | 'strava'
+  | 'intervals'
+  | 'alpha_gpx'
+  | 'manual_upload'
+  | 'demo';
+
 export interface DailyHealth {
   date: string;
   steps: number | null;
@@ -32,9 +42,9 @@ export interface DailyHealth {
   vascular_age?: number | null;
   vo2_max: number | null;
   fitness_age: number | null;
-  source: string;
-  available_sources?: string[];
-  sources_used?: Record<string, string>;
+  source: SourceId;
+  available_sources?: SourceId[];
+  sources_used?: Record<string, SourceId>;
   tags?: string[];
 }
 
@@ -56,9 +66,9 @@ export interface SleepRecord {
   restless_moments: number | null;
   readiness_score?: number | null;
   temp_deviation_c?: number | null;
-  available_sources?: string[];
+  available_sources?: SourceId[];
   tags?: string[];
-  source: string;
+  source: SourceId;
 }
 
 export interface CorrelationRow {
@@ -114,7 +124,7 @@ export interface ActivityTrack {
 export interface ActivitySummary {
   id: number;
   external_id: string | null;
-  source: string;
+  source: SourceId;
   device_name: string;
   device_type: string;
   name: string;
@@ -156,7 +166,7 @@ export interface ProviderStatus {
   last_sync_at: string | null;
 }
 
-export type SourcePriorities = Record<string, string[]>;
+export type SourcePriorities = Record<string, SourceId[]>;
 
 export interface ActivityDetail extends ActivitySummary {
   tracks: ActivityTrack[];

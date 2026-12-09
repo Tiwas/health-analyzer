@@ -11,7 +11,7 @@ import httpx
 from starlette.concurrency import run_in_threadpool
 
 from ..config import settings
-from ..db import get_conn
+from ..db import get_conn, replace_own_activity_tracks, upsert_activity
 from .parsers import parse_fit_bytes
 from .priority import detect_and_resolve_overlaps, normalize_utc_iso
 
@@ -529,97 +529,33 @@ class GarminPersonalApiService:
         device_type = (parsed_fit or {}).get("device_type") or ("alpha" if "alpha" in str(device_name).lower() else "watch")
 
         with get_conn() as conn:
-            existing = conn.execute("SELECT id FROM activities WHERE external_id = ?", (ext_id,)).fetchone()
-            if existing:
-                act_id = existing["id"]
-                has_retained_tracks = bool(
-                    conn.execute("SELECT 1 FROM activity_tracks WHERE activity_id = ? LIMIT 1", (act_id,)).fetchone()
-                )
-                has_gps = 1 if (tracks or has_retained_tracks) else 0
-                conn.execute(
-                    """
-                    UPDATE activities SET
-                        name = ?, activity_type = ?, start_time = ?, start_time_estimated = ?,
-                        duration_sec = ?, moving_duration_sec = ?, distance_m = ?, elevation_gain_m = ?,
-                        elevation_loss_m = ?, avg_speed_mps = ?, max_speed_mps = ?,
-                        avg_hr = ?, max_hr = ?, calories = ?, has_gps = ?
-                    WHERE id = ?
-                    """,
-                    (
-                        name,
-                        act_type,
-                        start_time,
-                        1 if start_estimated else 0,
-                        float(item.get("duration") or 0),
-                        float(item.get("movingDuration") or item.get("duration") or 0),
-                        float(item.get("distance") or 0),
-                        float(item.get("elevationGain") or 0),
-                        float(item.get("elevationLoss") or 0),
-                        float(item.get("averageSpeed") or 0),
-                        float(item.get("maxSpeed") or 0),
-                        item.get("averageHR"),
-                        item.get("maxHR"),
-                        item.get("calories"),
-                        has_gps,
-                        act_id,
-                    ),
-                )
-            else:
-                cur = conn.execute(
-                    """
-                    INSERT INTO activities (
-                        external_id, source, device_name, device_type, name, activity_type,
-                        start_time, start_time_estimated, duration_sec, moving_duration_sec, distance_m,
-                        elevation_gain_m, elevation_loss_m, avg_speed_mps, max_speed_mps,
-                        avg_hr, max_hr, calories, avg_cadence, avg_power,
-                        training_effect_aerobic, training_effect_anaerobic, has_gps, raw_metadata_json
-                    ) VALUES (?, 'garmin_api', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        ext_id,
-                        str(device_name),
-                        device_type,
-                        name,
-                        act_type,
-                        start_time,
-                        1 if start_estimated else 0,
-                        float(item.get("duration") or 0),
-                        float(item.get("movingDuration") or item.get("duration") or 0),
-                        float(item.get("distance") or 0),
-                        float(item.get("elevationGain") or 0),
-                        float(item.get("elevationLoss") or 0),
-                        float(item.get("averageSpeed") or 0),
-                        float(item.get("maxSpeed") or 0),
-                        item.get("averageHR"),
-                        item.get("maxHR"),
-                        item.get("calories"),
-                        item.get("averageRunningCadenceInStepsPerMinute"),
-                        item.get("avgPower"),
-                        item.get("aerobicTrainingEffect"),
-                        item.get("anaerobicTrainingEffect"),
-                        1 if tracks else 0,
-                        json.dumps(item),
-                    ),
-                )
-                act_id = cur.lastrowid
-
+            act_id = upsert_activity(
+                conn,
+                external_id=ext_id,
+                source="garmin_api",
+                device_name=str(device_name),
+                device_type=device_type,
+                name=name,
+                activity_type=act_type,
+                start_time=start_time,
+                start_time_estimated=start_estimated,
+                duration_sec=float(item.get("duration") or 0),
+                moving_duration_sec=float(item.get("movingDuration") or item.get("duration") or 0),
+                distance_m=float(item.get("distance") or 0),
+                elevation_gain_m=float(item.get("elevationGain") or 0),
+                elevation_loss_m=float(item.get("elevationLoss") or 0),
+                avg_speed_mps=float(item.get("averageSpeed") or 0),
+                max_speed_mps=float(item.get("maxSpeed") or 0),
+                avg_hr=item.get("averageHR"),
+                max_hr=item.get("maxHR"),
+                calories=item.get("calories"),
+                avg_cadence=item.get("averageRunningCadenceInStepsPerMinute"),
+                avg_power=item.get("avgPower"),
+                training_effect_aerobic=item.get("aerobicTrainingEffect"),
+                training_effect_anaerobic=item.get("anaerobicTrainingEffect"),
+                has_gps=bool(tracks),
+                raw_metadata=item,
+            )
             if tracks:
-                conn.execute("DELETE FROM activity_tracks WHERE activity_id = ? AND merged_from_activity_id IS NULL", (act_id,))
-                for trk in tracks:
-                    conn.execute(
-                        """
-                        INSERT INTO activity_tracks (
-                            activity_id, track_name, track_role, color, points_json, waypoints_json, stats_json
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            act_id,
-                            trk["track_name"],
-                            trk["track_role"],
-                            trk["color"],
-                            json.dumps(trk["points"]),
-                            json.dumps(trk.get("waypoints", [])),
-                            json.dumps(trk.get("stats", {})),
-                        ),
-                    )
+                replace_own_activity_tracks(conn, act_id, tracks)
         return warnings

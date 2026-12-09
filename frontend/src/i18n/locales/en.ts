@@ -11,6 +11,7 @@ export const en = {
     errorPrefix: 'Error: {{error}}',
     geolocationUnsupported: 'Geolocation is not supported in this browser.',
     geolocationFailed: 'Failed to retrieve location.',
+    loading: 'Loading...',
   },
   sources: {
     oura: 'Oura Ring',

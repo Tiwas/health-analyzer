@@ -39,6 +39,68 @@ def _iso(dt: datetime | None) -> str | None:
     return dt.isoformat()
 
 
+def _build_activity_summary(
+    *,
+    name: str,
+    activity_type: str,
+    device_name: str,
+    device_type: str,
+    start_time: str | None,
+    filename: str,
+    tracks: list[dict[str, Any]],
+    primary_stats: dict[str, Any] | None = None,
+    duration_sec: float | None = None,
+    moving_duration_sec: float | None = None,
+    distance_m: float | None = None,
+    elevation_gain_m: float | None = None,
+    elevation_loss_m: float | None = None,
+    avg_speed_mps: float | None = None,
+    max_speed_mps: float | None = None,
+    avg_hr: int | None = None,
+    max_hr: int | None = None,
+    calories: int | None = None,
+    avg_cadence: float | None = None,
+    avg_power: float | None = None,
+    training_effect_aerobic: float | None = None,
+    training_effect_anaerobic: float | None = None,
+    raw_metadata: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Assemble standardized activity summary dictionary shared by all file parsers."""
+    st = primary_stats or {}
+    estimated = not bool(start_time)
+    if estimated:
+        logger.warning("Fant ingen starttid i %s – bruker estimert nåtid.", filename)
+        resolved_start = datetime.now(timezone.utc).isoformat()
+    else:
+        resolved_start = str(start_time)
+
+    return {
+        "name": name,
+        "activity_type": activity_type,
+        "device_name": device_name,
+        "device_type": device_type,
+        "start_time": resolved_start,
+        "start_time_estimated": estimated,
+        "duration_sec": float(duration_sec if duration_sec is not None else st.get("duration_sec", 0.0)),
+        "moving_duration_sec": float(moving_duration_sec if moving_duration_sec is not None else st.get("moving_duration_sec", 0.0)),
+        "distance_m": float(distance_m if distance_m is not None else st.get("distance_m", 0.0)),
+        "elevation_gain_m": float(elevation_gain_m if elevation_gain_m is not None else st.get("elevation_gain_m", 0.0)),
+        "elevation_loss_m": float(elevation_loss_m if elevation_loss_m is not None else st.get("elevation_loss_m", 0.0)),
+        "avg_speed_mps": float(avg_speed_mps if avg_speed_mps is not None else st.get("avg_speed_mps", 0.0)),
+        "max_speed_mps": float(max_speed_mps if max_speed_mps is not None else st.get("max_speed_mps", 0.0)),
+        "avg_hr": avg_hr if avg_hr is not None else st.get("avg_hr"),
+        "max_hr": max_hr if max_hr is not None else st.get("max_hr"),
+        "calories": calories,
+        "avg_cadence": avg_cadence if avg_cadence is not None else st.get("avg_cadence"),
+        "avg_power": avg_power if avg_power is not None else st.get("avg_power"),
+        "training_effect_aerobic": training_effect_aerobic,
+        "training_effect_anaerobic": training_effect_anaerobic,
+        "has_gps": bool(tracks),
+        "tracks": tracks,
+        "raw_metadata": raw_metadata or {},
+    }
+
+
 def _detect_device_type(device_name: str, track_roles: list[str], name: str = "") -> str:
     lowered = f"{device_name} {name}".lower()
     if any(k in lowered for k in ("alpha", "astro", "t5", "tt15", "t20", "tt25", "dog", "hund", "jakt")):
@@ -235,32 +297,17 @@ def parse_gpx_bytes(raw: bytes, filename: str = "upload.gpx") -> dict[str, Any]:
     act_name = gpx.name or (tracks_out[0]["track_name"] if tracks_out else Path(filename).stem)
     device_type = _detect_device_type(creator, roles, act_name)
     act_type = "hunting_dog_track" if (device_type == "alpha" or len(tracks_out) > 1) else "hiking"
-    start_estimated = not bool(start_time)
-    if start_estimated:
-        logger.warning("Fant ingen starttid i %s – bruker estimert nåtid.", filename)
-        start_time = datetime.now(timezone.utc).isoformat()
 
-    return {
-        "name": act_name,
-        "activity_type": act_type,
-        "device_name": creator or ("Garmin Alpha GPX" if device_type == "alpha" else "GPX Device"),
-        "device_type": device_type,
-        "start_time": start_time,
-        "start_time_estimated": start_estimated,
-        "duration_sec": primary.get("duration_sec", 0.0),
-        "moving_duration_sec": primary.get("moving_duration_sec", 0.0),
-        "distance_m": primary.get("distance_m", 0.0),
-        "elevation_gain_m": primary.get("elevation_gain_m", 0.0),
-        "elevation_loss_m": primary.get("elevation_loss_m", 0.0),
-        "avg_speed_mps": primary.get("avg_speed_mps", 0.0),
-        "max_speed_mps": primary.get("max_speed_mps", 0.0),
-        "avg_hr": primary.get("avg_hr"),
-        "max_hr": primary.get("max_hr"),
-        "avg_cadence": primary.get("avg_cadence"),
-        "avg_power": primary.get("avg_power"),
-        "has_gps": bool(tracks_out),
-        "tracks": tracks_out,
-    }
+    return _build_activity_summary(
+        name=act_name,
+        activity_type=act_type,
+        device_name=creator or ("Garmin Alpha GPX" if device_type == "alpha" else "GPX Device"),
+        device_type=device_type,
+        start_time=start_time,
+        filename=filename,
+        tracks=tracks_out,
+        primary_stats=primary,
+    )
 
 
 def _read_zip_entry_bounded(zf: zipfile.ZipFile, name: str, max_bytes: int) -> bytes:
@@ -362,36 +409,30 @@ def parse_fit_bytes(raw: bytes, filename: str = "upload.fit") -> dict[str, Any]:
         })
 
     raw_start = session_meta.get("start_time") or (enriched[0]["time"] if enriched and enriched[0].get("time") else None)
-    start_estimated = not bool(raw_start)
-    if start_estimated:
-        logger.warning("Fant ingen starttid i %s – bruker estimert nåtid.", filename)
-        raw_start = datetime.now(timezone.utc).isoformat()
 
-    return {
-        "name": act_name,
-        "activity_type": sport,
-        "device_name": device_name,
-        "device_type": device_type,
-        "start_time": raw_start,
-        "start_time_estimated": start_estimated,
-        "duration_sec": float(session_meta.get("total_elapsed_time") or stats.get("duration_sec") or 0.0),
-        "moving_duration_sec": float(session_meta.get("total_timer_time") or stats.get("moving_duration_sec") or 0.0),
-        "distance_m": float(session_meta.get("total_distance") or stats.get("distance_m") or 0.0),
-        "elevation_gain_m": float(session_meta.get("total_ascent") or stats.get("elevation_gain_m") or 0.0),
-        "elevation_loss_m": float(session_meta.get("total_descent") or stats.get("elevation_loss_m") or 0.0),
-        "avg_speed_mps": float(session_meta.get("avg_speed") or stats.get("avg_speed_mps") or 0.0),
-        "max_speed_mps": float(session_meta.get("max_speed") or stats.get("max_speed_mps") or 0.0),
-        "avg_hr": session_meta.get("avg_heart_rate") or stats.get("avg_hr"),
-        "max_hr": session_meta.get("max_heart_rate") or stats.get("max_hr"),
-        "calories": session_meta.get("total_calories"),
-        "avg_cadence": stats.get("avg_cadence"),
-        "avg_power": stats.get("avg_power"),
-        "training_effect_aerobic": session_meta.get("total_training_effect"),
-        "training_effect_anaerobic": session_meta.get("total_anaerobic_training_effect"),
-        "has_gps": bool(enriched),
-        "tracks": tracks,
-        "raw_metadata": session_meta,
-    }
+    return _build_activity_summary(
+        name=act_name,
+        activity_type=sport,
+        device_name=device_name,
+        device_type=device_type,
+        start_time=raw_start,
+        filename=filename,
+        tracks=tracks,
+        primary_stats=stats,
+        duration_sec=float(session_meta.get("total_elapsed_time") or stats.get("duration_sec") or 0.0),
+        moving_duration_sec=float(session_meta.get("total_timer_time") or stats.get("moving_duration_sec") or 0.0),
+        distance_m=float(session_meta.get("total_distance") or stats.get("distance_m") or 0.0),
+        elevation_gain_m=float(session_meta.get("total_ascent") or stats.get("elevation_gain_m") or 0.0),
+        elevation_loss_m=float(session_meta.get("total_descent") or stats.get("elevation_loss_m") or 0.0),
+        avg_speed_mps=float(session_meta.get("avg_speed") or stats.get("avg_speed_mps") or 0.0),
+        max_speed_mps=float(session_meta.get("max_speed") or stats.get("max_speed_mps") or 0.0),
+        avg_hr=session_meta.get("avg_heart_rate"),
+        max_hr=session_meta.get("max_heart_rate"),
+        calories=session_meta.get("total_calories"),
+        training_effect_aerobic=session_meta.get("total_training_effect"),
+        training_effect_anaerobic=session_meta.get("total_anaerobic_training_effect"),
+        raw_metadata=session_meta,
+    )
 
 
 def _local_tag(el: ET.Element) -> str:
@@ -667,27 +708,17 @@ def _parse_kml_document(raw: bytes, filename: str = "upload.kml") -> tuple[dict[
         orphan_waypoints = []
 
     primary = tracks_out[0]["stats"] if tracks_out else {}
-    start_estimated = earliest_time is None
-    if start_estimated:
-        logger.warning("Fant ingen starttid i %s – bruker estimert nåtid.", filename)
     return (
-        {
-            "name": Path(filename).stem,
-            "activity_type": "hunting_dog_track" if len(tracks_out) > 1 else "hiking",
-            "device_name": "Garmin Explore KML",
-            "device_type": "alpha" if len(tracks_out) > 1 else "handheld",
-            "start_time": (earliest_time or datetime.now(timezone.utc)).isoformat(),
-            "start_time_estimated": start_estimated,
-            "duration_sec": primary.get("duration_sec", 0.0),
-            "moving_duration_sec": primary.get("moving_duration_sec", 0.0),
-            "distance_m": primary.get("distance_m", 0.0),
-            "elevation_gain_m": primary.get("elevation_gain_m", 0.0),
-            "elevation_loss_m": primary.get("elevation_loss_m", 0.0),
-            "avg_speed_mps": primary.get("avg_speed_mps", 0.0),
-            "max_speed_mps": primary.get("max_speed_mps", 0.0),
-            "has_gps": bool(tracks_out),
-            "tracks": tracks_out,
-        },
+        _build_activity_summary(
+            name=Path(filename).stem,
+            activity_type="hunting_dog_track" if len(tracks_out) > 1 else "hiking",
+            device_name="Garmin Explore KML",
+            device_type="alpha" if len(tracks_out) > 1 else "handheld",
+            start_time=earliest_time.isoformat() if earliest_time is not None else None,
+            filename=filename,
+            tracks=tracks_out,
+            primary_stats=primary,
+        ),
         orphan_waypoints,
     )
 
@@ -742,26 +773,16 @@ def parse_kmz_bytes(raw: bytes, filename: str = "upload.kmz") -> dict[str, Any]:
         all_tracks[0]["waypoints"].extend(all_orphan_waypoints)
 
     primary = all_tracks[0]["stats"] if all_tracks else {}
-    start_estimated = earliest_start is None
-    if start_estimated:
-        logger.warning("Fant ingen starttid i %s – bruker estimert nåtid.", filename)
-    return {
-        "name": Path(filename).stem,
-        "activity_type": "hunting_dog_track" if len(all_tracks) > 1 else "hiking",
-        "device_name": "Garmin Explore KMZ",
-        "device_type": "alpha" if len(all_tracks) > 1 else "handheld",
-        "start_time": (earliest_start or datetime.now(timezone.utc)).isoformat(),
-        "start_time_estimated": start_estimated,
-        "duration_sec": primary.get("duration_sec", 0.0),
-        "moving_duration_sec": primary.get("moving_duration_sec", 0.0),
-        "distance_m": primary.get("distance_m", 0.0),
-        "elevation_gain_m": primary.get("elevation_gain_m", 0.0),
-        "elevation_loss_m": primary.get("elevation_loss_m", 0.0),
-        "avg_speed_mps": primary.get("avg_speed_mps", 0.0),
-        "max_speed_mps": primary.get("max_speed_mps", 0.0),
-        "has_gps": bool(all_tracks),
-        "tracks": all_tracks,
-    }
+    return _build_activity_summary(
+        name=Path(filename).stem,
+        activity_type="hunting_dog_track" if len(all_tracks) > 1 else "hiking",
+        device_name="Garmin Explore KMZ",
+        device_type="alpha" if len(all_tracks) > 1 else "handheld",
+        start_time=earliest_start.isoformat() if earliest_start is not None else None,
+        filename=filename,
+        tracks=all_tracks,
+        primary_stats=primary,
+    )
 
 
 def parse_tcx_bytes(raw: bytes, filename: str = "upload.tcx") -> dict[str, Any]:
@@ -826,31 +847,16 @@ def parse_tcx_bytes(raw: bytes, filename: str = "upload.tcx") -> dict[str, Any]:
             "stats": stats,
         })
 
-    start_estimated = not bool(start_time)
-    if start_estimated:
-        logger.warning("Fant ingen starttid i %s – bruker estimert nåtid.", filename)
-        start_time = datetime.now(timezone.utc).isoformat()
-
-    return {
-        "name": act_name,
-        "activity_type": sport,
-        "device_name": "TCX Device",
-        "device_type": "watch",
-        "start_time": start_time,
-        "start_time_estimated": start_estimated,
-        "duration_sec": stats.get("duration_sec", 0.0),
-        "moving_duration_sec": stats.get("moving_duration_sec", 0.0),
-        "distance_m": stats.get("distance_m", 0.0),
-        "elevation_gain_m": stats.get("elevation_gain_m", 0.0),
-        "elevation_loss_m": stats.get("elevation_loss_m", 0.0),
-        "avg_speed_mps": stats.get("avg_speed_mps", 0.0),
-        "max_speed_mps": stats.get("max_speed_mps", 0.0),
-        "avg_hr": stats.get("avg_hr"),
-        "max_hr": stats.get("max_hr"),
-        "avg_cadence": stats.get("avg_cadence"),
-        "has_gps": bool(enriched),
-        "tracks": tracks,
-    }
+    return _build_activity_summary(
+        name=act_name,
+        activity_type=sport,
+        device_name="TCX Device",
+        device_type="watch",
+        start_time=start_time,
+        filename=filename,
+        tracks=tracks,
+        primary_stats=stats,
+    )
 
 
 def parse_activity_file(raw: bytes, filename: str) -> dict[str, Any]:

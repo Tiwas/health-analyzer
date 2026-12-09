@@ -36,7 +36,8 @@ import type {
   SegmentMode,
   SystemStatus,
 } from '../types/garmin';
-import { formatDistance, formatDuration, haversineMeters } from '../utils/format';
+import { formatDistance, formatDuration } from '../utils/format';
+import { haversineMeters } from '../utils/geo';
 import { getBrowserGeolocationEnabled, getBrowserPosition } from '../utils/locationPref';
 import { buildMapStyle, MAP_LAYERS, type MapLayerKey } from '../utils/mapStyles';
 

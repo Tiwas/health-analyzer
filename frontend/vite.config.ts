@@ -45,6 +45,16 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [react(), portLoggerPlugin(appName, port, apiTarget)],
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks: {
+            'vendor-maplibre': ['maplibre-gl'],
+            'vendor-recharts': ['recharts'],
+          },
+        },
+      },
+    },
     server: {
       port,
       strictPort: false,
