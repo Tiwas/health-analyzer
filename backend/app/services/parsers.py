@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import math
 import zipfile
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -351,66 +352,270 @@ def parse_fit_bytes(raw: bytes, filename: str = "upload.fit") -> dict[str, Any]:
     }
 
 
+def _local_tag(el: ET.Element) -> str:
+    return el.tag.split("}")[-1].lower()
+
+
+def _parse_kml_coords_points(coord_text: str) -> list[dict[str, Any]]:
+    pts: list[dict[str, Any]] = []
+    for token in coord_text.strip().split():
+        parts = token.split(",")
+        if len(parts) >= 2:
+            pts.append({
+                "lon": float(parts[0]),
+                "lat": float(parts[1]),
+                "ele_raw": float(parts[2]) if len(parts) > 2 else None,
+                "ele_corrected": None,
+                "time": None,
+                "speed_mps": None,
+                "hr": None,
+                "cadence": None,
+                "power": None,
+            })
+    return pts
+
+
+def _parse_kml_gx_track_points(track_el: ET.Element) -> list[dict[str, Any]]:
+    whens = [(c.text or "").strip() for c in track_el if _local_tag(c) == "when"]
+    coords = [(c.text or "").strip() for c in track_el if _local_tag(c) == "coord"]
+    pts: list[dict[str, Any]] = []
+    for i, coord_str in enumerate(coords):
+        parts = coord_str.split()
+        if len(parts) < 2:
+            continue
+        t_str: str | None = None
+        if i < len(whens) and whens[i]:
+            try:
+                t_str = datetime.fromisoformat(whens[i].replace("Z", "+00:00")).isoformat()
+            except ValueError:
+                t_str = None
+        pts.append({
+            "lon": float(parts[0]),
+            "lat": float(parts[1]),
+            "ele_raw": float(parts[2]) if len(parts) > 2 else None,
+            "ele_corrected": None,
+            "time": t_str,
+            "speed_mps": None,
+            "hr": None,
+            "cadence": None,
+            "power": None,
+        })
+    return pts
+
+
+def _parse_iso_time(raw_ts: str | None) -> str | None:
+    if not raw_ts or not raw_ts.strip():
+        return None
+    try:
+        return datetime.fromisoformat(raw_ts.strip().replace("Z", "+00:00")).isoformat()
+    except ValueError:
+        return None
+
+
+def _parse_kml_point_placemark(pm: ET.Element) -> dict[str, Any] | None:
+    point_el = next((c for c in pm.iter() if _local_tag(c) == "point"), None)
+    if point_el is None:
+        return None
+    coord_el = next((c for c in point_el.iter() if _local_tag(c) == "coordinates"), None)
+    if coord_el is None or not coord_el.text:
+        return None
+    parts = coord_el.text.strip().split(",")
+    if len(parts) < 2:
+        return None
+
+    name_el = next((c for c in pm if _local_tag(c) == "name"), None)
+    raw_pm_name = (name_el.text or "").strip() if name_el is not None else ""
+    style_el = next((c for c in pm if _local_tag(c) == "styleurl"), None)
+    style_str = (style_el.text or "").lower() if style_el is not None else ""
+    ts_el = next((c for c in pm.iter() if _local_tag(c) == "when"), None)
+    ts_str = _parse_iso_time(ts_el.text if ts_el is not None else None)
+    desc_el = next((c for c in pm if _local_tag(c) == "description"), None)
+    desc_str = (desc_el.text or "").strip() if desc_el is not None else None
+
+    ele: float | None = float(parts[2]) if len(parts) > 2 else None
+    if ele is None:
+        for d in pm.iter():
+            if _local_tag(d) == "data" and (d.attrib.get("name") or "").lower() == "elevation":
+                val_el = next((v for v in d if _local_tag(v) == "value"), None)
+                if val_el is not None and val_el.text:
+                    try:
+                        ele = float(val_el.text.strip().split()[0])
+                    except ValueError:
+                        pass
+
+    lower_name = raw_pm_name.lower()
+    if "dog" in style_str or any(k in lower_name for k in ("dog", "hund", "stand", "los", "bjeff", "bark", "treed")):
+        sym = "dog"
+    elif not raw_pm_name or lower_name in ("veipunkt", "waypoint", "point", "track point", "trackpoint"):
+        sym = "trackpoint"
+    else:
+        sym = "pin"
+
+    return {
+        "lon": float(parts[0]),
+        "lat": float(parts[1]),
+        "ele": ele,
+        "name": raw_pm_name or "Veipunkt",
+        "symbol": sym,
+        "time": ts_str,
+        **({"description": desc_str} if desc_str else {}),
+        "_consumed": False,
+    }
+
+
+def _collect_kml_placemark_groups(root: ET.Element) -> list[list[ET.Element]]:
+    """Group Placemarks by enclosing Folder so Explore folder trackpoints match their LineString."""
+    groups: list[list[ET.Element]] = []
+    root_pms: list[ET.Element] = []
+
+    def walk(el: ET.Element, in_folder: bool) -> None:
+        tag = _local_tag(el)
+        if tag == "folder":
+            folder_pms = [c for c in el if _local_tag(c) == "placemark"]
+            if folder_pms:
+                groups.append(folder_pms)
+            for c in el:
+                if _local_tag(c) != "placemark":
+                    walk(c, True)
+            return
+        if tag == "placemark":
+            if not in_folder:
+                root_pms.append(el)
+            return
+        for c in el:
+            walk(c, in_folder)
+
+    walk(root, False)
+    if root_pms:
+        groups.append(root_pms)
+    return groups
+
+
 def parse_kml_bytes(raw: bytes, filename: str = "upload.kml") -> dict[str, Any]:
     root = ET.fromstring(raw.decode("utf-8", errors="replace"))
     tracks_out: list[dict[str, Any]] = []
-    waypoints_out: list[dict[str, Any]] = []
+    orphan_waypoints: list[dict[str, Any]] = []
+    earliest_time: datetime | None = None
 
-    for idx, pm in enumerate(root.iter()):
-        if not pm.tag.lower().endswith("placemark"):
-            continue
-        name_el = next((c for c in pm if c.tag.lower().endswith("name")), None)
-        pm_name = (name_el.text or "").strip() if name_el is not None else f"Spor {len(tracks_out) + 1}"
+    for pm_group in _collect_kml_placemark_groups(root):
+        point_items: list[dict[str, Any]] = []
+        track_pms: list[ET.Element] = []
 
-        # Point -> Waypoint
-        point_el = next((c for c in pm.iter() if c.tag.lower().endswith("point")), None)
-        if point_el is not None:
-            coord_el = next((c for c in point_el.iter() if c.tag.lower().endswith("coordinates")), None)
-            if coord_el is not None and coord_el.text:
-                parts = coord_el.text.strip().split(",")
-                if len(parts) >= 2:
-                    waypoints_out.append({
-                        "lon": float(parts[0]),
-                        "lat": float(parts[1]),
-                        "ele": float(parts[2]) if len(parts) > 2 else None,
-                        "name": pm_name or "Veipunkt",
-                        "symbol": "pin",
-                    })
+        for pm in pm_group:
+            has_track = any(_local_tag(c) in ("linestring", "track") for c in pm.iter())
+            if has_track:
+                track_pms.append(pm)
+            pt_item = _parse_kml_point_placemark(pm)
+            if pt_item is not None:
+                point_items.append(pt_item)
 
-        # LineString -> Track
-        line_el = next((c for c in pm.iter() if c.tag.lower().endswith("linestring")), None)
-        if line_el is not None:
-            coord_el = next((c for c in line_el.iter() if c.tag.lower().endswith("coordinates")), None)
-            if coord_el is not None and coord_el.text:
-                pts: list[dict[str, Any]] = []
-                for token in coord_el.text.strip().split():
-                    parts = token.split(",")
-                    if len(parts) >= 2:
-                        pts.append({
-                            "lon": float(parts[0]),
-                            "lat": float(parts[1]),
-                            "ele_raw": float(parts[2]) if len(parts) > 2 else None,
-                            "ele_corrected": None,
-                            "time": None,
-                            "speed_mps": None,
-                            "hr": None,
-                            "cadence": None,
-                            "power": None,
-                        })
+        # Index timestamped Point Placemarks in this group to enrich LineString points
+        timed_points = [p for p in point_items if p.get("time")]
+        coord_queues: dict[tuple[float, float], deque[dict[str, Any]]] = {}
+        for item in timed_points:
+            key = (round(item["lon"], 6), round(item["lat"], 6))
+            coord_queues.setdefault(key, deque()).append(item)
+
+        group_tracks_start = len(tracks_out)
+        for pm in track_pms:
+            name_el = next((c for c in pm if _local_tag(c) == "name"), None)
+            pm_name = (name_el.text or "").strip() if name_el is not None else f"Spor {len(tracks_out) + 1}"
+
+            pm_point_lists: list[list[dict[str, Any]]] = []
+            for line_el in (c for c in pm.iter() if _local_tag(c) == "linestring"):
+                coord_el = next((c for c in line_el.iter() if _local_tag(c) == "coordinates"), None)
+                if coord_el is not None and coord_el.text:
+                    pts = _parse_kml_coords_points(coord_el.text)
+                    if pts:
+                        for i, pt in enumerate(pts):
+                            key = (round(pt["lon"], 6), round(pt["lat"], 6))
+                            q = coord_queues.get(key)
+                            matched: dict[str, Any] | None = q.popleft() if q else None
+                            if (
+                                matched is None
+                                and len(pts) == len(timed_points)
+                                and not timed_points[i]["_consumed"]
+                                and haversine_m(pt["lat"], pt["lon"], timed_points[i]["lat"], timed_points[i]["lon"]) < 20.0
+                            ):
+                                matched = timed_points[i]
+                            if matched is not None:
+                                pt["time"] = matched["time"]
+                                if pt.get("ele_raw") is None and matched.get("ele") is not None:
+                                    pt["ele_raw"] = matched["ele"]
+                                matched["_consumed"] = True
+                        pm_point_lists.append(pts)
+
+            for gx_el in (c for c in pm.iter() if _local_tag(c) == "track"):
+                pts = _parse_kml_gx_track_points(gx_el)
                 if pts:
-                    t_idx = len(tracks_out)
-                    enriched, stats = _enrich_points(pts)
-                    tracks_out.append({
-                        "track_name": pm_name,
-                        "track_role": _detect_track_role(pm_name, t_idx),
-                        "color": TRACK_PALETTE[t_idx % len(TRACK_PALETTE)],
-                        "points": enriched,
-                        "waypoints": [],
-                        "stats": stats,
-                    })
+                    pm_point_lists.append(pts)
 
-    if tracks_out and waypoints_out:
-        tracks_out[0]["waypoints"] = waypoints_out
+            for seg_idx, pts in enumerate(pm_point_lists):
+                for pt in pts:
+                    if pt.get("time"):
+                        dt = datetime.fromisoformat(pt["time"])
+                        if earliest_time is None or dt < earliest_time:
+                            earliest_time = dt
+                t_idx = len(tracks_out)
+                seg_name = pm_name if len(pm_point_lists) == 1 else f"{pm_name} ({seg_idx + 1})"
+                enriched, stats = _enrich_points(pts)
+                tracks_out.append({
+                    "track_name": seg_name,
+                    "track_role": _detect_track_role(seg_name, t_idx),
+                    "color": TRACK_PALETTE[t_idx % len(TRACK_PALETTE)],
+                    "points": enriched,
+                    "waypoints": [],
+                    "stats": stats,
+                })
+
+        # Fallback: folder has only timestamped Point Placemarks and no LineString/gx:Track
+        if len(tracks_out) == group_tracks_start and len(timed_points) >= 2:
+            ordered = sorted(timed_points, key=lambda p: p["time"])
+            pts = []
+            for p in ordered:
+                p["_consumed"] = True
+                pts.append({
+                    "lon": p["lon"],
+                    "lat": p["lat"],
+                    "ele_raw": p["ele"],
+                    "ele_corrected": None,
+                    "time": p["time"],
+                    "speed_mps": None,
+                    "hr": None,
+                    "cadence": None,
+                    "power": None,
+                })
+            for pt in pts:
+                dt = datetime.fromisoformat(pt["time"])
+                if earliest_time is None or dt < earliest_time:
+                    earliest_time = dt
+            t_idx = len(tracks_out)
+            named_fallback = next((p["name"] for p in ordered if p["symbol"] != "trackpoint"), f"Spor {t_idx + 1}")
+            enriched, stats = _enrich_points(pts)
+            tracks_out.append({
+                "track_name": named_fallback,
+                "track_role": _detect_track_role(named_fallback, t_idx),
+                "color": TRACK_PALETTE[t_idx % len(TRACK_PALETTE)],
+                "points": enriched,
+                "waypoints": [],
+                "stats": stats,
+            })
+
+        group_wpts: list[dict[str, Any]] = []
+        for item in point_items:
+            # Omit generic unnamed trackpoints already merged onto a LineString track
+            if item["_consumed"] and item["symbol"] == "trackpoint":
+                continue
+            wpt = {k: v for k, v in item.items() if k != "_consumed"}
+            group_wpts.append(wpt)
+
+        if len(tracks_out) > group_tracks_start:
+            tracks_out[group_tracks_start]["waypoints"].extend(group_wpts)
+        else:
+            orphan_waypoints.extend(group_wpts)
+
+    if tracks_out and orphan_waypoints:
+        tracks_out[0]["waypoints"].extend(orphan_waypoints)
 
     primary = tracks_out[0]["stats"] if tracks_out else {}
     return {
@@ -418,7 +623,7 @@ def parse_kml_bytes(raw: bytes, filename: str = "upload.kml") -> dict[str, Any]:
         "activity_type": "hunting_dog_track" if len(tracks_out) > 1 else "hiking",
         "device_name": "Garmin Explore KML",
         "device_type": "alpha" if len(tracks_out) > 1 else "handheld",
-        "start_time": datetime.now(timezone.utc).isoformat(),
+        "start_time": (earliest_time or datetime.now(timezone.utc)).isoformat(),
         "duration_sec": primary.get("duration_sec", 0.0),
         "moving_duration_sec": primary.get("moving_duration_sec", 0.0),
         "distance_m": primary.get("distance_m", 0.0),
@@ -428,6 +633,58 @@ def parse_kml_bytes(raw: bytes, filename: str = "upload.kml") -> dict[str, Any]:
         "max_speed_mps": primary.get("max_speed_mps", 0.0),
         "has_gps": bool(tracks_out),
         "tracks": tracks_out,
+    }
+
+
+def parse_kmz_bytes(raw: bytes, filename: str = "upload.kmz") -> dict[str, Any]:
+    """Parse a KMZ archive (ZIP containing one or more KML documents such as Garmin Explore exports)."""
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        kml_names = sorted(
+            (n for n in zf.namelist() if n.lower().endswith(".kml") and not n.startswith("__MACOSX/")),
+            key=lambda n: (0 if Path(n).name.lower() == "doc.kml" else 1, n),
+        )
+        if not kml_names:
+            raise ValueError(f"Fant ingen KML-fil inni {filename}.")
+
+        all_tracks: list[dict[str, Any]] = []
+        all_waypoints: list[dict[str, Any]] = []
+        earliest_start: datetime | None = None
+
+        for kml_name in kml_names:
+            parsed = parse_kml_bytes(zf.read(kml_name), filename=filename)
+            if parsed["tracks"]:
+                for tr in parsed["tracks"]:
+                    t_idx = len(all_tracks)
+                    tr["color"] = TRACK_PALETTE[t_idx % len(TRACK_PALETTE)]
+                    tr["track_role"] = _detect_track_role(tr["track_name"], t_idx)
+                    all_tracks.append(tr)
+            if parsed.get("start_time"):
+                try:
+                    dt = datetime.fromisoformat(parsed["start_time"].replace("Z", "+00:00"))
+                    if earliest_start is None or dt < earliest_start:
+                        earliest_start = dt
+                except ValueError:
+                    pass
+
+    if all_tracks and all_waypoints:
+        all_tracks[0]["waypoints"] = all_waypoints
+
+    primary = all_tracks[0]["stats"] if all_tracks else {}
+    return {
+        "name": Path(filename).stem,
+        "activity_type": "hunting_dog_track" if len(all_tracks) > 1 else "hiking",
+        "device_name": "Garmin Explore KMZ",
+        "device_type": "alpha" if len(all_tracks) > 1 else "handheld",
+        "start_time": (earliest_start or datetime.now(timezone.utc)).isoformat(),
+        "duration_sec": primary.get("duration_sec", 0.0),
+        "moving_duration_sec": primary.get("moving_duration_sec", 0.0),
+        "distance_m": primary.get("distance_m", 0.0),
+        "elevation_gain_m": primary.get("elevation_gain_m", 0.0),
+        "elevation_loss_m": primary.get("elevation_loss_m", 0.0),
+        "avg_speed_mps": primary.get("avg_speed_mps", 0.0),
+        "max_speed_mps": primary.get("max_speed_mps", 0.0),
+        "has_gps": bool(all_tracks),
+        "tracks": all_tracks,
     }
 
 
@@ -522,6 +779,8 @@ def parse_activity_file(raw: bytes, filename: str) -> dict[str, Any]:
         return parse_fit_bytes(raw, filename)
     if lower.endswith(".kml"):
         return parse_kml_bytes(raw, filename)
+    if lower.endswith(".kmz"):
+        return parse_kmz_bytes(raw, filename)
     if lower.endswith(".tcx"):
         return parse_tcx_bytes(raw, filename)
-    raise ValueError(f"Ikke støttet filformat for {filename}. Bruk .gpx, .fit, .tcx eller .kml.")
+    raise ValueError(f"Ikke støttet filformat for {filename}. Bruk .gpx, .fit, .tcx, .kml eller .kmz.")

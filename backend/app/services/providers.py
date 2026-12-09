@@ -23,7 +23,7 @@ OAUTH_PROVIDERS: dict[str, dict[str, str]] = {
         "auth_type": "oauth2",
         "authorize_url": "https://cloud.ouraring.com/oauth/authorize",
         "token_url": "https://api.ouraring.com/oauth/token",
-        "scope": "email personal daily heartrate workout tag spo2",
+        "scope": "email personal daily heartrate workout tag spo2 stress heart_health",
     },
     "withings": {
         "label": "Withings",
@@ -570,13 +570,22 @@ async def _sync_withings(client: httpx.AsyncClient, token: str, start_d: date, e
 async def _sync_strava(client: httpx.AsyncClient, token: str, start_d: date) -> dict[str, Any]:
     after_ts = int(datetime.combine(start_d, datetime.min.time(), tzinfo=timezone.utc).timestamp())
     headers = {"Authorization": f"Bearer {token}"}
-    resp = await client.get(
-        "https://www.strava.com/api/v3/athlete/activities",
-        headers=headers,
-        params={"after": after_ts, "per_page": 50},
-    )
-    resp.raise_for_status()
-    items = resp.json() or []
+    items: list[dict[str, Any]] = []
+    page = 1
+    while True:
+        resp = await client.get(
+            "https://www.strava.com/api/v3/athlete/activities",
+            headers=headers,
+            params={"after": after_ts, "page": page, "per_page": 100},
+        )
+        resp.raise_for_status()
+        batch = resp.json() or []
+        if not batch:
+            break
+        items.extend(batch)
+        if len(batch) < 100 or page >= 10:
+            break
+        page += 1
     synced = 0
 
     for item in items:

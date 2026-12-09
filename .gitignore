@@ -23,6 +23,7 @@ uploads/
 *.fit
 *.gpx
 *.kml
+*.kmz
 
 # OS & Editors
 .DS_Store

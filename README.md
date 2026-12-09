@@ -1,51 +1,58 @@
 # Health Analyzer – Open Source Multi-Source Health, Sleep & GPS Dashboard
 
-Et lokalt, personvernvennlig og flerspråklig (i18n: engelsk og norsk) open source-dashboard for å samle, prioritere og visualisere trenings-, søvn-, kropps- og GPS-data fra **Garmin Connect Personal API**, **Garmin Alpha-serien**, **Oura Ring (OAuth 2.0)**, **Withings (OAuth 2.0)**, **Strava (OAuth 2.0)**, **Intervals.icu** samt `.GPX` / `.FIT` / `.TCX` / `.KML`-filer.
+A local-first, privacy-friendly, multilingual (i18n: English and Norwegian) open-source dashboard for aggregating, prioritizing, and visualizing training, sleep, body metrics, and 3D GPS routes from **Garmin Connect Personal API**, **Garmin Alpha**, **Oura Ring (OAuth 2.0)**, **Withings (OAuth 2.0)**, **Strava (OAuth 2.0)**, **Intervals.icu**, and `.GPX` / `.FIT` / `.TCX` / `.KML` / `.KMZ` files.
 
-> **Merk om repo-status:** Repoet holdes privat gjennom den første prototypen og åpnes som open source under [MIT-lisensen](LICENSE) når grunnfunksjonaliteten er ferdig testet. Alle PR-er skal gjennomgås og godkjennes via `@codex review` før merge (se [CONTRIBUTING.md](CONTRIBUTING.md)).
-
----
-
-## Funksjoner
-
-- **Flerkilde-synkronisering (OAuth 2.0 & API):**
-  - **Garmin Connect Personal API:** Aktiviteter (inkl. rå `.FIT`-filer), søvn, HRV, Body Battery, hvilepuls, stress, skritt, SpO2, vekt, fettprosent, muskelmasse, BMI og VO2 max. *(Merk: Garmins åpne Personal API eksponerer foreløpig ikke blodtrykk; bruk Withings for automatisk blodtrykk- og kroppssammensetningssynk.)*
-  - **Oura Ring (OAuth 2.0 / API v2):** Søvnstadier, søvnscore, nattlig HRV, **Readiness**, **hudtemperaturavvik**, **Resilience**, **Cardiovascular Age**, tags og treningsøkter.
-  - **Withings (OAuth 2.0):** Vekt, fettprosent samt systolisk og diastolisk **blodtrykk**.
-  - **Strava (OAuth 2.0) & Intervals.icu (API-nøkkel):** Aktiviteter med GPS-/puls-/watt-strømmer og daglig wellness.
-  - **Garmin Alpha & universell filimport (`.GPX`, `.FIT`, `.TCX`, `.KML`):** Flerspor-visning i 3D for fører + flere hundehalsbånd og veipunkter (slipp, stand, los), samt filer fra Polar, Suunto og Coros.
-- **Kildeprioritering & overlappende økter:**
-  - Velg prioritet per kategori (*Søvn*, *Restitusjon/HRV/Temp*, *Vekt & Blodtrykk*, *Skritt & Stress*, *Trening & GPS*) uten å overskrive rådata mellom kilder.
-  - Samtidige aktiviteter fra flere enheter oppdages automatisk: lavere prioriterte duplikater skjules fra totalvolumet, men kan inspiseres, fremheves eller **slås sammen** (f.eks. legge Alpha-hundespor inn i samme 3D-økt som Garmin-klokken).
-- **3D Topografisk Ruteanalyse & Turplanlegger:**
-  - **MapLibre GL JS** med 3D-terreng (`raster-dem`), **Kartverket Topo / Turkart / Gråtone**, **OpenTopoMap** og **Satellitt (World Imagery / Hybrid)**.
-  - Høydekorreksjon via **Kartverket Høydedata API** i Norge og **OpenTopoData** internasjonalt, samt valgfri GPS-støyfiltrering (off-piste) eller OSM-snapping (Valhalla).
-  - Turplanlegger med adresse-/stedsnavn-/koordinatsøk, sømløst bytte mellom **Sti**, **Off-road**, **Sykkel** og **Vei** underveis, bue-trekking, vektordeling, punktsletting og `.GPX`-eksport.
-- **Personvern, flerspråklighet (i18n) & testdata vs. egne data:**
-  - Bygget fra bunnen med i18n (`frontend/src/i18n/`) for engelsk og norsk bokmål – enkelt å utvide med nye språk.
-  - Valgfri **personvernsone** som maskerer start-/sluttpunkter rundt hjemmeadresse.
+Licensed under the [MIT License](LICENSE).
 
 ---
 
-## Forutsetninger
+## Features
 
-- **Python 3.11+** (anbefalt 3.12 eller 3.13 for `garmin-personal-api`)
-- **Node.js 20+** og **npm**
-- Valgfritt: **Docker** og **Docker Compose**
+- **Multi-Source Sync (OAuth 2.0 & API):**
+  - **Garmin Connect Personal API:** Activities (including raw `.FIT` downloads), sleep, HRV, Body Battery, resting HR, stress, steps, SpO2, weight, body fat %, muscle mass, BMI, and VO2 max. *(Note: Garmin's open Personal API does not currently expose blood pressure; connect Withings for automated blood pressure and body composition sync.)*
+  - **Oura Ring (OAuth 2.0 / API v2):** Sleep stages, sleep score, nightly HRV, **Readiness**, **skin temperature deviation**, **Resilience**, **Cardiovascular Age**, tags, and workouts.
+  - **Withings (OAuth 2.0):** Weight, body fat %, and systolic/diastolic **blood pressure**.
+  - **Strava (OAuth 2.0) & Intervals.icu (API key):** Activities with GPS/HR/power streams and daily wellness metrics.
+  - **Garmin Alpha & Universal File Import (`.GPX`, `.FIT`, `.TCX`, `.KML`, `.KMZ`):** Multi-track 3D visualization for handler + multiple dog collars and waypoints, Garmin Explore `.KMZ`/`.KML` timestamp & speed extraction, folder scanning (`alpha_imports` with optional re-import), and files from Polar, Suunto, and Coros.
+- **Training Log & Column Sorting:**
+  - Filter by device type (`Watch`, `Alpha`, `All`), search activities/devices, toggle overlapping duplicates, and sort across all columns (name, date, device, distance, duration, ascent, speed/pace).
+- **Source Priorities & Overlapping Workouts:**
+  - Configure source priority per category (*Sleep*, *Recovery/HRV/Temp*, *Weight & Blood Pressure*, *Steps & Stress*, *Workouts & GPS*) without overwriting raw source data.
+  - Concurrent workouts recorded across multiple devices are automatically detected; lower-priority duplicates are hidden from aggregate totals and can be inspected, promoted, or **merged** (for example combining Garmin Alpha dog tracks with a watch activity).
+- **3D Topographic Route Analysis & Replay:**
+  - **MapLibre GL JS** with 3D terrain (`raster-dem`), **Kartverket Topo / Hiking / Grayscale**, **Carto Voyager** (lightweight overview map), **OpenTopoMap**, and **Satellite (World Imagery / Hybrid)**.
+  - Elevation correction via **Kartverket Høydedata API** (Norway) and **OpenTopoData** (global), plus optional GPS noise filtering (off-piste) or OSM snapping (Valhalla).
+  - WebGL-rendered colored waypoint markers (`Start`, `Finish`, `Named waypoints`, `Dog / Stand / Bark`, `Track points`) with hover popups and an interactive legend.
+  - Tilt (`0°–80°`), rotation (`-180°` to `+180°`), quick *Side view* (`72°`), directional *Follow camera* with terrain-obstacle avoidance, timeline scrub slider (active when paused or playing), and `0.5x–8x` replay speed.
+- **Route Planner:**
+  - Address, place-name, and coordinate search plus optional opt-in browser geolocation fallback (`Settings → Privacy Zone & Browser Location`).
+  - Switch seamlessly mid-route between **Freehand**, **Trail**, **Bike**, and **Road**, pull vectors into smooth arcs, split/offset straight sub-vectors, inspect planned elevation profiles, and export `.GPX`.
+- **Privacy, i18n & Demo vs. Personal Data:**
+  - Built from the ground up with i18n (`frontend/src/i18n/`) for English and Norwegian Bokmål.
+  - Optional **Privacy Zone** masking start/end points near your home location.
+  - Switch between synthetic demo data and your own synced/imported data at any time.
 
 ---
 
-## Installasjon og oppsett (lokal utvikling)
+## Prerequisites
 
-### 1. Konfigurer miljøvariabler
+- **Python 3.11+** (3.12 or 3.13 recommended)
+- **Node.js 20+** and **npm**
+- Optional: **Docker** and **Docker Compose**
 
-Kopier [.env.example](.env.example) til `.env` i rotmappen:
+---
+
+## Local Setup
+
+### 1. Configure Environment Variables
+
+Copy [.env.example](.env.example) to `.env` in the repository root:
 
 ```bash
 cp .env.example .env
 ```
 
-Nøkler for Garmin, Oura, Withings, Strava og Intervals.icu kan enten legges i `.env` eller direkte i UI under **API & Import**.
+Credentials for Garmin, Oura, Withings, Strava, and Intervals.icu can be placed in `.env` or configured directly in the UI under **API & Import**.
 
 ### 2. Start Backend (FastAPI)
 
@@ -54,22 +61,22 @@ cd backend
 python -m venv .venv
 ```
 
-Aktiver virtuelt miljø:
+Activate the virtual environment:
 - **Windows (PowerShell):** `.\.venv\Scripts\Activate.ps1`
 - **macOS / Linux:** `source .venv/bin/activate`
 
-Installer avhengigheter og start server:
+Install dependencies and start the server:
 
 ```bash
 pip install -r requirements.txt
 python -m app.run
 ```
 
-Backend velger automatisk første ledige port fra `8000` og skriver ut aktiv URL i konsollen.
+The backend automatically selects the first available port starting from `8000` and logs the active URL in the console.
 
 ### 3. Start Frontend (React + Vite)
 
-Åpne en ny terminal i rotmappen:
+Open a second terminal in the repository root:
 
 ```bash
 cd frontend
@@ -77,11 +84,11 @@ npm install
 npm run dev
 ```
 
-Åpne URL-en som skrives ut i konsollen (standard `http://localhost:5173`, eller neste ledige port).
+Open the URL printed in the console (default `http://localhost:5173`, or the next available port).
 
 ---
 
-## Installasjon med Docker (valgfritt)
+## Docker (Optional)
 
 ```bash
 cp .env.example .env
@@ -90,15 +97,15 @@ docker compose up --build
 
 ---
 
-## Kjøre tester og bygg
+## Running Tests & Build
 
-**Backend-tester:**
+**Backend tests:**
 ```bash
 cd backend
 pytest
 ```
 
-**Frontend typesjekk og produksjonsbygg:**
+**Frontend typecheck & production build:**
 ```bash
 cd frontend
 npm run build
@@ -106,6 +113,6 @@ npm run build
 
 ---
 
-## Pull Requests og Code Review
+## Pull Requests & Code Review
 
-Se [CONTRIBUTING.md](CONTRIBUTING.md). Alle Pull Requests må gjennomgås og godkjennes med `@codex review` før merge.
+See [CONTRIBUTING.md](CONTRIBUTING.md). All Pull Requests must be reviewed and approved via `@codex review` before merging.

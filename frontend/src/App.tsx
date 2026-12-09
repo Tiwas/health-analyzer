@@ -94,7 +94,7 @@ export function App() {
           privacyMode={privacyMode}
         />
       )}
-      {activeTab === 'planner' && <RoutePlanner />}
+      {activeTab === 'planner' && <RoutePlanner status={status} activities={activities} />}
       {activeTab === 'settings' && <SettingsSyncTab status={status} onRefreshAll={refreshAll} />}
     </Layout>
   );

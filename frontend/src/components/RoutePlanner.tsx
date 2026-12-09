@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
 import {
   Download,
+  LocateFixed,
   MapPin,
   Mountain,
   Move,
@@ -27,8 +28,16 @@ import {
 import { api } from '../api/client';
 import { APP_CONFIG } from '../config/app';
 import { useI18n } from '../i18n';
-import type { PlannedRoute, RouteAnchor, RouteSegment, SegmentMode } from '../types/garmin';
+import type {
+  ActivitySummary,
+  PlannedRoute,
+  RouteAnchor,
+  RouteSegment,
+  SegmentMode,
+  SystemStatus,
+} from '../types/garmin';
 import { formatDistance, formatDuration, haversineMeters } from '../utils/format';
+import { getBrowserGeolocationEnabled, getBrowserPosition } from '../utils/locationPref';
 import { buildMapStyle, MAP_LAYERS, type MapLayerKey } from '../utils/mapStyles';
 
 type PlannerTool = 'draw' | 'curve' | 'split' | 'offset' | 'delete';
@@ -92,7 +101,12 @@ function closestPointOnSegment(
   };
 }
 
-export function RoutePlanner() {
+interface RoutePlannerProps {
+  status?: SystemStatus | null;
+  activities?: ActivitySummary[];
+}
+
+export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
   const { t, locale, fmt } = useI18n();
   const [savedRoutes, setSavedRoutes] = useState<PlannedRoute[]>([]);
   const [editingId, setEditingId] = useState<number | undefined>(undefined);
@@ -118,10 +132,15 @@ export function RoutePlanner() {
     { label: string; subtitle: string; lat: number; lon: number; source: string }[]
   >([]);
   const [searchBusy, setSearchBusy] = useState(false);
+  const [geoBusy, setGeoBusy] = useState(false);
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markersRef = useRef<maplibregl.Marker[]>([]);
+  const styleReadyRef = useRef(false);
+  const [styleTick, setStyleTick] = useState(0);
+  const prevStyleCfgRef = useRef<{ layerKey: MapLayerKey; is3D: boolean }>({ layerKey, is3D });
+  const initialCenteredRef = useRef(false);
 
   // Keep latest state/tool refs for map click handler
   const stateRef = useRef(state);
@@ -401,38 +420,106 @@ export function RoutePlanner() {
   // Init MapLibre
   useEffect(() => {
     if (!mapContainerRef.current) return;
+    styleReadyRef.current = false;
+    const homeLat = status?.privacy_settings?.home_lat;
+    const homeLon = status?.privacy_settings?.home_lon;
+    const initCenter: [number, number] =
+      homeLat != null && homeLon != null ? [homeLon, homeLat] : [10.66, 60.0];
+
     const map = new maplibregl.Map({
       container: mapContainerRef.current,
       style: buildMapStyle(layerKey, is3D),
-      center: [10.66, 60.0],
+      center: initCenter,
       zoom: 12,
-      pitch: is3D ? 55 : 0,
+      pitch: is3D ? 50 : 0,
       maxPitch: 85,
+      fadeDuration: 0,
+      maxTileCacheSize: 80,
     });
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
+    map.on('style.load', () => {
+      styleReadyRef.current = true;
+      setStyleTick((n) => n + 1);
+    });
     map.on('click', (e) => {
       handleMapClick(e.lngLat.lng, e.lngLat.lat);
     });
     mapRef.current = map;
 
     return () => {
+      styleReadyRef.current = false;
       markersRef.current.forEach((m) => m.remove());
       map.remove();
       mapRef.current = null;
     };
   }, []);
 
+  // Resolve smart initial center for new routes (browser opt-in -> home zone -> latest GPS track -> default)
+  useEffect(() => {
+    let cancelled = false;
+    const resolveStartCenter = async () => {
+      if (initialCenteredRef.current || stateRef.current.anchors.length > 0 || editingId) return;
+      const map = mapRef.current;
+      if (!map) return;
+
+      if (getBrowserGeolocationEnabled()) {
+        try {
+          const pos = await getBrowserPosition();
+          if (!cancelled && stateRef.current.anchors.length === 0 && !editingId) {
+            initialCenteredRef.current = true;
+            map.jumpTo({ center: [pos.lon, pos.lat], zoom: 12.5 });
+            return;
+          }
+        } catch {
+          // Fall through cleanly to home zone / latest GPS activity
+        }
+      }
+
+      const homeLat = status?.privacy_settings?.home_lat;
+      const homeLon = status?.privacy_settings?.home_lon;
+      if (homeLat != null && homeLon != null && !cancelled && stateRef.current.anchors.length === 0) {
+        initialCenteredRef.current = true;
+        map.jumpTo({ center: [homeLon, homeLat], zoom: 12 });
+        return;
+      }
+
+      const latestGps = activities.find((a) => a.has_gps);
+      if (latestGps) {
+        try {
+          const detail = await api.getActivity(latestGps.id, false);
+          const firstPt = detail.tracks?.[0]?.points?.find(
+            (p) => Number.isFinite(p.lon) && Number.isFinite(p.lat),
+          );
+          if (firstPt && !cancelled && stateRef.current.anchors.length === 0 && !editingId) {
+            initialCenteredRef.current = true;
+            map.jumpTo({ center: [firstPt.lon, firstPt.lat], zoom: 12 });
+          }
+        } catch {
+          // Ignore and keep default center
+        }
+      }
+    };
+    resolveStartCenter();
+    return () => {
+      cancelled = true;
+    };
+  }, [status?.privacy_settings?.home_lat, status?.privacy_settings?.home_lon, activities, editingId]);
+
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
+    const prev = prevStyleCfgRef.current;
+    if (prev.layerKey === layerKey && prev.is3D === is3D) return;
+    prevStyleCfgRef.current = { layerKey, is3D };
+    styleReadyRef.current = false;
     map.setStyle(buildMapStyle(layerKey, is3D));
-    map.easeTo({ pitch: is3D ? 55 : 0, duration: 350 });
+    map.easeTo({ pitch: is3D ? 50 : 0, duration: 350 });
   }, [layerKey, is3D]);
 
   // Render route segments + interactive anchor/curve/offset markers
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    if (!map || !styleReadyRef.current) return;
 
     const syncMapObjects = () => {
       const style = map.getStyle();
@@ -640,9 +727,8 @@ export function RoutePlanner() {
       }
     };
 
-    if (map.isStyleLoaded()) syncMapObjects();
-    else map.once('style.load', syncMapObjects);
-  }, [state, tool, layerKey, is3D]);
+    syncMapObjects();
+  }, [state, tool, styleTick]);
 
   const handleFetchElevation = async () => {
     if (flatCoordinates.length < 2) return;
@@ -756,6 +842,7 @@ export function RoutePlanner() {
   };
 
   const loadRouteIntoPlanner = (r: PlannedRoute) => {
+    initialCenteredRef.current = true;
     setEditingId(r.id);
     setRouteName(r.name);
     setProfile(r.activity_profile);
@@ -767,6 +854,20 @@ export function RoutePlanner() {
       const bounds = new maplibregl.LngLatBounds();
       r.coordinates.forEach((c) => bounds.extend([c[0], c[1]]));
       mapRef.current.fitBounds(bounds, { padding: 70 });
+    }
+  };
+
+  const handleJumpToMyLocation = async () => {
+    setGeoBusy(true);
+    setStatusMsg(null);
+    try {
+      const pos = await getBrowserPosition();
+      initialCenteredRef.current = true;
+      mapRef.current?.flyTo({ center: [pos.lon, pos.lat], zoom: 13 });
+    } catch (e) {
+      setStatusMsg(fmt(t.planner.myLocationErr, { error: (e as Error).message }));
+    } finally {
+      setGeoBusy(false);
     }
   };
 
@@ -818,6 +919,16 @@ export function RoutePlanner() {
             </div>
             <button type="submit" className="btn btn-sm" disabled={searchBusy}>
               {t.planner.searchBtn}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={geoBusy}
+              onClick={handleJumpToMyLocation}
+              title={t.planner.myLocation}
+            >
+              <LocateFixed size={13} />
+              <span>{t.planner.myLocation}</span>
             </button>
 
             {searchResults.length > 0 && (

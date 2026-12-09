@@ -143,51 +143,99 @@ class GarminPersonalApiService:
             "errors": [],
         }
 
+        # Preload existing activity IDs that already have tracks so incremental syncs don't re-download FIT files
+        with get_conn() as conn:
+            existing_with_tracks = {
+                r["external_id"]
+                for r in conn.execute(
+                    "SELECT DISTINCT a.external_id FROM activities a JOIN activity_tracks t ON t.activity_id = a.id WHERE a.external_id IS NOT NULL"
+                ).fetchall()
+            }
+
         async with httpx.AsyncClient() as client:
             await self.obtain_bearer_token(client)
 
-            # 1. Activities
+            # 1. Activities (paginated across the full requested date range)
             try:
-                acts = await self._get_json(
-                    client,
-                    "/activitylist-service/activities/search/activities",
-                    params={
-                        "start": 0,
-                        "limit": min(100, days_back * 4),
-                        "startDate": start_s,
-                        "endDate": end_s,
-                    },
-                )
-                if isinstance(acts, list):
+                page_start = 0
+                page_size = 100
+                while True:
+                    acts = await self._get_json(
+                        client,
+                        "/activitylist-service/activities/search/activities",
+                        params={
+                            "start": page_start,
+                            "limit": page_size,
+                            "startDate": start_s,
+                            "endDate": end_s,
+                        },
+                    )
+                    if not isinstance(acts, list) or not acts:
+                        break
                     for item in acts:
                         try:
-                            await self._upsert_api_activity(client, item, include_fit_files)
+                            ext_id = f"garmin_{item.get('activityId')}"
+                            need_fit = include_fit_files and (ext_id not in existing_with_tracks)
+                            await self._upsert_api_activity(client, item, need_fit)
                             summary["activities_synced"] += 1
                         except Exception as exc:
                             summary["errors"].append(f"Aktivitet {item.get('activityId')}: {exc}")
+                    if len(acts) < page_size:
+                        break
+                    page_start += page_size
             except Exception as exc:
                 summary["errors"].append(f"Aktivitetsliste: {exc}")
 
-            # 2. Range health metrics (steps, stress, HRV, VO2 max, daily summaries v2, body battery, weight)
+            # 2. Range health metrics in <= 28-day chunks so multi-month / multi-year syncs succeed
             daily_map: dict[str, dict[str, Any]] = {}
 
             def ensure_day(d_str: str) -> dict[str, Any]:
                 return daily_map.setdefault(d_str, {"date": d_str, "source": "garmin_api"})
 
-            for ep, params, handler in (
-                (f"/usersummary-service/stats/steps/daily/{start_s}/{end_s}", None, "steps"),
-                (f"/usersummary-service/stats/stress/daily/{start_s}/{end_s}", None, "stress"),
-                (f"/hrv-service/hrv/daily/{start_s}/{end_s}", None, "hrv"),
-                (f"/metrics-service/metrics/maxmet/daily/{start_s}/{end_s}", None, "vo2"),
-                ("/usersummary-service/v2/dailysummaries", {"startDate": start_s, "endDate": end_s}, "daily_summaries"),
-                ("/wellness-service/wellness/bodyBattery/reports/daily", {"startDate": start_s, "endDate": end_s}, "body_battery"),
-                (f"/weight-service/weight/range/{start_s}/{end_s}", {"includeAll": "true"}, "weight"),
-            ):
+            chunk_end = end_d
+            while chunk_end >= start_d:
+                chunk_start = max(start_d, chunk_end - timedelta(days=27))
+                cs, ce = chunk_start.isoformat(), chunk_end.isoformat()
+
+                for ep, params, handler in (
+                    (f"/usersummary-service/stats/steps/daily/{cs}/{ce}", None, "steps"),
+                    (f"/usersummary-service/stats/stress/daily/{cs}/{ce}", None, "stress"),
+                    (f"/hrv-service/hrv/daily/{cs}/{ce}", None, "hrv"),
+                    (f"/metrics-service/metrics/maxmet/daily/{cs}/{ce}", None, "vo2"),
+                    ("/usersummary-service/v2/dailysummaries", {"startDate": cs, "endDate": ce}, "daily_summaries"),
+                    ("/wellness-service/wellness/bodyBattery/reports/daily", {"startDate": cs, "endDate": ce}, "body_battery"),
+                    (f"/weight-service/weight/range/{cs}/{ce}", {"includeAll": "true"}, "weight"),
+                ):
+                    try:
+                        data = await self._get_json(client, ep, params=params)
+                        self._merge_range_health(data, handler, ensure_day)
+                    except Exception as exc:
+                        summary["errors"].append(f"{handler} ({cs}..{ce}): {exc}")
+
+                # Sleep range summaries (batch)
                 try:
-                    data = await self._get_json(client, ep, params=params)
-                    self._merge_range_health(data, handler, ensure_day)
+                    sleep_sum = await self._get_json(
+                        client,
+                        "/sleep-service/sleep/dailySleepSummariesByDate",
+                        params={"startDate": cs, "endDate": ce},
+                    )
+                    if isinstance(sleep_sum, dict):
+                        items = sleep_sum.get("dailySleepDTOs") or sleep_sum.get("data") or []
+                    elif isinstance(sleep_sum, list):
+                        items = sleep_sum
+                    else:
+                        items = []
+                    for dto in items:
+                        if isinstance(dto, dict):
+                            inner = dto.get("dailySleepDTO") or dto
+                            c_date = inner.get("calendarDate")
+                            if c_date and int(inner.get("sleepTimeSeconds") or 0) > 0:
+                                self._upsert_sleep(str(c_date)[:10], dto)
+                                summary["sleep_days_synced"] += 1
                 except Exception as exc:
-                    summary["errors"].append(f"{handler}: {exc}")
+                    logger.debug("Sleep range summary %s..%s skipped: %s", cs, ce, exc)
+
+                chunk_end = chunk_start - timedelta(days=1)
 
             # 3. Fitness age (latest day)
             try:
@@ -197,30 +245,8 @@ class GarminPersonalApiService:
             except Exception as exc:
                 logger.debug("Fitness age skipped: %s", exc)
 
-            # 4. Sleep: try range summaries first, then per-day detailed sleep where available
-            try:
-                sleep_sum = await self._get_json(
-                    client,
-                    "/sleep-service/sleep/dailySleepSummariesByDate",
-                    params={"startDate": start_s, "endDate": end_s},
-                )
-                if isinstance(sleep_sum, dict):
-                    items = sleep_sum.get("dailySleepDTOs") or sleep_sum.get("data") or []
-                elif isinstance(sleep_sum, list):
-                    items = sleep_sum
-                else:
-                    items = []
-                for dto in items:
-                    if isinstance(dto, dict):
-                        inner = dto.get("dailySleepDTO") or dto
-                        c_date = inner.get("calendarDate")
-                        if c_date and int(inner.get("sleepTimeSeconds") or 0) > 0:
-                            self._upsert_sleep(str(c_date)[:10], dto)
-                            summary["sleep_days_synced"] += 1
-            except Exception as exc:
-                logger.debug("Sleep range summary skipped: %s", exc)
-
-            cur = start_d
+            # 4. Per-day detailed sleep only for the most recent 7 days (gives sleepScores/levels if missing in range summary)
+            cur = max(start_d, end_d - timedelta(days=6))
             while cur <= end_d:
                 d_str = cur.isoformat()
                 try:
@@ -229,7 +255,6 @@ class GarminPersonalApiService:
                         inner = sl.get("dailySleepDTO") or sl
                         if int(inner.get("sleepTimeSeconds") or 0) > 0:
                             self._upsert_sleep(d_str, sl)
-                            summary["sleep_days_synced"] += 1
                 except Exception as exc:
                     logger.debug("Sleep %s skipped: %s", d_str, exc)
                 cur += timedelta(days=1)

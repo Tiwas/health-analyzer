@@ -133,9 +133,9 @@ export const api = {
       '/api/settings/sync',
       { method: 'POST', body: JSON.stringify({ days_back, include_fit_files: true }) },
     ),
-  scanAlphaFolder: () =>
+  scanAlphaFolder: (force = false) =>
     request<{ folder: string; imported: string[]; skipped: string[]; errors: string[] }>(
-      '/api/settings/scan-alpha-folder',
+      force ? '/api/settings/scan-alpha-folder?force=true' : '/api/settings/scan-alpha-folder',
       { method: 'POST' },
     ),
   savePrivacy: (cfg: SystemStatus['privacy_settings']) =>

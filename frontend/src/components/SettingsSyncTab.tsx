@@ -11,6 +11,7 @@ import {
   KeyRound,
   Layers,
   Link2,
+  LocateFixed,
   RefreshCw,
   RotateCcw,
   Shield,
@@ -20,6 +21,11 @@ import {
 import { api } from '../api/client';
 import { useI18n } from '../i18n';
 import type { ProviderStatus, SourcePriorities, SystemStatus } from '../types/garmin';
+import {
+  getBrowserGeolocationEnabled,
+  getBrowserPosition,
+  setBrowserGeolocationEnabled,
+} from '../utils/locationPref';
 
 interface SettingsSyncTabProps {
   status: SystemStatus | null;
@@ -41,7 +47,7 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
   const { t, fmt } = useI18n();
   const [apiKey, setApiKey] = useState('');
   const [clearDemoOnSave, setClearDemoOnSave] = useState(true);
-  const [daysBack, setDaysBack] = useState(14);
+  const [daysBack, setDaysBack] = useState(90);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -56,8 +62,12 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
   const [homeLat, setHomeLat] = useState(status?.privacy_settings.home_lat?.toString() ?? '');
   const [homeLon, setHomeLon] = useState(status?.privacy_settings.home_lon?.toString() ?? '');
   const [radiusM, setRadiusM] = useState(status?.privacy_settings.radius_m?.toString() ?? '300');
+  const [allowBrowserGeo, setAllowBrowserGeo] = useState(() => getBrowserGeolocationEnabled());
+  const [geoBusy, setGeoBusy] = useState(false);
+  const [forceAlphaRescan, setForceAlphaRescan] = useState(false);
   const [openHelp, setOpenHelp] = useState<Record<string, boolean>>({});
   const [copiedUri, setCopiedUri] = useState<string | null>(null);
+  const [providerMsg, setProviderMsg] = useState<Record<string, { kind: 'ok' | 'err'; text: string }>>({});
 
   const toggleHelp = (key: string) =>
     setOpenHelp((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -142,7 +152,16 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
   };
 
   useEffect(() => {
-    loadProvidersAndPriorities().catch(() => {});
+    const params = new URLSearchParams(window.location.search);
+    const connected = params.get('oauth_connected');
+    loadProvidersAndPriorities()
+      .then(() => {
+        if (connected) {
+          window.history.replaceState({}, '', window.location.pathname);
+          handleSyncProvider(connected);
+        }
+      })
+      .catch(() => {});
   }, []);
 
   const handleSaveKey = async () => {
@@ -191,22 +210,33 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
     try {
       await api.saveProviderCredentials(provider, inp);
       await loadProvidersAndPriorities();
-      setMessage(`${SOURCE_LABELS[provider] || provider}: ${t.settings.saveCreds} OK`);
+      const okText = `${SOURCE_LABELS[provider] || provider}: ${t.settings.saveCreds} OK`;
+      setMessage(okText);
+      setProviderMsg((prev) => ({ ...prev, [provider]: { kind: 'ok', text: okText } }));
     } catch (e) {
-      setError((e as Error).message);
+      const errText = (e as Error).message;
+      setError(errText);
+      setProviderMsg((prev) => ({ ...prev, [provider]: { kind: 'err', text: errText } }));
     } finally {
       setBusy(false);
     }
   };
 
   const handleConnectOAuth = async (provider: string) => {
+    const inp = credInputs[provider] || { client_id: '', client_secret: '', api_key: '' };
     setBusy(true);
     setError(null);
     try {
+      // Save any typed credentials automatically before starting OAuth2 flow
+      if (inp.client_id.trim() || inp.client_secret.trim()) {
+        await api.saveProviderCredentials(provider, inp);
+      }
       const { authorize_url } = await api.getProviderAuthorizeUrl(provider);
       window.location.href = authorize_url;
     } catch (e) {
-      setError((e as Error).message);
+      const errText = (e as Error).message;
+      setError(errText);
+      setProviderMsg((prev) => ({ ...prev, [provider]: { kind: 'err', text: errText } }));
       setBusy(false);
     }
   };
@@ -219,9 +249,13 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
       await api.syncProvider(provider, daysBack);
       await loadProvidersAndPriorities();
       await onRefreshAll();
-      setMessage(fmt(t.settings.providerSynced, { provider: SOURCE_LABELS[provider] || provider }));
+      const okText = fmt(t.settings.providerSynced, { provider: SOURCE_LABELS[provider] || provider });
+      setMessage(okText);
+      setProviderMsg((prev) => ({ ...prev, [provider]: { kind: 'ok', text: okText } }));
     } catch (e) {
-      setError((e as Error).message);
+      const errText = (e as Error).message;
+      setError(errText);
+      setProviderMsg((prev) => ({ ...prev, [provider]: { kind: 'err', text: errText } }));
     } finally {
       setBusy(false);
     }
@@ -271,7 +305,7 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
     setError(null);
     setMessage(null);
     try {
-      const res = await api.scanAlphaFolder();
+      const res = await api.scanAlphaFolder(forceAlphaRescan);
       setMessage(
         fmt(t.settings.scanDone, {
           folder: res.folder,
@@ -303,6 +337,20 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
       setError((e as Error).message);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleUseBrowserHomeCoords = async () => {
+    setGeoBusy(true);
+    setError(null);
+    try {
+      const pos = await getBrowserPosition();
+      setHomeLat(pos.lat.toFixed(6));
+      setHomeLon(pos.lon.toFixed(6));
+    } catch (e) {
+      setError(fmt(t.settings.browserLocationErr, { error: (e as Error).message }));
+    } finally {
+      setGeoBusy(false);
     }
   };
 
@@ -391,19 +439,30 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
             />
             {t.settings.clearDemoOnSave}
           </label>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginTop: 4 }}>
             <label style={{ fontSize: 13, color: 'var(--muted)' }}>{t.settings.daysBack}</label>
             <input
               type="number"
               min={1}
-              max={90}
+              max={3650}
               className="input"
-              style={{ width: 80 }}
+              style={{ width: 82 }}
               value={daysBack}
               onChange={(e) => setDaysBack(Number(e.target.value))}
             />
+            {[14, 30, 90, 365, 1095].map((d) => (
+              <button
+                key={d}
+                type="button"
+                className={`btn btn-sm ${daysBack === d ? 'btn-active' : ''}`}
+                style={{ padding: '4px 8px', fontSize: 11.5 }}
+                onClick={() => setDaysBack(d)}
+              >
+                {d >= 365 ? `${d / 365}y` : `${d}d`}
+              </button>
+            ))}
             <button
-              className="btn"
+              className="btn btn-primary btn-sm"
               disabled={busy || !status?.garmin_api_configured}
               onClick={handleSync}
             >
@@ -475,6 +534,14 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
               >
                 {status?.alpha_import_dir || './data/alpha_imports'}
               </div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, color: 'var(--muted)' }}>
+                <input
+                  type="checkbox"
+                  checked={forceAlphaRescan}
+                  onChange={(e) => setForceAlphaRescan(e.target.checked)}
+                />
+                {t.settings.forceAlphaRescan}
+              </label>
               <button className="btn btn-primary" disabled={busy} onClick={handleScanAlpha}>
                 <FolderSearch size={14} /> {t.settings.scanAlpha}
               </button>
@@ -519,8 +586,16 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
                     >
                       <HelpCircle size={13} />
                     </button>
-                    <span className={`badge ${p.connected ? 'badge-green' : ''}`}>
-                      {p.connected ? t.nav.connected : t.nav.notSet}
+                    <span
+                      className={`badge ${
+                        p.connected ? 'badge-green' : p.credentials_configured ? 'badge-watch' : ''
+                      }`}
+                    >
+                      {p.connected
+                        ? t.nav.connected
+                        : p.credentials_configured
+                          ? t.nav.keysSaved
+                          : t.nav.notSet}
                     </span>
                   </div>
                 </div>
@@ -533,12 +608,13 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
                       style={{ flex: 1, minWidth: 120, fontSize: 12 }}
                       placeholder={t.settings.clientIdPlaceholder}
                       value={inp.client_id}
-                      onChange={(e) =>
-                        setCredInputs((prev) => ({
-                          ...prev,
-                          [p.provider]: { ...inp, client_id: e.target.value },
-                        }))
-                      }
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setCredInputs((prev) => {
+                          const cur = prev[p.provider] || { client_id: '', client_secret: '', api_key: '' };
+                          return { ...prev, [p.provider]: { ...cur, client_id: val } };
+                        });
+                      }}
                     />
                     <input
                       type="password"
@@ -546,12 +622,13 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
                       style={{ flex: 1, minWidth: 120, fontSize: 12 }}
                       placeholder={t.settings.clientSecretPlaceholder}
                       value={inp.client_secret}
-                      onChange={(e) =>
-                        setCredInputs((prev) => ({
-                          ...prev,
-                          [p.provider]: { ...inp, client_secret: e.target.value },
-                        }))
-                      }
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setCredInputs((prev) => {
+                          const cur = prev[p.provider] || { client_id: '', client_secret: '', api_key: '' };
+                          return { ...prev, [p.provider]: { ...cur, client_secret: val } };
+                        });
+                      }}
                     />
                   </div>
                 ) : (
@@ -561,17 +638,19 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
                     style={{ fontSize: 12 }}
                     placeholder={t.settings.apiKeyPlaceholder}
                     value={inp.api_key}
-                    onChange={(e) =>
-                      setCredInputs((prev) => ({
-                        ...prev,
-                        [p.provider]: { ...inp, api_key: e.target.value },
-                      }))
-                    }
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setCredInputs((prev) => {
+                        const cur = prev[p.provider] || { client_id: '', client_secret: '', api_key: '' };
+                        return { ...prev, [p.provider]: { ...cur, api_key: val } };
+                      });
+                    }}
                   />
                 )}
 
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                   <button
+                    type="button"
                     className="btn btn-sm"
                     disabled={busy}
                     onClick={() => handleSaveProviderCreds(p.provider)}
@@ -580,8 +659,12 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
                   </button>
                   {p.auth_type === 'oauth2' && (
                     <button
+                      type="button"
                       className="btn btn-sm btn-primary"
-                      disabled={busy || !p.credentials_configured}
+                      disabled={
+                        busy ||
+                        (!p.credentials_configured && !(inp.client_id.trim() && inp.client_secret.trim()))
+                      }
                       onClick={() => handleConnectOAuth(p.provider)}
                     >
                       <ExternalLink size={12} />{' '}
@@ -589,6 +672,7 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
                     </button>
                   )}
                   <button
+                    type="button"
                     className="btn btn-sm"
                     disabled={busy || !p.connected}
                     onClick={() => handleSyncProvider(p.provider)}
@@ -597,6 +681,7 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
                   </button>
                   {p.connected && (
                     <button
+                      type="button"
                       className="btn btn-sm"
                       disabled={busy}
                       onClick={() => handleDisconnectProvider(p.provider)}
@@ -606,6 +691,15 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
                     </button>
                   )}
                 </div>
+
+                {providerMsg[p.provider] && (
+                  <div
+                    className={`alert ${providerMsg[p.provider].kind === 'err' ? 'alert-error' : 'alert-success'}`}
+                    style={{ padding: '6px 10px', fontSize: 12 }}
+                  >
+                    {providerMsg[p.provider].text}
+                  </div>
+                )}
 
                 <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>
                   {t.settings.lastSync} <span className="mono">{p.last_sync_at || t.settings.never}</span>
@@ -725,9 +819,35 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
             value={radiusM}
             onChange={(e) => setRadiusM(e.target.value)}
           />
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={geoBusy}
+            onClick={handleUseBrowserHomeCoords}
+          >
+            <LocateFixed size={13} /> {t.settings.useBrowserCoords}
+          </button>
           <button className="btn btn-primary" disabled={busy} onClick={handleSavePrivacy}>
             {t.settings.savePrivacy}
           </button>
+        </div>
+
+        <div style={{ borderTop: '1px solid var(--border)', paddingTop: 10 }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 500 }}>
+            <input
+              type="checkbox"
+              checked={allowBrowserGeo}
+              onChange={(e) => {
+                const next = e.target.checked;
+                setAllowBrowserGeo(next);
+                setBrowserGeolocationEnabled(next);
+              }}
+            />
+            <span>{t.settings.allowBrowserLocation}</span>
+          </label>
+          <p style={{ margin: '4px 0 0 22px', fontSize: 12, color: 'var(--muted)' }}>
+            {t.settings.allowBrowserLocationHelp}
+          </p>
         </div>
       </div>
     </>

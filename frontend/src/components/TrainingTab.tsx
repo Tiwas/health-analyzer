@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Compass, Dog, GitMerge, Search, Trash2, Upload, Watch } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, Compass, Dog, GitMerge, Search, Trash2, Upload, Watch } from 'lucide-react';
 import { api } from '../api/client';
 import { useI18n } from '../i18n';
 import type { ActivityDetail, ActivitySummary } from '../types/garmin';
@@ -11,6 +11,9 @@ import {
   formatSpeedKmh,
   translateActivityType,
 } from '../utils/format';
+
+type SortKey = 'name' | 'date' | 'device' | 'distance' | 'duration' | 'gain' | 'speed';
+type SortDir = 'asc' | 'desc';
 
 interface TrainingTabProps {
   activities: ActivitySummary[];
@@ -30,12 +33,30 @@ export function TrainingTab({
   const { t, locale, fmt } = useI18n();
   const [deviceFilter, setDeviceFilter] = useState<'all' | 'watch' | 'alpha'>('all');
   const [search, setSearch] = useState('');
+  const [sortKey, setSortKey] = useState<SortKey>('date');
+  const [sortDir, setSortDir] = useState<SortDir>('desc');
   const [selectedDetail, setSelectedDetail] = useState<ActivityDetail | null>(null);
   const [uploadMsg, setUploadMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const handleSort = (key: SortKey) => {
+    if (sortKey === key) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortKey(key);
+      setSortDir(key === 'name' || key === 'device' ? 'asc' : 'desc');
+    }
+  };
+
+  const renderSortIcon = (key: SortKey) => {
+    if (sortKey !== key) {
+      return <ArrowUpDown size={12} style={{ opacity: 0.45 }} />;
+    }
+    return sortDir === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />;
+  };
+
   const filtered = useMemo(() => {
-    return activities.filter((a) => {
+    const base = activities.filter((a) => {
       if (deviceFilter !== 'all' && a.device_type !== deviceFilter) return false;
       if (search.trim()) {
         const q = search.toLowerCase();
@@ -43,7 +64,43 @@ export function TrainingTab({
       }
       return true;
     });
-  }, [activities, deviceFilter, search]);
+
+    const dir = sortDir === 'asc' ? 1 : -1;
+    const numericVal = (a: ActivitySummary): number => {
+      switch (sortKey) {
+        case 'date': {
+          const ms = Date.parse(a.start_time);
+          return Number.isNaN(ms) ? 0 : ms;
+        }
+        case 'distance':
+          return a.distance_m ?? 0;
+        case 'duration':
+          return a.duration_sec ?? 0;
+        case 'gain':
+          return a.corrected_gain_m ?? a.elevation_gain_m ?? 0;
+        case 'speed':
+          return a.avg_speed_mps ?? 0;
+        default:
+          return 0;
+      }
+    };
+
+    return [...base].sort((a, b) => {
+      if (sortKey === 'name') {
+        const cmp = a.name.localeCompare(b.name, locale) * dir;
+        if (cmp !== 0) return cmp;
+      } else if (sortKey === 'device') {
+        const da = a.device_name || a.device_type || '';
+        const db = b.device_name || b.device_type || '';
+        const cmp = da.localeCompare(db, locale) * dir;
+        if (cmp !== 0) return cmp;
+      } else {
+        const diff = numericVal(a) - numericVal(b);
+        if (diff !== 0) return diff * dir;
+      }
+      return (Date.parse(b.start_time) || 0) - (Date.parse(a.start_time) || 0);
+    });
+  }, [activities, deviceFilter, search, sortKey, sortDir, locale]);
 
   const handleSelect = async (id: number) => {
     const detail = await api.getActivity(id);
@@ -107,7 +164,7 @@ export function TrainingTab({
           <span>{busy ? t.training.importing : t.training.importBtn}</span>
           <input
             type="file"
-            accept=".gpx,.fit,.tcx,.kml,.zip"
+            accept=".gpx,.fit,.tcx,.kml,.kmz,.zip"
             style={{ display: 'none' }}
             onChange={(e) => handleUpload(e.target.files)}
           />
@@ -170,12 +227,63 @@ export function TrainingTab({
             <table>
               <thead>
                 <tr>
-                  <th>{t.training.nameDate}</th>
-                  <th>{t.overview.cols.device}</th>
-                  <th>{t.overview.cols.distance}</th>
-                  <th>{t.overview.cols.duration}</th>
-                  <th>{t.overview.cols.gain}</th>
-                  <th>{t.training.paceSpeed}</th>
+                  <th
+                    aria-sort={
+                      sortKey === 'name' || sortKey === 'date'
+                        ? sortDir === 'asc'
+                          ? 'ascending'
+                          : 'descending'
+                        : 'none'
+                    }
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      <button
+                        type="button"
+                        className={`sort-btn ${sortKey === 'name' ? 'active' : ''}`}
+                        onClick={() => handleSort('name')}
+                        title={fmt(t.training.sortBy, { col: t.training.nameOnly })}
+                      >
+                        <span>{t.training.nameOnly}</span>
+                        {renderSortIcon('name')}
+                      </button>
+                      <span style={{ opacity: 0.45 }}>/</span>
+                      <button
+                        type="button"
+                        className={`sort-btn ${sortKey === 'date' ? 'active' : ''}`}
+                        onClick={() => handleSort('date')}
+                        title={fmt(t.training.sortBy, { col: t.training.dateOnly })}
+                      >
+                        <span>{t.training.dateOnly}</span>
+                        {renderSortIcon('date')}
+                      </button>
+                    </span>
+                  </th>
+                  {(
+                    [
+                      ['device', t.overview.cols.device],
+                      ['distance', t.overview.cols.distance],
+                      ['duration', t.overview.cols.duration],
+                      ['gain', t.overview.cols.gain],
+                      ['speed', t.training.paceSpeed],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <th
+                      key={key}
+                      aria-sort={
+                        sortKey === key ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'
+                      }
+                    >
+                      <button
+                        type="button"
+                        className={`sort-btn ${sortKey === key ? 'active' : ''}`}
+                        onClick={() => handleSort(key)}
+                        title={fmt(t.training.sortBy, { col: label })}
+                      >
+                        <span>{label}</span>
+                        {renderSortIcon(key)}
+                      </button>
+                    </th>
+                  ))}
                   <th></th>
                 </tr>
               </thead>

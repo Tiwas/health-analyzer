@@ -90,7 +90,7 @@ async def oauth_callback(
 
 
 @router.post("/{provider}/sync")
-async def trigger_provider_sync(provider: str, days_back: int = Query(default=14, ge=1, le=90)) -> dict[str, Any]:
+async def trigger_provider_sync(provider: str, days_back: int = Query(default=30, ge=1, le=3650)) -> dict[str, Any]:
     if provider not in OAUTH_PROVIDERS:
         raise HTTPException(status_code=404, detail="Ukjent leverandør")
     try:

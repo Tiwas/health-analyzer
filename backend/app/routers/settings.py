@@ -82,53 +82,84 @@ async def trigger_garmin_sync(req: SyncRequest) -> dict[str, Any]:
 
 
 @router.post("/scan-alpha-folder")
-def scan_alpha_folder() -> dict[str, Any]:
+def scan_alpha_folder(force: bool = False) -> dict[str, Any]:
     alpha_dir = settings.alpha_dir_path
     imported: list[str] = []
     skipped: list[str] = []
     errors: list[str] = []
 
     for path in sorted(alpha_dir.iterdir()):
-        if not path.is_file() or path.suffix.lower() not in (".gpx", ".fit", ".kml"):
+        if not path.is_file() or path.suffix.lower() not in (".gpx", ".fit", ".kml", ".kmz", ".tcx"):
             continue
         ext_id = f"folder_{path.name}"
         with get_conn() as conn:
-            exists = conn.execute("SELECT id FROM activities WHERE external_id = ?", (ext_id,)).fetchone()
-            if exists:
+            exists = conn.execute(
+                "SELECT id, duration_sec, avg_speed_mps FROM activities WHERE external_id = ?",
+                (ext_id,),
+            ).fetchone()
+            if exists and not force and (exists["duration_sec"] or 0.0) > 0:
                 skipped.append(path.name)
                 continue
         try:
             parsed = parse_activity_file(path.read_bytes(), path.name)
             with get_conn() as conn:
-                cur = conn.execute(
-                    """
-                    INSERT INTO activities (
-                        external_id, source, device_name, device_type, name, activity_type,
-                        start_time, duration_sec, moving_duration_sec, distance_m,
-                        elevation_gain_m, elevation_loss_m, avg_speed_mps, max_speed_mps,
-                        avg_hr, max_hr, has_gps
-                    ) VALUES (?, 'alpha_gpx', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        ext_id,
-                        parsed.get("device_name", "Garmin Alpha"),
-                        parsed.get("device_type", "alpha"),
-                        parsed["name"],
-                        parsed.get("activity_type", "hunting_dog_track"),
-                        parsed["start_time"],
-                        parsed.get("duration_sec", 0.0),
-                        parsed.get("moving_duration_sec", 0.0),
-                        parsed.get("distance_m", 0.0),
-                        parsed.get("elevation_gain_m", 0.0),
-                        parsed.get("elevation_loss_m", 0.0),
-                        parsed.get("avg_speed_mps", 0.0),
-                        parsed.get("max_speed_mps", 0.0),
-                        parsed.get("avg_hr"),
-                        parsed.get("max_hr"),
-                        1 if parsed.get("has_gps") else 0,
-                    ),
-                )
-                act_id = cur.lastrowid
+                if exists:
+                    # Re-parse upgrade when forced or previously imported without timestamps/speeds
+                    if not force and (parsed.get("duration_sec") or 0.0) <= (exists["duration_sec"] or 0.0):
+                        skipped.append(path.name)
+                        continue
+                    act_id = exists["id"]
+                    conn.execute(
+                        """
+                        UPDATE activities SET
+                            start_time = ?, duration_sec = ?, moving_duration_sec = ?,
+                            distance_m = ?, elevation_gain_m = ?, elevation_loss_m = ?,
+                            avg_speed_mps = ?, max_speed_mps = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            parsed["start_time"],
+                            parsed.get("duration_sec", 0.0),
+                            parsed.get("moving_duration_sec", 0.0),
+                            parsed.get("distance_m", 0.0),
+                            parsed.get("elevation_gain_m", 0.0),
+                            parsed.get("elevation_loss_m", 0.0),
+                            parsed.get("avg_speed_mps", 0.0),
+                            parsed.get("max_speed_mps", 0.0),
+                            act_id,
+                        ),
+                    )
+                    conn.execute("DELETE FROM activity_tracks WHERE activity_id = ?", (act_id,))
+                else:
+                    cur = conn.execute(
+                        """
+                        INSERT INTO activities (
+                            external_id, source, device_name, device_type, name, activity_type,
+                            start_time, duration_sec, moving_duration_sec, distance_m,
+                            elevation_gain_m, elevation_loss_m, avg_speed_mps, max_speed_mps,
+                            avg_hr, max_hr, has_gps
+                        ) VALUES (?, 'alpha_gpx', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            ext_id,
+                            parsed.get("device_name", "Garmin Alpha"),
+                            parsed.get("device_type", "alpha"),
+                            parsed["name"],
+                            parsed.get("activity_type", "hunting_dog_track"),
+                            parsed["start_time"],
+                            parsed.get("duration_sec", 0.0),
+                            parsed.get("moving_duration_sec", 0.0),
+                            parsed.get("distance_m", 0.0),
+                            parsed.get("elevation_gain_m", 0.0),
+                            parsed.get("elevation_loss_m", 0.0),
+                            parsed.get("avg_speed_mps", 0.0),
+                            parsed.get("max_speed_mps", 0.0),
+                            parsed.get("avg_hr"),
+                            parsed.get("max_hr"),
+                            1 if parsed.get("has_gps") else 0,
+                        ),
+                    )
+                    act_id = cur.lastrowid
                 for trk in parsed.get("tracks", []):
                     conn.execute(
                         "INSERT INTO activity_tracks (activity_id, track_name, track_role, color, points_json, waypoints_json, stats_json) VALUES (?, ?, ?, ?, ?, ?, ?)",

@@ -37,7 +37,7 @@ def list_activities(
     activity_type: str | None = Query(default=None),
     search: str | None = Query(default=None),
     include_duplicates: bool = Query(default=False),
-    limit: int = Query(default=50, ge=1, le=200),
+    limit: int = Query(default=500, ge=1, le=2000),
 ) -> list[dict[str, Any]]:
     clauses: list[str] = []
     params: list[Any] = []
