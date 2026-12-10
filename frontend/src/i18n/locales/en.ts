@@ -466,7 +466,7 @@ export const en = {
     OAUTH_AUTHORIZE_FAILED: 'Could not start authorization: {{reason}}',
     PROVIDER_SYNC_FAILED: 'Sync from {{provider}} failed: {{reason}}',
     GARMIN_KEY_NOT_CONFIGURED: 'Garmin Personal API key is not configured.',
-    GARMIN_API_KEY_MISSING: 'GARMIN_PERSONAL_API_KEY is not configured.',
+    INVALID_DATA_MODE: 'Unsupported data mode ({{mode}}).',
     GARMIN_TOKEN_HTTP_ERROR: 'Garmin token endpoint returned HTTP {{status}}.',
     GARMIN_TOKEN_EMPTY: 'Empty response from Garmin token endpoint.',
     GARMIN_TOKEN_UNREADABLE: 'Could not read Bearer token from Garmin Personal API.',

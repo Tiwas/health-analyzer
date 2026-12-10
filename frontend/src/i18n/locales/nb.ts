@@ -468,7 +468,7 @@ export const nb: TranslationDict = {
     OAUTH_AUTHORIZE_FAILED: 'Kunne ikke starte autorisasjon: {{reason}}',
     PROVIDER_SYNC_FAILED: 'Synk fra {{provider}} feilet: {{reason}}',
     GARMIN_KEY_NOT_CONFIGURED: 'Garmin Personal API-nøkkel er ikke konfigurert.',
-    GARMIN_API_KEY_MISSING: 'GARMIN_PERSONAL_API_KEY er ikke konfigurert.',
+    INVALID_DATA_MODE: 'Ugyldig datamodus ({{mode}}).',
     GARMIN_TOKEN_HTTP_ERROR: 'Garmins token-endepunkt returnerte HTTP {{status}}.',
     GARMIN_TOKEN_EMPTY: 'Tom respons fra Garmins token-endepunkt.',
     GARMIN_TOKEN_UNREADABLE: 'Kunne ikke lese Bearer-token fra Garmin Personal API.',

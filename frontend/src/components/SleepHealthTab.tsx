@@ -37,13 +37,15 @@ const STAGE_CODE_MAP: Record<string, SleepStageKey> = {
   awake: 'awake',
 };
 
-function resolveStageKey(raw: string): SleepStageKey {
+function resolveStageKey(raw: string): SleepStageKey | null {
   const key = raw.trim().toLowerCase();
+  if (!key) return null;
   if (key in STAGE_CODE_MAP) return STAGE_CODE_MAP[key];
   if (key.includes('deep')) return 'deep';
   if (key.includes('light')) return 'light';
   if (key.includes('rem')) return 'rem';
-  return 'awake';
+  if (key.includes('awake')) return 'awake';
+  return null;
 }
 
 export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabProps) {
@@ -83,15 +85,20 @@ export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabPr
       const rec = item as Record<string, unknown>;
       const rawLv = String(rec.activityLevel ?? rec.stage ?? rec.level ?? rec.type ?? '');
       const level = resolveStageKey(rawLv);
+      if (!level) continue;
       let weight = Number(rec.duration_sec ?? rec.duration ?? 0);
-      if (!weight && rec.startGMT && rec.endGMT) {
-        const t0 = Date.parse(String(rec.startGMT));
-        const t1 = Date.parse(String(rec.endGMT));
-        if (Number.isFinite(t0) && Number.isFinite(t1) && t1 > t0) {
-          weight = (t1 - t0) / 1000;
+      if (!Number.isFinite(weight) || weight <= 0) {
+        weight = 0;
+        if (rec.startGMT && rec.endGMT) {
+          const t0 = Date.parse(String(rec.startGMT));
+          const t1 = Date.parse(String(rec.endGMT));
+          if (Number.isFinite(t0) && Number.isFinite(t1) && t1 > t0) {
+            weight = (t1 - t0) / 1000;
+          }
         }
       }
-      out.push({ level, weight: weight > 0 ? weight : 1 });
+      if (!(weight > 0)) continue;
+      out.push({ level, weight });
     }
     return out;
   })();

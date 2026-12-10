@@ -64,8 +64,8 @@ class GarminPersonalApiService:
 
         if not self.api_key:
             raise DomainError(
-                "GARMIN_API_KEY_MISSING",
-                "GARMIN_PERSONAL_API_KEY is not configured.",
+                "GARMIN_KEY_NOT_CONFIGURED",
+                "Garmin Personal API key is not configured.",
                 status_code=400,
             )
 
@@ -184,8 +184,8 @@ class GarminPersonalApiService:
     async def sync_recent_data(self, days_back: int = 14, include_fit_files: bool = True) -> dict[str, Any]:
         if not self.is_configured():
             raise DomainError(
-                "GARMIN_API_KEY_MISSING",
-                "GARMIN_PERSONAL_API_KEY is not configured.",
+                "GARMIN_KEY_NOT_CONFIGURED",
+                "Garmin Personal API key is not configured.",
                 status_code=400,
             )
 

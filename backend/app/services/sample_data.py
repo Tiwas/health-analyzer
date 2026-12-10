@@ -7,7 +7,7 @@ from typing import Any
 
 from ..config import settings
 from ..db import get_conn, replace_own_activity_tracks, upsert_activity
-from ..errors import structured_msg
+from ..errors import DomainError, structured_msg
 from .geo import compute_elevation_stats, haversine_m
 
 DEMO_ROUTE_NAME = "Eksempelrute: Frognerseteren – Kobberhaughytta"
@@ -160,7 +160,12 @@ def ensure_personal_mode_on_write(conn: Any) -> bool:
 def set_data_mode(mode: str) -> dict[str, Any]:
     """Explicitly switch between 'demo' and 'personal' views without deleting personal records."""
     if mode not in ("demo", "personal"):
-        raise ValueError(f"Unsupported data mode: {mode}")
+        raise DomainError(
+            "INVALID_DATA_MODE",
+            f"Unsupported data mode: {mode}.",
+            status_code=400,
+            mode=mode,
+        )
     if mode == "demo":
         if not has_demo_data():
             seed_demo_data_if_empty(force=True)

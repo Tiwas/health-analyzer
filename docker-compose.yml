@@ -36,3 +36,4 @@ services:
       - backend
     environment:
       - VITE_API_PROXY=http://backend:8000
+      - APP_NAME=${APP_NAME:-Health Analyzer}

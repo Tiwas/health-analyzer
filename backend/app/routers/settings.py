@@ -201,7 +201,10 @@ def update_privacy_settings(cfg: PrivacySettingsIn) -> dict[str, Any]:
 
 @router.put("/data-mode")
 def update_data_mode(body: DataModeUpdateIn) -> dict[str, Any]:
-    return set_data_mode(body.mode)
+    try:
+        return set_data_mode(body.mode)
+    except DomainError as exc:
+        raise api_error(exc.status_code, exc.code, exc.message, **exc.params) from exc
 
 
 @router.post("/reset-demo")
