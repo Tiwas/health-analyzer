@@ -283,7 +283,7 @@ def detect_and_resolve_overlaps(
         dict(r)
         for r in conn.execute(
             """
-            SELECT id, source, device_type, start_time, duration_sec, has_gps, merged_from_ids_json, user_promoted_at
+            SELECT id, source, device_type, start_time, start_time_estimated, duration_sec, has_gps, merged_from_ids_json, user_promoted_at
             FROM activities
             ORDER BY start_time ASC, id ASC
             """
@@ -306,6 +306,8 @@ def detect_and_resolve_overlaps(
     active_rows = [r for r in rows if r["id"] not in merged_away_ids]
     parsed: list[tuple[dict[str, Any], datetime, float]] = []
     for r in active_rows:
+        if r.get("start_time_estimated"):
+            continue
         dt = _parse_dt(r["start_time"])
         if dt is not None:
             dur = max(float(r.get("duration_sec") or 60.0), 60.0)

@@ -97,6 +97,8 @@ def _iso(dt: datetime | None) -> str | None:
         return None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
     return dt.isoformat()
 
 
@@ -546,10 +548,7 @@ def _parse_kml_gx_track_points(track_el: ET.Element) -> list[dict[str, Any]]:
             continue
         t_str: str | None = None
         if i < len(whens) and whens[i]:
-            try:
-                t_str = datetime.fromisoformat(whens[i].replace("Z", "+00:00")).isoformat()
-            except ValueError:
-                t_str = None
+            t_str = _parse_iso_time(whens[i])
         pts.append({
             "lon": float(parts[0]),
             "lat": float(parts[1]),
@@ -568,7 +567,12 @@ def _parse_iso_time(raw_ts: str | None) -> str | None:
     if not raw_ts or not raw_ts.strip():
         return None
     try:
-        return datetime.fromisoformat(raw_ts.strip().replace("Z", "+00:00")).isoformat()
+        dt = datetime.fromisoformat(raw_ts.strip().replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        else:
+            dt = dt.astimezone(timezone.utc)
+        return dt.isoformat()
     except ValueError:
         return None
 
@@ -949,7 +953,7 @@ def parse_tcx_bytes(raw: bytes, filename: str = "upload.tcx") -> dict[str, Any]:
                         if v_el is not None and v_el.text:
                             hr_val = int(float(v_el.text))
 
-                    t_str = time_el.text.strip() if time_el is not None and time_el.text else None
+                    t_str = _parse_iso_time(time_el.text) if time_el is not None and time_el.text else None
                     if start_time is None and t_str:
                         start_time = t_str
 

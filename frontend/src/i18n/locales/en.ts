@@ -163,6 +163,14 @@ export const en = {
     bpCol: 'Blood Pressure',
     readinessCol: 'Readiness / Temp',
     resilienceCol: 'Resilience / Vasc. Age',
+    bodyAndFitness: 'Body Composition & Fitness',
+    muscleMass: 'Muscle mass',
+    bmi: 'BMI',
+    vo2Max: 'VO2 max',
+    fitnessAge: 'Fitness age',
+    dailySpo2: 'Daily SpO2',
+    tagsLabel: 'Tags',
+    sleepTimelineTitle: 'Sleep stage timeline',
   },
   route3d: {
     title: '3D Topographic Route Analysis',
@@ -287,7 +295,8 @@ export const en = {
     sendGarminUsbTitle: 'Direct via USB (Watch / Alpha / Edge)',
     sendGarminScanUsb: 'Scan USB',
     sendGarminScanning: 'Scanning USB devices...',
-    sendGarminNoUsb: 'No connected Garmin USB device found. Plug in your watch or Alpha via USB (or set GARMIN_DEVICE_PATH), then click Scan USB.',
+    sendGarminNoUsb: 'No connected Garmin USB mass-storage device found. Plug in your device via USB (or set GARMIN_DEVICE_PATH), then click Scan USB. Note: newer watches that connect via MTP instead of USB mass storage are not exposed as drives — use wireless Garmin Connect / Explore below.',
+    sendGarminDockerNoUsb: 'Direct USB device transfer is unavailable when the backend runs inside Docker. Use wireless transfer via Garmin Connect / Explore below, or run the backend natively.',
     sendGarminSendDevice: 'Send to device',
     sendGarminUsbSent: 'Sent "{{file}}" to {{device}}. Safely disconnect USB to load the course on your device.',
     sendGarminWebTitle: 'Wireless via Garmin Connect / Explore',
@@ -500,6 +509,7 @@ export const en = {
     GARMIN_HEALTH_RANGE_ERROR: 'Health {{endpoint}}: {{reason}}',
     GARMIN_SLEEP_ERROR: 'Sleep {{date}} skipped: {{reason}}',
     GARMIN_FITNESS_AGE_SKIPPED: 'Fitness age skipped: {{reason}}',
+    TRACK_REPLACED_DURING_CORRECTION: 'Track was replaced by a concurrent sync during correction — please run correction again.',
   },
 };
 

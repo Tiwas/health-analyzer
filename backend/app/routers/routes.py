@@ -18,6 +18,7 @@ from ..services.garmin_device import (
     GARMIN_CONNECT_COURSES_URL,
     GARMIN_EXPLORE_URL,
     discover_garmin_usb_devices,
+    is_running_in_docker,
     write_gpx_to_garmin_device,
 )
 from ..services.geo import (
@@ -59,9 +60,12 @@ async def search_location(q: str = Query(..., min_length=1)) -> list[dict[str, A
 @router.get("/garmin-devices")
 async def list_garmin_devices() -> dict[str, Any]:
     """List connected Garmin USB devices ready to receive GPX courses/tracks."""
+    in_docker = is_running_in_docker()
     devices = await run_in_threadpool(discover_garmin_usb_devices)
     return {
         "devices": devices,
+        "usb_supported": not in_docker,
+        "usb_unavailable_reason": "DOCKER_NO_USB" if in_docker else None,
         "garmin_connect_courses_url": GARMIN_CONNECT_COURSES_URL,
         "garmin_explore_url": GARMIN_EXPLORE_URL,
     }
@@ -152,7 +156,8 @@ def update_planned_route(route_id: int, route: PlannedRouteIn) -> dict[str, Any]
             UPDATE planned_routes SET
                 name = ?, description = ?, activity_profile = ?, anchors_json = ?,
                 segments_json = ?, coordinates_json = ?, distance_m = ?,
-                elevation_gain_m = ?, elevation_loss_m = ?, estimated_duration_sec = ?, updated_at = ?
+                elevation_gain_m = ?, elevation_loss_m = ?, estimated_duration_sec = ?,
+                is_demo = 0, updated_at = ?
             WHERE id = ?
             """,
             (

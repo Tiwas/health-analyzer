@@ -82,7 +82,16 @@ export function App() {
     >
       <Suspense
         fallback={
-          <div className="flex items-center justify-center py-20 text-sm text-slate-400">
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '80px 0',
+              fontSize: 14,
+              color: 'var(--muted)',
+            }}
+          >
             {t.common.loading}
           </div>
         }

@@ -21,12 +21,73 @@ interface SleepHealthTabProps {
 }
 
 export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabProps) {
-  const { t, locale } = useI18n();
+  const { t, locale, fmt } = useI18n();
   const [selectedDate, setSelectedDate] = useState<string>(sleep[sleep.length - 1]?.date || '');
 
   const activeSleep = sleep.find((s) => s.date === selectedDate) || sleep[sleep.length - 1];
   const activeHealth =
     health.find((h) => h.date === (activeSleep?.date || selectedDate)) || health[health.length - 1];
+
+  const activeTags = Array.from(
+    new Set([...(activeHealth?.tags || []), ...(activeSleep?.tags || [])].filter(Boolean)),
+  );
+  const hasBodyFitness =
+    activeHealth != null &&
+    (activeHealth.muscle_mass_kg != null ||
+      activeHealth.bmi != null ||
+      activeHealth.vo2_max != null ||
+      activeHealth.fitness_age != null ||
+      activeHealth.spo2_avg != null ||
+      activeTags.length > 0);
+
+  // Normalize Garmin sleepLevels / Oura stages into displayable timeline segments
+  const normalizedStages = (() => {
+    const raw = activeSleep?.stages;
+    if (!Array.isArray(raw) || raw.length === 0) return [];
+    const out: { level: 'deep' | 'rem' | 'light' | 'awake'; weight: number }[] = [];
+    for (const item of raw) {
+      if (typeof item === 'string' || typeof item === 'number') {
+        const s = String(item).toLowerCase();
+        const level =
+          s === '0' || s === '1' || s.includes('deep')
+            ? 'deep'
+            : s === '2' || s.includes('light')
+              ? 'light'
+              : s === '3' || s.includes('rem')
+                ? 'rem'
+                : 'awake';
+        out.push({ level, weight: 1 });
+      } else if (item && typeof item === 'object') {
+        const rec = item as Record<string, unknown>;
+        const rawLv = String(rec.activityLevel ?? rec.stage ?? rec.level ?? rec.type ?? '').toLowerCase();
+        const level: 'deep' | 'rem' | 'light' | 'awake' =
+          rawLv === '0' || rawLv.includes('deep')
+            ? 'deep'
+            : rawLv === '1' || rawLv.includes('light')
+              ? 'light'
+              : rawLv === '2' || rawLv.includes('rem')
+                ? 'rem'
+                : 'awake';
+        let weight = Number(rec.duration_sec ?? rec.duration ?? 0);
+        if (!weight && rec.startGMT && rec.endGMT) {
+          const t0 = Date.parse(String(rec.startGMT));
+          const t1 = Date.parse(String(rec.endGMT));
+          if (Number.isFinite(t0) && Number.isFinite(t1) && t1 > t0) {
+            weight = (t1 - t0) / 1000;
+          }
+        }
+        out.push({ level, weight: weight > 0 ? weight : 1 });
+      }
+    }
+    return out;
+  })();
+  const stageTotalWeight = normalizedStages.reduce((acc, s) => acc + s.weight, 0);
+  const stageColors: Record<'deep' | 'rem' | 'light' | 'awake', string> = {
+    deep: '#3b82f6',
+    rem: '#a855f7',
+    light: '#38bdf8',
+    awake: '#f97316',
+  };
 
   const sleepStagesData = sleep.map((s) => ({
     date: formatDateShort(s.date, locale),
@@ -107,6 +168,119 @@ export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabPr
               {t.sleep.stress}: {activeHealth?.stress_avg ?? '–'}
             </div>
           </div>
+        </div>
+      )}
+
+      {(hasBodyFitness || (normalizedStages.length > 0 && stageTotalWeight > 0)) && (
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {hasBodyFitness && activeHealth && (
+            <>
+              <div className="card-title">{t.sleep.bodyAndFitness}</div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 18, alignItems: 'center', fontSize: 13 }}>
+                {activeHealth.muscle_mass_kg != null && (
+                  <div>
+                    <span style={{ color: 'var(--muted)', fontSize: 11.5 }}>{t.sleep.muscleMass}</span>
+                    <div className="mono" style={{ fontWeight: 700 }}>
+                      {activeHealth.muscle_mass_kg} {t.common.kgUnit}
+                    </div>
+                  </div>
+                )}
+                {activeHealth.bmi != null && (
+                  <div>
+                    <span style={{ color: 'var(--muted)', fontSize: 11.5 }}>{t.sleep.bmi}</span>
+                    <div className="mono" style={{ fontWeight: 700 }}>
+                      {activeHealth.bmi}
+                    </div>
+                  </div>
+                )}
+                {activeHealth.vo2_max != null && (
+                  <div>
+                    <span style={{ color: 'var(--muted)', fontSize: 11.5 }}>{t.sleep.vo2Max}</span>
+                    <div className="mono" style={{ fontWeight: 700 }}>
+                      {activeHealth.vo2_max}
+                    </div>
+                  </div>
+                )}
+                {activeHealth.fitness_age != null && (
+                  <div>
+                    <span style={{ color: 'var(--muted)', fontSize: 11.5 }}>{t.sleep.fitnessAge}</span>
+                    <div className="mono" style={{ fontWeight: 700 }}>
+                      {fmt(t.common.yearsShort, { val: activeHealth.fitness_age })}
+                    </div>
+                  </div>
+                )}
+                {activeHealth.spo2_avg != null && (
+                  <div>
+                    <span style={{ color: 'var(--muted)', fontSize: 11.5 }}>{t.sleep.dailySpo2}</span>
+                    <div className="mono" style={{ fontWeight: 700 }}>
+                      {activeHealth.spo2_avg}%
+                    </div>
+                  </div>
+                )}
+                {activeTags.length > 0 && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span style={{ color: 'var(--muted)', fontSize: 11.5 }}>{t.sleep.tagsLabel}:</span>
+                    {activeTags.map((tag) => (
+                      <span
+                        key={tag}
+                        style={{
+                          padding: '2px 8px',
+                          borderRadius: 999,
+                          fontSize: 11.5,
+                          background: 'rgba(56, 189, 248, 0.14)',
+                          border: '1px solid rgba(56, 189, 248, 0.35)',
+                          color: '#bae6fd',
+                        }}
+                      >
+                        {tag}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+
+          {normalizedStages.length > 0 && stageTotalWeight > 0 && (
+            <div>
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  marginBottom: 6,
+                  fontSize: 12,
+                  color: 'var(--muted)',
+                }}
+              >
+                <span style={{ fontWeight: 600, color: 'var(--text)' }}>{t.sleep.sleepTimelineTitle}</span>
+                <span>
+                  {t.sleep.deepSleep} · {t.sleep.remSleep} · {t.sleep.lightSleep} · {t.sleep.awakeTime}
+                </span>
+              </div>
+              <div
+                style={{
+                  display: 'flex',
+                  width: '100%',
+                  height: 14,
+                  borderRadius: 7,
+                  overflow: 'hidden',
+                  background: 'var(--surface-2)',
+                }}
+              >
+                {normalizedStages.map((seg, i) => (
+                  <div
+                    key={i}
+                    style={{
+                      width: `${(seg.weight / stageTotalWeight) * 100}%`,
+                      background: stageColors[seg.level],
+                    }}
+                    title={seg.level}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

@@ -12,7 +12,7 @@ from ..errors import DomainError, api_error, structured_msg
 from ..models import ApiKeyUpdateIn, PrivacySettingsIn, SyncRequest
 from ..services.garmin_api import GarminPersonalApiService
 from ..services.priority import detect_and_resolve_overlaps, get_source_priorities, save_source_priorities
-from ..services.sample_data import clear_demo_data, has_demo_data, seed_demo_data_if_empty
+from ..services.sample_data import clear_demo_data, get_data_mode, has_demo_data, seed_demo_data_if_empty
 from ..uploads import parse_activity_path_async
 from .providers import _get_sync_lock
 
@@ -33,10 +33,14 @@ def get_status() -> dict[str, Any]:
     with get_conn() as conn:
         last_sync_row = conn.execute("SELECT value FROM app_settings WHERE key = 'last_sync_at'").fetchone()
         priv_row = conn.execute("SELECT value FROM app_settings WHERE key = 'privacy_settings'").fetchone()
-        act_count = conn.execute("SELECT COUNT(*) FROM activities").fetchone()[0]
-        alpha_count = conn.execute("SELECT COUNT(*) FROM activities WHERE device_type = 'alpha'").fetchone()[0]
+        demo_active = has_demo_data(conn)
+        data_mode = get_data_mode(conn)
+        src_clause = "source = 'demo'" if data_mode == "demo" else "source != 'demo'"
+        act_count = conn.execute(f"SELECT COUNT(*) FROM activities WHERE {src_clause}").fetchone()[0]
+        alpha_count = conn.execute(
+            f"SELECT COUNT(*) FROM activities WHERE device_type = 'alpha' AND {src_clause}"
+        ).fetchone()[0]
 
-    demo_active = has_demo_data()
     privacy = json.loads(priv_row["value"]) if priv_row else {"enabled": False, "home_lat": None, "home_lon": None, "radius_m": 300.0}
     return {
         "garmin_api_configured": svc.is_configured(),
@@ -48,7 +52,7 @@ def get_status() -> dict[str, Any]:
         "activities_count": act_count,
         "alpha_activities_count": alpha_count,
         "has_demo_data": demo_active,
-        "data_mode": "demo" if demo_active else "personal",
+        "data_mode": data_mode,
         "privacy_settings": privacy,
     }
 

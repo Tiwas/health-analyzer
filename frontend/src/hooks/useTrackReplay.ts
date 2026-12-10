@@ -1,4 +1,4 @@
-import { useEffect, type Dispatch, type SetStateAction } from 'react';
+import { useEffect, useRef, type Dispatch, type SetStateAction } from 'react';
 
 interface UseTrackReplayOptions {
   playing: boolean;
@@ -8,7 +8,12 @@ interface UseTrackReplayOptions {
   setPlaying: Dispatch<SetStateAction<boolean>>;
 }
 
-/** Advances replay index at an interval and step size proportional to replaySpeed. */
+const TICK_MS = 50;
+
+/**
+ * Advances replay index on a fixed 50ms clock using a floating-point accumulator
+ * so 0.5x, 1x, 2x, and 4x speeds remain strictly proportional across both short and long tracks.
+ */
 export function useTrackReplay({
   playing,
   pointCount,
@@ -16,20 +21,37 @@ export function useTrackReplay({
   setHoverIdx,
   setPlaying,
 }: UseTrackReplayOptions): void {
+  const posRef = useRef<number | null>(null);
+
   useEffect(() => {
-    if (!playing || pointCount < 2) return;
-    const rawStep = (pointCount / 350) * replaySpeed;
-    const step = rawStep >= 1 ? Math.max(1, Math.round(rawStep)) : 1;
-    const intervalMs = rawStep >= 1 ? 80 : Math.max(40, Math.round(80 / rawStep));
+    if (!playing || pointCount < 2) {
+      posRef.current = null;
+      return;
+    }
+
+    const stepPerTick = (pointCount / 350) * replaySpeed * (TICK_MS / 80);
+
     const id = window.setInterval(() => {
       setHoverIdx((prev) => {
         if (prev >= pointCount - 1) {
+          posRef.current = null;
           setPlaying(false);
           return prev;
         }
-        return Math.min(pointCount - 1, prev + step);
+        // Re-sync float cursor if user scrubbed the timeline externally
+        if (posRef.current === null || Math.abs(Math.floor(posRef.current) - prev) > Math.max(2, Math.ceil(stepPerTick) + 1)) {
+          posRef.current = prev;
+        }
+        const nextFloat = posRef.current + stepPerTick;
+        posRef.current = nextFloat;
+        const nextIdx = Math.min(pointCount - 1, Math.floor(nextFloat));
+        if (nextIdx >= pointCount - 1) {
+          setPlaying(false);
+        }
+        return nextIdx;
       });
-    }, intervalMs);
+    }, TICK_MS);
+
     return () => window.clearInterval(id);
   }, [playing, pointCount, replaySpeed, setHoverIdx, setPlaying]);
 }

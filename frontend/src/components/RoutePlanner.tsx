@@ -154,6 +154,7 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
     explore: 'https://explore.garmin.com/',
   });
   const [garminModalMsg, setGarminModalMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [garminUsbSupported, setGarminUsbSupported] = useState(true);
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -911,6 +912,7 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
     try {
       const res = await api.listGarminDevices();
       setGarminDevices(res.devices);
+      setGarminUsbSupported(res.usb_supported !== false);
       setGarminLinks({
         connect: res.garmin_connect_courses_url,
         explore: res.garmin_explore_url,
@@ -1595,6 +1597,8 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
                     </div>
                   ))}
                 </div>
+              ) : !garminUsbSupported ? (
+                <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>{t.planner.sendGarminDockerNoUsb}</div>
               ) : (
                 <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>{t.planner.sendGarminNoUsb}</div>
               )}

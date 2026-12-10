@@ -50,7 +50,17 @@ def _parse_garmin_device_name(garmin_dir: Path, fallback: str) -> str:
     return fallback
 
 
-def _inspect_candidate_root(root_path: Path, *, explicit: bool = False) -> dict[str, str] | None:
+def is_running_in_docker() -> bool:
+    """Return True when the backend process appears to run inside a Docker container."""
+    return Path("/.dockerenv").exists() or os.environ.get("RUNNING_IN_DOCKER", "").strip().lower() in ("1", "true", "yes")
+
+
+def _inspect_candidate_root(
+    root_path: Path,
+    *,
+    explicit: bool = False,
+    require_device_xml: bool = False,
+) -> dict[str, str] | None:
     try:
         if not root_path.exists() or not root_path.is_dir():
             return None
@@ -79,6 +89,8 @@ def _inspect_candidate_root(root_path: Path, *, explicit: bool = False) -> dict[
     newfiles_dir = _find_child_ci(garmin_dir, "newfiles")
     gpx_dir = _find_child_ci(garmin_dir, "gpx")
     has_device_xml = _find_child_ci(garmin_dir, "garmindevice.xml") is not None
+    if require_device_xml and not has_device_xml:
+        return None
 
     if newfiles_dir and newfiles_dir.is_dir():
         target_dir = newfiles_dir
@@ -140,6 +152,15 @@ def _candidate_mount_roots() -> list[Path]:
     return roots
 
 
+def _is_windows_fixed_drive(root: Path) -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        return ctypes.windll.kernel32.GetDriveTypeW(str(root)) == DRIVE_FIXED
+    except Exception:
+        return False
+
+
 def discover_garmin_usb_devices() -> list[dict[str, str]]:
     """Discover connected Garmin USB devices exposing GARMIN/NEWFILES or GARMIN/GPX."""
     found: list[dict[str, str]] = []
@@ -153,7 +174,8 @@ def discover_garmin_usb_devices() -> list[dict[str, str]]:
             found.append(dev)
 
     for root in _candidate_mount_roots():
-        dev = _inspect_candidate_root(root, explicit=False)
+        require_xml = _is_windows_fixed_drive(root)
+        dev = _inspect_candidate_root(root, explicit=False, require_device_xml=require_xml)
         if dev and dev["target_dir"] not in seen:
             seen.add(dev["target_dir"])
             found.append(dev)

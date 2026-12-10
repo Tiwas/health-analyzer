@@ -123,7 +123,7 @@ All configuration options in [`.env.example`](.env.example):
 | `DATABASE_URL` | `sqlite:///./data/garmin_dashboard.db` | Local SQLite database path |
 | `ALPHA_IMPORT_DIR` | `./data/alpha_imports` | Folder scanned for `.FIT`/`.GPX`/`.TCX`/`.KML`/`.KMZ` imports |
 | `ALPHA_DOG_NAMES` | *(empty)* | Comma-separated dog names automatically tagged as dog tracks |
-| `GARMIN_DEVICE_PATH` | *(empty)* | Optional override path to a mounted Garmin USB device (`GARMIN/` or `GARMIN/NewFiles/`) |
+| `GARMIN_DEVICE_PATH` | *(empty)* | Optional override path to a mounted Garmin USB mass-storage device (`GARMIN/` or `GARMIN/NewFiles/`); MTP-only watches and Docker containers should use wireless Garmin Connect/Explore GPX import |
 | `VALHALLA_BASE_URL` | `https://valhalla1.openstreetmap.de` | Valhalla routing/map-matching endpoint for trail, bicycle, and road snapping |
 | `KARTVERKET_ELEVATION_URL` | `https://ws.geonorge.no/hoydedata/v1/punkt` | Kartverket Høydedata endpoint used automatically inside Norway |
 | `OPENTOPODATA_URL` | `https://api.opentopodata.org/v1/eudem25m,srtm30m` | Global elevation fallback endpoint outside Norway |

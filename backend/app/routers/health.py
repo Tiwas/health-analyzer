@@ -7,51 +7,63 @@ from fastapi import APIRouter, Query
 
 from ..db import get_conn
 from ..services.priority import get_source_priorities, merge_daily_health_rows, merge_sleep_rows
-from ..services.sample_data import has_demo_data
+from ..services.sample_data import get_data_mode
 
 router = APIRouter(prefix="/api/health", tags=["health"])
+
+
+def _source_filter_sql(mode: str) -> str:
+    return "source = 'demo'" if mode == "demo" else "source != 'demo'"
 
 
 @router.get("/overview")
 def get_overview(days: int = Query(default=30, ge=7, le=365)) -> dict[str, Any]:
     cutoff = (date.today() - timedelta(days=days)).isoformat()
     with get_conn() as conn:
+        mode = get_data_mode(conn)
+        src_clause = _source_filter_sql(mode)
         priorities = get_source_priorities(conn)
         raw_health = [
             dict(r)
-            for r in conn.execute("SELECT * FROM daily_health WHERE date >= ? ORDER BY date ASC", (cutoff,)).fetchall()
+            for r in conn.execute(
+                f"SELECT * FROM daily_health WHERE date >= ? AND {src_clause} ORDER BY date ASC",
+                (cutoff,),
+            ).fetchall()
         ]
         raw_sleep = [
             dict(r)
-            for r in conn.execute("SELECT * FROM sleep_records WHERE date >= ? ORDER BY date ASC", (cutoff,)).fetchall()
+            for r in conn.execute(
+                f"SELECT * FROM sleep_records WHERE date >= ? AND {src_clause} ORDER BY date ASC",
+                (cutoff,),
+            ).fetchall()
         ]
         recent_activities = [
             dict(r)
             for r in conn.execute(
-                """
+                f"""
                 SELECT id, external_id, source, device_name, device_type, name, activity_type,
                        start_time, duration_sec, distance_m, elevation_gain_m, corrected_gain_m,
                        avg_speed_mps, avg_hr, has_gps, is_snapped, is_elevation_corrected,
                        elevation_provider, start_time_estimated, overlap_group_id, is_duplicate_hidden
                 FROM activities
-                WHERE COALESCE(is_duplicate_hidden, 0) = 0
+                WHERE COALESCE(is_duplicate_hidden, 0) = 0 AND {src_clause}
                 ORDER BY start_time DESC
                 LIMIT 8
                 """
             ).fetchall()
         ]
         totals = conn.execute(
-            """
+            f"""
             SELECT COUNT(*) AS count,
                    COALESCE(SUM(distance_m), 0) AS total_distance_m,
                    COALESCE(SUM(duration_sec), 0) AS total_duration_sec,
                    COALESCE(SUM(COALESCE(corrected_gain_m, elevation_gain_m)), 0) AS total_gain_m
             FROM activities
-            WHERE COALESCE(is_duplicate_hidden, 0) = 0
+            WHERE COALESCE(is_duplicate_hidden, 0) = 0 AND {src_clause}
             """
         ).fetchone()
 
-    exclude_demo = not has_demo_data()
+    exclude_demo = mode != "demo"
     health_asc = merge_daily_health_rows(raw_health, priorities, exclude_demo=exclude_demo)[-days:]
     sleep_asc = merge_sleep_rows(raw_sleep, priorities, exclude_demo=exclude_demo)[-days:]
 
@@ -85,26 +97,34 @@ def get_overview(days: int = Query(default=30, ge=7, le=365)) -> dict[str, Any]:
 def get_daily_health(days: int = Query(default=30, ge=1, le=365)) -> list[dict[str, Any]]:
     cutoff = (date.today() - timedelta(days=days)).isoformat()
     with get_conn() as conn:
+        mode = get_data_mode(conn)
+        src_clause = _source_filter_sql(mode)
         priorities = get_source_priorities(conn)
         raw_rows = [
             dict(r)
-            for r in conn.execute("SELECT * FROM daily_health WHERE date >= ? ORDER BY date ASC", (cutoff,)).fetchall()
+            for r in conn.execute(
+                f"SELECT * FROM daily_health WHERE date >= ? AND {src_clause} ORDER BY date ASC",
+                (cutoff,),
+            ).fetchall()
         ]
-    exclude_demo = not has_demo_data()
-    return merge_daily_health_rows(raw_rows, priorities, exclude_demo=exclude_demo)[-days:]
+    return merge_daily_health_rows(raw_rows, priorities, exclude_demo=(mode != "demo"))[-days:]
 
 
 @router.get("/sleep")
 def get_sleep_records(days: int = Query(default=30, ge=1, le=365)) -> list[dict[str, Any]]:
     cutoff = (date.today() - timedelta(days=days)).isoformat()
     with get_conn() as conn:
+        mode = get_data_mode(conn)
+        src_clause = _source_filter_sql(mode)
         priorities = get_source_priorities(conn)
         raw_rows = [
             dict(r)
-            for r in conn.execute("SELECT * FROM sleep_records WHERE date >= ? ORDER BY date ASC", (cutoff,)).fetchall()
+            for r in conn.execute(
+                f"SELECT * FROM sleep_records WHERE date >= ? AND {src_clause} ORDER BY date ASC",
+                (cutoff,),
+            ).fetchall()
         ]
-    exclude_demo = not has_demo_data()
-    return merge_sleep_rows(raw_rows, priorities, exclude_demo=exclude_demo)[-days:]
+    return merge_sleep_rows(raw_rows, priorities, exclude_demo=(mode != "demo"))[-days:]
 
 
 @router.get("/correlations")
@@ -112,31 +132,39 @@ def get_correlations(days: int = Query(default=30, ge=7, le=180)) -> list[dict[s
     """Join effective daily health, sleep, and deduplicated daily training load."""
     cutoff = (date.today() - timedelta(days=days)).isoformat()
     with get_conn() as conn:
+        mode = get_data_mode(conn)
+        src_clause = _source_filter_sql(mode)
         priorities = get_source_priorities(conn)
         raw_health = [
             dict(r)
-            for r in conn.execute("SELECT * FROM daily_health WHERE date >= ? ORDER BY date ASC", (cutoff,)).fetchall()
+            for r in conn.execute(
+                f"SELECT * FROM daily_health WHERE date >= ? AND {src_clause} ORDER BY date ASC",
+                (cutoff,),
+            ).fetchall()
         ]
         raw_sleep = [
             dict(r)
-            for r in conn.execute("SELECT * FROM sleep_records WHERE date >= ? ORDER BY date ASC", (cutoff,)).fetchall()
+            for r in conn.execute(
+                f"SELECT * FROM sleep_records WHERE date >= ? AND {src_clause} ORDER BY date ASC",
+                (cutoff,),
+            ).fetchall()
         ]
         act_rows = [
             dict(r)
             for r in conn.execute(
-                """
+                f"""
                 SELECT substr(start_time, 1, 10) AS act_date,
                        SUM(distance_m) AS day_distance_m,
                        SUM(duration_sec) AS day_duration_sec
                 FROM activities
-                WHERE COALESCE(is_duplicate_hidden, 0) = 0 AND substr(start_time, 1, 10) >= ?
+                WHERE COALESCE(is_duplicate_hidden, 0) = 0 AND {src_clause} AND substr(start_time, 1, 10) >= ?
                 GROUP BY substr(start_time, 1, 10)
                 """,
                 (cutoff,),
             ).fetchall()
         ]
 
-    exclude_demo = not has_demo_data()
+    exclude_demo = mode != "demo"
     health_by_date = {r["date"]: r for r in merge_daily_health_rows(raw_health, priorities, exclude_demo=exclude_demo)}
     sleep_by_date = {r["date"]: r for r in merge_sleep_rows(raw_sleep, priorities, exclude_demo=exclude_demo)}
     act_by_date = {r["act_date"]: r for r in act_rows}

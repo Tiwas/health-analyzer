@@ -623,9 +623,11 @@ async def _sync_withings(client: httpx.AsyncClient, token: str, start_d: date, e
         for d_str, row in by_day.items():
             conn.execute(
                 """
-                INSERT INTO daily_health (date, source, weight_kg, body_fat_pct, bp_systolic, bp_diastolic)
-                VALUES (?, 'withings', ?, ?, ?, ?)
+                INSERT INTO daily_health (date, source, steps, step_goal, weight_kg, body_fat_pct, bp_systolic, bp_diastolic)
+                VALUES (?, 'withings', NULL, NULL, ?, ?, ?, ?)
                 ON CONFLICT(date, source) DO UPDATE SET
+                    steps = NULL,
+                    step_goal = NULL,
                     weight_kg = COALESCE(excluded.weight_kg, daily_health.weight_kg),
                     body_fat_pct = COALESCE(excluded.body_fat_pct, daily_health.body_fat_pct),
                     bp_systolic = COALESCE(excluded.bp_systolic, daily_health.bp_systolic),

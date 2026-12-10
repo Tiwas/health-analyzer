@@ -24,6 +24,7 @@ from ..services.geo import (
 )
 from ..services.priority import detect_and_resolve_overlaps, merge_activities_tracks
 from ..services.routing import snap_gps_track_valhalla
+from ..services.sample_data import get_data_mode
 
 router = APIRouter(prefix="/api/activities", tags=["activities"])
 
@@ -130,22 +131,27 @@ def list_activities(
         clauses.append("(name LIKE ? OR device_name LIKE ? OR source LIKE ?)")
         params.extend([f"%{search}%", f"%{search}%", f"%{search}%"])
 
-    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    count_sql = f"SELECT COUNT(*) AS cnt FROM activities {where}"
-    sql = f"""
-        SELECT id, external_id, source, device_name, device_type, name, activity_type,
-               start_time, start_time_estimated, duration_sec, moving_duration_sec, distance_m,
-               elevation_gain_m, elevation_loss_m, corrected_gain_m, corrected_loss_m,
-               avg_speed_mps, max_speed_mps, avg_hr, max_hr, calories, avg_cadence, avg_power,
-               training_effect_aerobic, training_effect_anaerobic,
-               has_gps, is_snapped, is_elevation_corrected, elevation_provider,
-               user_promoted_at, overlap_group_id, is_duplicate_hidden
-        FROM activities
-        {where}
-        ORDER BY start_time DESC
-        LIMIT ? OFFSET ?
-    """
     with get_conn() as conn:
+        mode = get_data_mode(conn)
+        if mode == "demo":
+            clauses.append("source = 'demo'")
+        else:
+            clauses.append("source != 'demo'")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        count_sql = f"SELECT COUNT(*) AS cnt FROM activities {where}"
+        sql = f"""
+            SELECT id, external_id, source, device_name, device_type, name, activity_type,
+                   start_time, start_time_estimated, duration_sec, moving_duration_sec, distance_m,
+                   elevation_gain_m, elevation_loss_m, corrected_gain_m, corrected_loss_m,
+                   avg_speed_mps, max_speed_mps, avg_hr, max_hr, calories, avg_cadence, avg_power,
+                   training_effect_aerobic, training_effect_anaerobic,
+                   has_gps, is_snapped, is_elevation_corrected, elevation_provider,
+                   user_promoted_at, overlap_group_id, is_duplicate_hidden
+            FROM activities
+            {where}
+            ORDER BY start_time DESC
+            LIMIT ? OFFSET ?
+        """
         total = int(conn.execute(count_sql, params).fetchone()["cnt"])
         rows = conn.execute(sql, [*params, limit, offset]).fetchall()
     response.headers["X-Total-Count"] = str(total)
@@ -445,11 +451,22 @@ async def correct_activity(activity_id: int, req: CorrectionRequest) -> dict[str
     else:
         new_snap_flag = act["is_snapped"]
 
+    replaced_tracks = 0
     with get_conn() as conn:
         for pts_json, snapped_json, tr_id in track_updates:
-            conn.execute(
+            cur = conn.execute(
                 "UPDATE activity_tracks SET points_json = ?, snapped_points_json = ? WHERE id = ?",
                 (pts_json, snapped_json, tr_id),
+            )
+            if cur.rowcount == 0:
+                replaced_tracks += 1
+        if replaced_tracks > 0:
+            messages.append(
+                structured_msg(
+                    "TRACK_REPLACED_DURING_CORRECTION",
+                    "Track was replaced by a concurrent sync while correcting; please run correction again.",
+                    count=replaced_tracks,
+                )
             )
         conn.execute(
             """

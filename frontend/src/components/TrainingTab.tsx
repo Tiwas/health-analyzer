@@ -329,7 +329,11 @@ export function TrainingTab({
                       </div>
                     </td>
                     <td>
-                      <span className={`badge ${act.device_type === 'alpha' ? 'badge-alpha' : 'badge-watch'}`}>
+                      <span
+                        className={`badge ${
+                          getDeviceCategory(act.device_type) === 'alpha_handheld' ? 'badge-alpha' : 'badge-watch'
+                        }`}
+                      >
                         {act.device_name || act.device_type}
                       </span>
                     </td>

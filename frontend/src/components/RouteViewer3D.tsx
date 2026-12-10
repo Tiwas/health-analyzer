@@ -121,6 +121,16 @@ function approxBoundsSpanKm(bounds: maplibregl.LngLatBounds): number {
   return Math.hypot(dLatKm, dLonKm);
 }
 
+function computeMinMax(values: number[]): { min: number; max: number } {
+  let min = values[0];
+  let max = values[0];
+  for (let i = 1; i < values.length; i++) {
+    if (values[i] < min) min = values[i];
+    if (values[i] > max) max = values[i];
+  }
+  return { min, max };
+}
+
 function buildColoredSegmentsGeoJson(points: TrackPoint[], colorBy: ColorBy, fixedColor: string) {
   if (points.length < 2) return { type: 'FeatureCollection' as const, features: [] };
 
@@ -158,8 +168,7 @@ function buildColoredSegmentsGeoJson(points: TrackPoint[], colorBy: ColorBy, fix
       ],
     };
   }
-  const minV = Math.min(...validVals);
-  const maxV = Math.max(...validVals);
+  const { min: minV, max: maxV } = computeMinMax(validVals);
   const span = Math.max(maxV - minV, 0.001);
 
   // Quantize into 24 discrete color buckets (bucket -1 = missing telemetry -> neutral gray)
@@ -873,8 +882,7 @@ export function RouteViewer3D({
         .map((p) => metricForColorBy(p, colorBy))
         .filter((v): v is number => v !== null && Number.isFinite(v));
       if (vals.length) {
-        const minV = Math.min(...vals);
-        const maxV = Math.max(...vals);
+        const { min: minV, max: maxV } = computeMinMax(vals);
         if (maxV - minV > 0.001) {
           const intl = LOCALES[locale].intlLocale;
           const fmtNum = (n: number, digits: number) =>

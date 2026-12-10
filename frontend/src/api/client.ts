@@ -185,6 +185,8 @@ export const api = {
   listGarminDevices: () =>
     request<{
       devices: { id: string; name: string; mount_path: string; target_dir: string; kind: 'newfiles' | 'gpx' }[];
+      usb_supported?: boolean;
+      usb_unavailable_reason?: string | null;
       garmin_connect_courses_url: string;
       garmin_explore_url: string;
     }>('/api/routes/garmin-devices'),

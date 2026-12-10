@@ -75,8 +75,8 @@ CREATE INDEX IF NOT EXISTS idx_tracks_activity_id ON activity_tracks(activity_id
 CREATE TABLE IF NOT EXISTS daily_health (
     date TEXT NOT NULL,
     source TEXT NOT NULL DEFAULT 'garmin_api',
-    steps INTEGER DEFAULT 0,
-    step_goal INTEGER DEFAULT 10000,
+    steps INTEGER,
+    step_goal INTEGER,
     resting_hr INTEGER,
     min_hr INTEGER,
     max_hr INTEGER,
@@ -256,8 +256,8 @@ def _migrate_existing_tables(conn: sqlite3.Connection) -> None:
             CREATE TABLE daily_health_v2 (
                 date TEXT NOT NULL,
                 source TEXT NOT NULL DEFAULT 'garmin_api',
-                steps INTEGER DEFAULT 0,
-                step_goal INTEGER DEFAULT 10000,
+                steps INTEGER,
+                step_goal INTEGER,
                 resting_hr INTEGER,
                 min_hr INTEGER,
                 max_hr INTEGER,
@@ -356,6 +356,61 @@ def _migrate_existing_tables(conn: sqlite3.Connection) -> None:
         conn.execute("DROP TABLE sleep_records;")
         conn.execute("ALTER TABLE sleep_records_v2 RENAME TO sleep_records;")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sleep_date ON sleep_records(date DESC);")
+
+    # 4. E1: Clear fabricated 0/10000 steps on sources that do not supply step counts (Withings)
+    conn.execute("UPDATE daily_health SET steps = NULL, step_goal = NULL WHERE source = 'withings'")
+
+    # 5. E5: Mark legacy unmodified demo routes as is_demo = 1 only when BOTH name and coordinates match
+    _migrate_demo_routes(conn)
+
+    # 6. E4: Normalize existing activity start_time values to UTC ISO-8601 (+00:00)
+    _migrate_activity_timestamps_to_utc(conn)
+
+
+def _migrate_demo_routes(conn: sqlite3.Connection) -> None:
+    from .services.sample_data import DEMO_ROUTE_COORDS, DEMO_ROUTE_NAME
+
+    rows = conn.execute(
+        "SELECT id, coordinates_json FROM planned_routes WHERE is_demo = 0 AND name = ?",
+        (DEMO_ROUTE_NAME,),
+    ).fetchall()
+    for row in rows:
+        try:
+            coords = json.loads(row["coordinates_json"] or "[]")
+        except Exception:
+            continue
+        if coords == DEMO_ROUTE_COORDS:
+            conn.execute("UPDATE planned_routes SET is_demo = 1 WHERE id = ?", (row["id"],))
+
+
+def _migrate_activity_timestamps_to_utc(conn: sqlite3.Connection) -> None:
+    from datetime import datetime, timezone
+
+    rows = conn.execute("SELECT id, start_time, raw_metadata_json FROM activities").fetchall()
+    for row in rows:
+        raw_st = (row["start_time"] or "").strip()
+        if not raw_st:
+            continue
+        # Already canonical UTC with +00:00? Still check if raw_metadata has a more authoritative UTC field when naive.
+        candidate = raw_st
+        try:
+            meta = json.loads(row["raw_metadata_json"] or "{}")
+            if isinstance(meta, dict) and ("+" not in raw_st and not raw_st.endswith("Z")):
+                gmt_val = meta.get("startTimeGMT") or meta.get("start_date")
+                if isinstance(gmt_val, str) and gmt_val.strip():
+                    candidate = gmt_val.strip()
+        except Exception:
+            pass
+
+        try:
+            parsed = datetime.fromisoformat(candidate.replace("Z", "+00:00").replace(" ", "T"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            utc_iso = parsed.astimezone(timezone.utc).isoformat()
+            if utc_iso != raw_st:
+                conn.execute("UPDATE activities SET start_time = ? WHERE id = ?", (utc_iso, row["id"]))
+        except ValueError:
+            continue
 
 
 def init_db(db_path: Path | None = None) -> None:
