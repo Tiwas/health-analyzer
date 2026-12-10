@@ -131,6 +131,11 @@ def _hmac_unit_float(salt: str, label: str) -> float:
     return int.from_bytes(digest[:8], "big") / float(1 << 64)
 
 
+# The secret centre shift d lies in [MIN, MAX] * r, so d <= r/2.
+PRIVACY_SHIFT_MIN_FRACTION = 0.15
+PRIVACY_SHIFT_MAX_FRACTION = 0.35
+
+
 def shift_privacy_anchor(
     lat: float,
     lon: float,
@@ -140,10 +145,13 @@ def shift_privacy_anchor(
     """Deterministically shift an anchor by secret d in [0.15*r, 0.35*r] (<= r/2) in a secret direction."""
     if radius_m <= 0 or not salt:
         return (lat, lon), 0.0
-    key_prefix = f"center:{lat:.5f},{lon:.5f}"
+    # The radius is part of the key: with a direction shared across radii, the centres for two
+    # radii would lie on one line through home, and home could be solved from them.
+    key_prefix = f"center:{lat:.5f},{lon:.5f}:r={radius_m:.2f}"
     u_dist = _hmac_unit_float(salt, f"{key_prefix}:dist")
     u_angle = _hmac_unit_float(salt, f"{key_prefix}:angle")
-    offset_m = (0.15 + 0.20 * u_dist) * radius_m
+    span = PRIVACY_SHIFT_MAX_FRACTION - PRIVACY_SHIFT_MIN_FRACTION
+    offset_m = (PRIVACY_SHIFT_MIN_FRACTION + span * u_dist) * radius_m
     theta = u_angle * 2.0 * math.pi
     d_lat = (offset_m * math.cos(theta)) / 111_320.0
     cos_lat = max(0.05, math.cos(math.radians(lat)))
@@ -179,13 +187,15 @@ def resolve_privacy_zone(
     if radius_m <= 0 or not anchors:
         return anchors, 0.0
     shifted: list[tuple[float, float]] = []
-    max_shift = 0.0
+    any_shifted = False
     for a_lat, a_lon in anchors:
         pt, d = shift_privacy_anchor(a_lat, a_lon, radius_m, salt)
         shifted.append(pt)
-        if d > max_shift:
-            max_shift = d
-    eff_r = effective_privacy_radius(radius_m, seed_id=seed_id, salt=salt, min_offset_m=max_shift)
+        any_shifted = any_shifted or d > 0
+    # Pad by the largest possible shift, not the actual one: with r + d as the floor, the smallest
+    # radius seen over many activities converges on r + d and gives the secret shift away.
+    min_offset_m = PRIVACY_SHIFT_MAX_FRACTION * radius_m if any_shifted else 0.0
+    eff_r = effective_privacy_radius(radius_m, seed_id=seed_id, salt=salt, min_offset_m=min_offset_m)
     return shifted, eff_r
 
 
