@@ -486,6 +486,7 @@ export const nb: TranslationDict = {
     DISALLOWED_ORIGIN: 'Forespørsel blokkert på grunn av ugyldig Origin-header.',
     ZIP_TOO_LARGE: 'Utpakket arkiv overskrider maks tillatt størrelse ({{max_mb}} MB).',
     KMZ_NO_KML: 'Fant ingen KML-fil inni {{filename}}.',
+    KMZ_TOO_MANY_FILES: 'KMZ-arkivet inneholder for mange KML-filer (maks {{max_files}}).',
     ZIP_NO_FIT: 'Fant ingen FIT-fil inni {{filename}}.',
     UNSUPPORTED_FILE_FORMAT: 'Ikke støttet filformat for {{filename}}. Bruk .gpx, .fit, .tcx, .kml eller .kmz.',
     OAUTH_NOT_SUPPORTED: '{{provider}} bruker ikke OAuth 2.0.',

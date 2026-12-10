@@ -484,6 +484,7 @@ export const en = {
     DISALLOWED_ORIGIN: 'Request blocked due to disallowed Origin header.',
     ZIP_TOO_LARGE: 'Extracted archive exceeds maximum allowed size ({{max_mb}} MB).',
     KMZ_NO_KML: 'No KML file found inside {{filename}}.',
+    KMZ_TOO_MANY_FILES: 'KMZ archive contains too many KML files (max {{max_files}}).',
     ZIP_NO_FIT: 'No FIT file found inside {{filename}}.',
     UNSUPPORTED_FILE_FORMAT: 'Unsupported file format for {{filename}}. Use .gpx, .fit, .tcx, .kml, or .kmz.',
     OAUTH_NOT_SUPPORTED: '{{provider}} does not use OAuth 2.0.',

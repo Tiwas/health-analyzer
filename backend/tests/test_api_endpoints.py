@@ -95,21 +95,21 @@ def test_overview_activities_and_route_planner_crud(make_app_client):
 
 
 @pytest.mark.parametrize(
-    ("url", "raw", "escaped"),
+    ("url", "raw", "expected"),
     [
-        # error branch: attacker-controlled ?error= is reflected
+        # error branch: attacker-controlled ?error= is not reflected at all (fixed HTML message)
         (
             "/api/providers/oura/callback?error=%3Cscript%3Ealert(1)%3C%2Fscript%3E",
             "<script>alert(1)</script>",
-            "&lt;script&gt;alert(1)&lt;/script&gt;",
+            "Could not complete sign-in for oura.",
         ),
-        # missing-code branch: attacker-controlled provider path segment is reflected
+        # missing-code branch: attacker-controlled provider path segment is escaped
         (
             "/api/providers/%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E/callback",
             "<img src=x onerror=alert(1)>",
             "&lt;img src=x onerror=alert(1)&gt;",
         ),
-        # exchange-failure branch: provider is echoed back through the exception message
+        # exchange-failure branch: unknown provider is escaped
         (
             "/api/providers/%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E/callback?code=abc",
             "<img src=x onerror=alert(1)>",
@@ -117,10 +117,10 @@ def test_overview_activities_and_route_planner_crud(make_app_client):
         ),
     ],
 )
-def test_oauth_callback_escapes_reflected_input(make_app_client, url: str, raw: str, escaped: str):
+def test_oauth_callback_escapes_reflected_input(make_app_client, url: str, raw: str, expected: str):
     client, _ = make_app_client(seed_demo=True)
     with client:
         resp = client.get(url)
         assert resp.status_code == 400
         assert raw not in resp.text
-        assert escaped in resp.text
+        assert expected in resp.text

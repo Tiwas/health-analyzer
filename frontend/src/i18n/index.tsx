@@ -40,7 +40,11 @@ export function formatStructuredMessage(item: StructuredMessage, locale: LocaleC
   const dict = LOCALES[locale].dict;
   const msgMap = dict.messages as Record<string, string>;
   const errMap = dict.errors as Record<string, string>;
-  const tpl = msgMap[item.code] || errMap[item.code];
+  const tpl = Object.hasOwn(msgMap, item.code)
+    ? msgMap[item.code]
+    : Object.hasOwn(errMap, item.code)
+      ? errMap[item.code]
+      : undefined;
   if (tpl) return interpolate(tpl, item.params);
   return item.message || item.code;
 }

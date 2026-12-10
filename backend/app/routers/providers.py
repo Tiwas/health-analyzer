@@ -112,20 +112,24 @@ async def oauth_callback(
     if provider not in OAUTH_PROVIDERS:
         return HTMLResponse(f"<h3>Unknown provider: {safe_provider}.</h3>", status_code=400)
     if error:
-        saved_origin = pop_oauth_state_frontend(provider)
+        saved_origin = pop_oauth_state_frontend(provider, state)
+        if saved_origin is None:
+            return HTMLResponse(f"<h3>Could not complete sign-in for {safe_provider}.</h3>", status_code=400)
         return _oauth_error_response(
             saved_origin,
             provider,
             "OAUTH_PROVIDER_ERROR",
-            f"OAuth error for {provider}: {error}",
+            f"Could not complete sign-in for {provider}.",
         )
     if not code:
-        saved_origin = pop_oauth_state_frontend(provider)
+        saved_origin = pop_oauth_state_frontend(provider, state)
+        if saved_origin is None:
+            return HTMLResponse(f"<h3>Could not complete sign-in for {safe_provider}.</h3>", status_code=400)
         return _oauth_error_response(
             saved_origin,
             provider,
             "OAUTH_MISSING_CODE",
-            f"Missing authorization code from {provider}.",
+            f"Could not complete sign-in for {provider}.",
         )
     try:
         frontend_origin = await exchange_oauth_code(provider, code=code, state=state)

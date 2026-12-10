@@ -108,14 +108,17 @@ def test_c2_parser_and_oauth_errors_use_dedicated_codes_without_norwegian(make_a
         assert d_zip["code"] == "ZIP_TOO_LARGE"
         assert not NORWEGIAN_LEAK_RE.search(json.dumps(d_zip))
 
-        # 4) OAuth callback error redirects to allowed frontend_origin with ?oauth_error=
+        # 4) OAuth callback error redirects to allowed frontend_origin with ?oauth_error= when state matches
+        from urllib.parse import parse_qs, urlparse
+
         client.post(
             "/api/providers/oura/credentials",
             json={"client_id": "cid", "client_secret": "csec"},
         )
-        client.get("/api/providers/oura/authorize?frontend_origin=http://localhost:5173")
+        r_auth = client.get("/api/providers/oura/authorize?frontend_origin=http://localhost:5173")
+        state = parse_qs(urlparse(r_auth.json()["authorize_url"]).query)["state"][0]
         r_cb = client.get(
-            "/api/providers/oura/callback?error=access_denied",
+            f"/api/providers/oura/callback?error=access_denied&state={state}",
             follow_redirects=False,
         )
         assert r_cb.status_code in (302, 307)

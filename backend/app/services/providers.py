@@ -4,6 +4,7 @@ import base64
 import json
 import logging
 import secrets
+import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlencode
@@ -18,6 +19,8 @@ from .priority import detect_and_resolve_overlaps, normalize_utc_iso
 from .sample_data import auto_switch_personal_notice, ensure_personal_mode_on_write
 
 logger = logging.getLogger(__name__)
+
+OAUTH_STATE_TTL_S = 600
 
 OAUTH_PROVIDERS: dict[str, dict[str, Any]] = {
     "oura": {
@@ -180,8 +183,15 @@ def disconnect_provider(provider: str) -> None:
         conn.execute("DELETE FROM provider_tokens WHERE provider = ?", (provider,))
 
 
+def _is_oauth_state_expired(st_data: dict[str, Any]) -> bool:
+    created_at = st_data.get("created_at")
+    if not isinstance(created_at, (int, float)):
+        return True
+    return (time.time() - float(created_at)) > OAUTH_STATE_TTL_S
+
+
 def _pop_oauth_state(provider: str) -> dict[str, Any] | None:
-    """Atomically read and delete the stored OAuth state JSON for provider."""
+    """Atomically read and delete the stored OAuth state JSON for provider; returns None if missing or expired."""
     with get_conn() as conn:
         st_row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (f"oauth_state_{provider}",)).fetchone()
         conn.execute("DELETE FROM app_settings WHERE key = ?", (f"oauth_state_{provider}",))
@@ -189,17 +199,35 @@ def _pop_oauth_state(provider: str) -> dict[str, Any] | None:
         return None
     try:
         parsed = json.loads(st_row["value"])
-        return parsed if isinstance(parsed, dict) else None
+        if not isinstance(parsed, dict):
+            return None
+        if _is_oauth_state_expired(parsed):
+            return None
+        return parsed
     except Exception:
         return None
 
 
-def pop_oauth_state_frontend(provider: str) -> str:
-    """Read and delete the stored OAuth state for provider, returning its saved frontend_origin."""
-    st_data = _pop_oauth_state(provider)
-    if not st_data:
-        return ""
-    return (st_data.get("frontend") or "").strip().rstrip("/")
+def pop_oauth_state_frontend(provider: str, state: str | None) -> str | None:
+    """Validate state against the stored OAuth state for provider; delete and return frontend_origin only on match."""
+    key = f"oauth_state_{provider}"
+    with get_conn() as conn:
+        st_row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
+        if not st_row:
+            return None
+        try:
+            parsed = json.loads(st_row["value"])
+        except Exception:
+            conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
+            return None
+        if not isinstance(parsed, dict) or _is_oauth_state_expired(parsed):
+            conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
+            return None
+        expected_state = parsed.get("state")
+        if not expected_state or not state or not secrets.compare_digest(state, expected_state):
+            return None
+        conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
+        return (parsed.get("frontend") or "").strip().rstrip("/")
 
 
 def build_authorize_url(provider: str, redirect_uri: str, frontend_origin: str = "") -> str:
@@ -221,7 +249,17 @@ def build_authorize_url(provider: str, redirect_uri: str, frontend_origin: str =
     with get_conn() as conn:
         conn.execute(
             "INSERT INTO app_settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (f"oauth_state_{provider}", json.dumps({"state": state, "redirect_uri": redirect_uri, "frontend": normalized_origin})),
+            (
+                f"oauth_state_{provider}",
+                json.dumps(
+                    {
+                        "state": state,
+                        "redirect_uri": redirect_uri,
+                        "frontend": normalized_origin,
+                        "created_at": time.time(),
+                    }
+                ),
+            ),
         )
 
     params = {
