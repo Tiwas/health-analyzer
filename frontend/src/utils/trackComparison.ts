@@ -331,8 +331,9 @@ export function findNearestPointOnTrack(
 }
 
 /**
- * Compute shortest cross-track distance (in meters) from each point in `subjectPoints` to the
- * nearest segment on `referencePoints` (e.g. a laid-out training track vs. dog's actual track).
+ * Compute exact shortest cross-track distance (in meters) from each point in `subjectPoints` to the
+ * nearest original segment on `referencePoints`, accelerated by a 2D spatial grid so long tracks
+ * remain fast without losing corners or geometry.
  */
 export function computeCrossTrackDeviations(
   subjectPoints: TrackPoint[],
@@ -341,24 +342,74 @@ export function computeCrossTrackDeviations(
 ): DeviationSummary | null {
   if (subjectPoints.length === 0 || referencePoints.length < 2) return null;
 
-  // Downsample dense reference polylines gently (> 1200 pts) to keep interactive dragging instantaneous
-  const refStep = referencePoints.length > 1200 ? Math.ceil(referencePoints.length / 1200) : 1;
-  const refPts: TrackPoint[] = [];
-  for (let i = 0; i < referencePoints.length; i += refStep) {
-    refPts.push(referencePoints[i]);
-  }
-  if (refPts[refPts.length - 1] !== referencePoints[referencePoints.length - 1]) {
-    refPts.push(referencePoints[referencePoints.length - 1]);
-  }
-
   const originLat = referencePoints[0].lat;
   const originLon = referencePoints[0].lon;
   const cosLat = Math.max(0.05, Math.cos((originLat * Math.PI) / 180));
   const scaleX = EARTH_M_PER_DEG_LAT * cosLat;
   const scaleY = EARTH_M_PER_DEG_LAT;
 
-  const refXY = refPts.map((p) => [(p.lon - originLon) * scaleX, (p.lat - originLat) * scaleY] as const);
-  const segCount = refXY.length - 1;
+  const nRef = referencePoints.length;
+  const refX = new Float64Array(nRef);
+  const refY = new Float64Array(nRef);
+  for (let i = 0; i < nRef; i++) {
+    refX[i] = (referencePoints[i].lon - originLon) * scaleX;
+    refY[i] = (referencePoints[i].lat - originLat) * scaleY;
+  }
+
+  const segCount = nRef - 1;
+  const pointToSegDistSq = (sx: number, sy: number, r: number): number => {
+    const ax = refX[r];
+    const ay = refY[r];
+    const vx = refX[r + 1] - ax;
+    const vy = refY[r + 1] - ay;
+    const lenSq = vx * vx + vy * vy;
+    const t = lenSq > 1e-9 ? Math.max(0, Math.min(1, ((sx - ax) * vx + (sy - ay) * vy) / lenSq)) : 0;
+    const dx = sx - (ax + vx * t);
+    const dy = sy - (ay + vy * t);
+    return dx * dx + dy * dy;
+  };
+
+  // Build spatial grid only when reference has many segments
+  const useGrid = segCount > 250;
+  const CELL_M = 100;
+  const grid = new Map<string, number[]>();
+  const cellKey = (cx: number, cy: number) => `${cx},${cy}`;
+  let gridMinCx = Infinity;
+  let gridMaxCx = -Infinity;
+  let gridMinCy = Infinity;
+  let gridMaxCy = -Infinity;
+
+  if (useGrid) {
+    for (let r = 0; r < segCount; r++) {
+      const cMinX = Math.floor(Math.min(refX[r], refX[r + 1]) / CELL_M);
+      const cMaxX = Math.floor(Math.max(refX[r], refX[r + 1]) / CELL_M);
+      const cMinY = Math.floor(Math.min(refY[r], refY[r + 1]) / CELL_M);
+      const cMaxY = Math.floor(Math.max(refY[r], refY[r + 1]) / CELL_M);
+      if (cMinX < gridMinCx) gridMinCx = cMinX;
+      if (cMaxX > gridMaxCx) gridMaxCx = cMaxX;
+      if (cMinY < gridMinCy) gridMinCy = cMinY;
+      if (cMaxY > gridMaxCy) gridMaxCy = cMaxY;
+      // Guard against pathological single jump spanning huge number of cells
+      const spanCells = (cMaxX - cMinX + 1) * (cMaxY - cMinY + 1);
+      if (spanCells > 400) {
+        const list = grid.get('__large__') || [];
+        list.push(r);
+        grid.set('__large__', list);
+        continue;
+      }
+      for (let cx = cMinX; cx <= cMaxX; cx++) {
+        for (let cy = cMinY; cy <= cMaxY; cy++) {
+          const k = cellKey(cx, cy);
+          const bucket = grid.get(k);
+          if (bucket) bucket.push(r);
+          else grid.set(k, [r]);
+        }
+      }
+    }
+  }
+  const largeSegs = grid.get('__large__') || [];
+  const visitedMark = useGrid ? new Int32Array(segCount) : null;
+  let visitStamp = 0;
 
   const perPointDeviationM = new Array<number>(subjectPoints.length);
   let withinCount = 0;
@@ -372,17 +423,77 @@ export function computeCrossTrackDeviations(
     const sy = (sp.lat - originLat) * scaleY;
     let bestSq = Infinity;
 
-    for (let r = 0; r < segCount; r++) {
-      const [ax, ay] = refXY[r];
-      const [bx, by] = refXY[r + 1];
-      const vx = bx - ax;
-      const vy = by - ay;
-      const lenSq = vx * vx + vy * vy;
-      const t = lenSq > 1e-9 ? Math.max(0, Math.min(1, ((sx - ax) * vx + (sy - ay) * vy) / lenSq)) : 0;
-      const dx = sx - (ax + vx * t);
-      const dy = sy - (ay + vy * t);
-      const dSq = dx * dx + dy * dy;
-      if (dSq < bestSq) bestSq = dSq;
+    if (!useGrid || !visitedMark) {
+      for (let r = 0; r < segCount; r++) {
+        const dSq = pointToSegDistSq(sx, sy, r);
+        if (dSq < bestSq) bestSq = dSq;
+      }
+    } else {
+      visitStamp += 1;
+      for (let i = 0; i < largeSegs.length; i++) {
+        const r = largeSegs[i];
+        visitedMark[r] = visitStamp;
+        const dSq = pointToSegDistSq(sx, sy, r);
+        if (dSq < bestSq) bestSq = dSq;
+      }
+
+      const baseCx = Math.floor(sx / CELL_M);
+      const baseCy = Math.floor(sy / CELL_M);
+      const clampedStartX = Math.max(gridMinCx, Math.min(gridMaxCx, baseCx));
+      const clampedStartY = Math.max(gridMinCy, Math.min(gridMaxCy, baseCy));
+      const maxRing = Math.min(
+        24,
+        Math.max(
+          Math.abs(gridMaxCx - clampedStartX),
+          Math.abs(clampedStartX - gridMinCx),
+          Math.abs(gridMaxCy - clampedStartY),
+          Math.abs(clampedStartY - gridMinCy),
+        ) + 1,
+      );
+
+      let resolved = false;
+      for (let ring = 0; ring <= maxRing; ring++) {
+        const minX = clampedStartX - ring;
+        const maxX = clampedStartX + ring;
+        const minY = clampedStartY - ring;
+        const maxY = clampedStartY + ring;
+
+        for (let cx = minX; cx <= maxX; cx++) {
+          for (let cy = minY; cy <= maxY; cy++) {
+            if (ring > 0 && cx !== minX && cx !== maxX && cy !== minY && cy !== maxY) continue;
+            const bucket = grid.get(cellKey(cx, cy));
+            if (!bucket) continue;
+            for (let b = 0; b < bucket.length; b++) {
+              const r = bucket[b];
+              if (visitedMark[r] === visitStamp) continue;
+              visitedMark[r] = visitStamp;
+              const dSq = pointToSegDistSq(sx, sy, r);
+              if (dSq < bestSq) bestSq = dSq;
+            }
+          }
+        }
+
+        // Exact lower bound: any segment strictly outside rings 0..ring is at least minDistOutside away
+        if (Number.isFinite(bestSq) && clampedStartX === baseCx && clampedStartY === baseCy) {
+          const distLeft = sx - minX * CELL_M;
+          const distRight = (maxX + 1) * CELL_M - sx;
+          const distBottom = sy - minY * CELL_M;
+          const distTop = (maxY + 1) * CELL_M - sy;
+          const minOutside = Math.min(distLeft, distRight, distBottom, distTop);
+          if (bestSq <= minOutside * minOutside) {
+            resolved = true;
+            break;
+          }
+        }
+      }
+
+      if (!resolved) {
+        for (let r = 0; r < segCount; r++) {
+          if (visitedMark[r] === visitStamp) continue;
+          const dSq = pointToSegDistSq(sx, sy, r);
+          if (dSq < bestSq) bestSq = dSq;
+        }
+      }
     }
 
     const dev = Math.sqrt(bestSq);

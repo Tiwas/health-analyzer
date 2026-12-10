@@ -310,11 +310,13 @@ export function RouteViewer3D({
   const [plannedRoutes, setPlannedRoutes] = useState<PlannedRoute[]>([]);
   const [referenceSpec, setReferenceSpec] = useState<string>('');
   const [overlayActivityIds, setOverlayActivityIds] = useState<number[]>([]);
-  const [overlayDetails, setOverlayDetails] = useState<Record<number, ActivityDetail>>({});
+  const [overlayDetails, setOverlayDetails] = useState<Record<string, ActivityDetail>>({});
   const [hiddenOverlayKeys, setHiddenOverlayKeys] = useState<Record<string, boolean>>({});
   const [corridorM, setCorridorM] = useState<number>(15);
   const [trackOffsets, setTrackOffsets] = useState<Record<string, number>>({});
   const [selectedAlignKey, setSelectedAlignKey] = useState<string | null>(null);
+  const prevOffsetAnchorKeyRef = useRef<string | null>(null);
+  const privacyCacheKey = privacyMode === null ? 'default' : privacyMode ? '1' : '0';
 
   // Correction controls
   const [correctEle, setCorrectEle] = useState(true);
@@ -435,28 +437,40 @@ export function RouteViewer3D({
     return Array.from(ids);
   }, [overlayActivityIds, referenceSpec, activeId]);
 
+  // Clear cached overlay details immediately when privacyMode changes so unmasked coords can never linger
+  useEffect(() => {
+    setOverlayDetails({});
+  }, [privacyCacheKey]);
+
   useEffect(() => {
     let cancelled = false;
     if (neededExternalActivityIds.length === 0) return;
-    Promise.all(
+    Promise.allSettled(
       neededExternalActivityIds.map(async (id) => {
         const d = await api.getActivity(id, privacyMode);
         return [id, d] as const;
       }),
-    )
-      .then((pairs) => {
-        if (cancelled) return;
-        setOverlayDetails((prev) => {
-          const next = { ...prev };
-          for (const [id, d] of pairs) next[id] = d;
-          return next;
-        });
-      })
-      .catch(() => {});
+    ).then((results) => {
+      if (cancelled) return;
+      setOverlayDetails((prev) => {
+        const next: Record<string, ActivityDetail> = {};
+        const prefix = `${privacyCacheKey}:`;
+        for (const k of Object.keys(prev)) {
+          if (k.startsWith(prefix)) next[k] = prev[k];
+        }
+        for (const r of results) {
+          if (r.status === 'fulfilled') {
+            const [id, d] = r.value;
+            next[`${prefix}${id}`] = d;
+          }
+        }
+        return next;
+      });
+    });
     return () => {
       cancelled = true;
     };
-  }, [neededExternalActivityIds, privacyMode]);
+  }, [neededExternalActivityIds, privacyMode, privacyCacheKey]);
 
   const primaryTrack = detail?.tracks.find((trk) => !hiddenTracks[trk.id]) ?? detail?.tracks[0];
   const primaryTrackIdx = Math.max(
@@ -506,7 +520,8 @@ export function RouteViewer3D({
     // External reference track (another logged activity or saved planned route)
     if (referenceSpec.startsWith('act:')) {
       const refActId = Number(referenceSpec.slice(4));
-      const refAct = hasOwnKey(overlayDetails, String(refActId)) ? overlayDetails[refActId] : undefined;
+      const refCacheKey = `${privacyCacheKey}:${refActId}`;
+      const refAct = hasOwnKey(overlayDetails, refCacheKey) ? overlayDetails[refCacheKey] : undefined;
       if (refAct && refAct.tracks.length > 0) {
         const refTrk = refAct.tracks[0];
         const pts = (useSnapped && refTrk.snapped_points ? refTrk.snapped_points : refTrk.points).filter(
@@ -559,7 +574,8 @@ export function RouteViewer3D({
     for (const ovId of overlayActivityIds) {
       if (ovId === detail?.id) continue;
       if (referenceSpec === `act:${ovId}`) continue;
-      const ovAct = hasOwnKey(overlayDetails, String(ovId)) ? overlayDetails[ovId] : undefined;
+      const ovCacheKey = `${privacyCacheKey}:${ovId}`;
+      const ovAct = hasOwnKey(overlayDetails, ovCacheKey) ? overlayDetails[ovCacheKey] : undefined;
       if (!ovAct) continue;
       for (const trk of ovAct.tracks) {
         const key = `ov-act-${ovAct.id}-trk-${trk.id}`;
@@ -594,6 +610,7 @@ export function RouteViewer3D({
     primaryTrack,
     referenceSpec,
     overlayDetails,
+    privacyCacheKey,
     plannedRoutes,
     overlayActivityIds,
     hiddenOverlayKeys,
@@ -605,12 +622,27 @@ export function RouteViewer3D({
     [referenceTrack, comparableTracks, primaryTrackKey],
   );
 
-  // Auto-initialize default offsets for newly visible tracks (preserves clock sync for same session, 0s across days)
+  // Initialize offsets for newly visible tracks and rebase all existing offsets when the anchor track changes
   useEffect(() => {
     if (!offsetAnchorTrack) return;
+    const prevAnchorKey = prevOffsetAnchorKeyRef.current;
+    const anchorChanged = prevAnchorKey !== null && prevAnchorKey !== offsetAnchorTrack.key;
+    prevOffsetAnchorKeyRef.current = offsetAnchorTrack.key;
+
     setTrackOffsets((prev) => {
       let changed = false;
       const next = { ...prev };
+
+      if (anchorChanged && hasOwnKey(prev, offsetAnchorTrack.key)) {
+        const shift = prev[offsetAnchorTrack.key];
+        if (shift !== 0) {
+          for (const k of Object.keys(next)) {
+            next[k] = next[k] - shift;
+          }
+          changed = true;
+        }
+      }
+
       if (next[offsetAnchorTrack.key] !== 0) {
         next[offsetAnchorTrack.key] = 0;
         changed = true;
