@@ -79,10 +79,22 @@ export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabPr
     const hrvVals = health.map((h) => h.hrv_ms).filter((v): v is number => v != null);
     const sleepHrvVals = sleep.map((s) => s.avg_hrv).filter((v): v is number => v != null);
     const hrvPool = hrvVals.length > 0 ? hrvVals : sleepHrvVals;
-    const avgHrv = hrvPool.length > 0 ? Math.round(hrvPool.reduce((a, b) => a + b, 0) / hrvPool.length) : null;
+    const avgHrv =
+      hrvPool.length > 0
+        ? {
+            value: Math.round(hrvPool.reduce((a, b) => a + b, 0) / hrvPool.length),
+            count: hrvPool.length,
+          }
+        : null;
 
     const rhrVals = health.map((h) => h.resting_hr).filter((v): v is number => v != null);
-    const avgRhr = rhrVals.length > 0 ? Math.round(rhrVals.reduce((a, b) => a + b, 0) / rhrVals.length) : null;
+    const avgRhr =
+      rhrVals.length > 0
+        ? {
+            value: Math.round(rhrVals.reduce((a, b) => a + b, 0) / rhrVals.length),
+            count: rhrVals.length,
+          }
+        : null;
 
     const tempByDate = new Map<string, number>();
     for (const s of sleep) {
@@ -140,29 +152,41 @@ export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabPr
   const vitalTiles = (() => {
     const tiles: { key: string; label: string; value: string; sub?: string }[] = [];
 
-    const hrvVal = displayedHrv ?? periodStats.avgHrv;
-    if (hrvVal != null) {
+    if (displayedHrv != null) {
       tiles.push({
         key: 'hrv',
         label: t.sleep.hrv,
-        value: `${hrvVal} ${t.common.msUnit}`,
+        value: `${displayedHrv} ${t.common.msUnit}`,
         sub:
           periodStats.avgHrv != null
-            ? fmt(t.sleep.periodAvg, { val: `${periodStats.avgHrv} ${t.common.msUnit}` })
+            ? fmt(t.sleep.periodAvg, { val: `${periodStats.avgHrv.value} ${t.common.msUnit}` })
             : undefined,
+      });
+    } else if (periodStats.avgHrv != null) {
+      tiles.push({
+        key: 'hrv',
+        label: t.sleep.hrv,
+        value: `${periodStats.avgHrv.value} ${t.common.msUnit}`,
+        sub: fmt(t.sleep.avgCountSub, { count: periodStats.avgHrv.count }),
       });
     }
 
-    const rhrVal = activeHealth?.resting_hr ?? periodStats.avgRhr;
-    if (rhrVal != null) {
+    if (activeHealth?.resting_hr != null) {
       tiles.push({
         key: 'rhr',
         label: t.sleep.rhr,
-        value: `${rhrVal} ${t.common.bpmUnit}`,
+        value: `${activeHealth.resting_hr} ${t.common.bpmUnit}`,
         sub:
           periodStats.avgRhr != null
-            ? fmt(t.sleep.periodAvg, { val: `${periodStats.avgRhr} ${t.common.bpmUnit}` })
+            ? fmt(t.sleep.periodAvg, { val: `${periodStats.avgRhr.value} ${t.common.bpmUnit}` })
             : undefined,
+      });
+    } else if (periodStats.avgRhr != null) {
+      tiles.push({
+        key: 'rhr',
+        label: t.sleep.rhr,
+        value: `${periodStats.avgRhr.value} ${t.common.bpmUnit}`,
+        sub: fmt(t.sleep.avgCountSub, { count: periodStats.avgRhr.count }),
       });
     }
 
@@ -182,7 +206,7 @@ export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabPr
         key: 'temp',
         label: t.sleep.tempDeviation,
         value: formatTempSigned(periodStats.avgTemp.value),
-        sub: fmt(t.sleep.bpAvgSub, { count: periodStats.avgTemp.count }),
+        sub: fmt(t.sleep.avgCountSub, { count: periodStats.avgTemp.count }),
       });
     }
 
@@ -201,7 +225,7 @@ export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabPr
         key: 'bp',
         label: t.sleep.bloodPressure,
         value: `${periodStats.bpAvg.sys}/${periodStats.bpAvg.dia} ${t.common.mmhgUnit}`,
-        sub: fmt(t.sleep.bpAvgSub, { count: periodStats.bpAvg.count }),
+        sub: fmt(t.sleep.avgCountSub, { count: periodStats.bpAvg.count }),
       });
     }
 
@@ -230,7 +254,11 @@ export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabPr
     }
 
     if (activeHealth?.spo2_avg != null) {
-      tiles.push({ key: 'spo2', label: t.sleep.dailySpo2, value: `${activeHealth.spo2_avg}%` });
+      tiles.push({
+        key: 'spo2',
+        label: t.sleep.dailySpo2,
+        value: fmt(t.common.percentValue, { val: activeHealth.spo2_avg }),
+      });
     }
 
     const vo2 = pickLatestNumber('vo2_max');
@@ -268,7 +296,7 @@ export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabPr
       tiles.push({
         key: 'body_fat',
         label: t.sleep.bodyFat,
-        value: `${bodyFat.value}%`,
+        value: fmt(t.common.percentValue, { val: bodyFat.value }),
         sub: bodyFat.isFallback
           ? fmt(t.sleep.latestSub, { date: formatDateShort(bodyFat.date, locale) })
           : undefined,

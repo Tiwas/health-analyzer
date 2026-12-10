@@ -152,6 +152,7 @@ async def sync_all_connected(
     synced_sources: list[str] = []
     skipped_sources: list[str] = []
     errors: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = []
 
     garmin_svc = GarminPersonalApiService()
     if garmin_svc.is_configured():
@@ -169,6 +170,8 @@ async def sync_all_connected(
                     synced_sources.append("garmin_api")
                     if isinstance(res, dict) and res.get("errors"):
                         errors.extend(res["errors"])
+                    if isinstance(res, dict) and res.get("warnings"):
+                        warnings.extend(res["warnings"])
                 except DomainError as exc:
                     errors.append(structured_msg(exc.code, exc.message, **exc.params))
                 except Exception as exc:
@@ -198,6 +201,8 @@ async def sync_all_connected(
                 synced_sources.append(provider)
                 if isinstance(res, dict) and res.get("errors"):
                     errors.extend(res["errors"])
+                if isinstance(res, dict) and res.get("warnings"):
+                    warnings.extend(res["warnings"])
             except DomainError as exc:
                 errors.append(structured_msg(exc.code, exc.message, **exc.params))
             except Exception as exc:
@@ -230,6 +235,7 @@ async def sync_all_connected(
         "synced_sources": synced_sources,
         "skipped_sources": skipped_sources,
         "errors": errors,
+        "warnings": warnings,
         "last_sync_at": now_iso if synced_sources else None,
     }
 

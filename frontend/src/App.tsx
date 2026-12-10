@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { api } from './api/client';
 import { Layout } from './components/Layout';
 import { useI18n } from './i18n';
+import { formatSyncAllFeedback, type SyncAllFeedback } from './utils/syncFeedback';
 import type {
   ActivitySummary,
   CorrelationRow,
@@ -24,7 +25,7 @@ const SettingsSyncTab = lazy(() =>
 );
 
 export function App() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [activeTab, setActiveTab] = useState<NavTab>(() => {
     const params = new URLSearchParams(window.location.search);
     return params.has('oauth_connected') || params.has('oauth_error') ? 'settings' : 'overview';
@@ -39,6 +40,7 @@ export function App() {
   const [selectedActivityId, setSelectedActivityId] = useState<number | null>(null);
   const [privacyMode, setPrivacyMode] = useState<boolean | null>(null);
   const [syncingAll, setSyncingAll] = useState(false);
+  const [syncAllStatus, setSyncAllStatus] = useState<SyncAllFeedback | null>(null);
   const lastSyncRef = useRef<string | null>(null);
   const statusLoadedRef = useRef(false);
 
@@ -101,15 +103,17 @@ export function App() {
   const handleSyncAll = useCallback(async () => {
     if (syncingAll) return;
     setSyncingAll(true);
+    setSyncAllStatus(null);
     try {
-      await api.syncAll(7);
+      const res = await api.syncAll(7);
       await refreshAll();
+      setSyncAllStatus(formatSyncAllFeedback(res, locale));
     } catch (err) {
-      console.error('Failed to sync connected sources:', err);
+      setSyncAllStatus({ kind: 'err', text: (err as Error).message });
     } finally {
       setSyncingAll(false);
     }
-  }, [syncingAll, refreshAll]);
+  }, [syncingAll, refreshAll, locale]);
 
   const handleOpenActivity3D = (id: number) => {
     setSelectedActivityId(id);
@@ -127,6 +131,7 @@ export function App() {
       }
       onSyncAll={handleSyncAll}
       syncingAll={syncingAll}
+      syncAllStatus={syncAllStatus}
     >
       <Suspense
         fallback={
