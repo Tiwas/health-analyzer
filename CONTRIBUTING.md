@@ -26,7 +26,7 @@ Health Analyzer is built from the ground up with full internationalization in `f
    cp frontend/src/i18n/locales/en.ts frontend/src/i18n/locales/de.ts
    ```
 2. **Type the new dictionary against `TranslationDict`**
-   At the top of your new file, import `TranslationDict` from `./en` and export your locale constant (following `frontend/src/i18n/locales/nb.ts`):
+   The copy still declares the English source. Delete the line `export type TranslationDict = typeof en;` near the end of the file (only `en.ts` may define the type), rename `export const en = {` to your locale constant, and import the type from `./en` at the top instead (following `frontend/src/i18n/locales/nb.ts`):
    ```ts
    import type { TranslationDict } from './en';
 
@@ -129,5 +129,5 @@ npm run build
 3. Verify locally before opening the PR:
    - Backend tests pass: `cd backend && pytest`
    - Frontend builds cleanly: `cd frontend && npm run build`
-4. Make sure no private files are staged or committed (no `.env`, `data/`, `*.db`, API keys, or personal `.GPX`/`.FIT`/`.TCX`/`.KML`/`.KMZ` tracks).
+4. Make sure no private files are staged or committed (no `.env`, `data/`, SQLite databases (`*.db`, `*.sqlite`, `*.sqlite3`), API keys, or personal `.GPX`/`.FIT`/`.TCX`/`.KML`/`.KMZ` tracks).
 5. **Mandatory code review:** All Pull Requests must be reviewed and approved via **`@codex review`** before merging to `main`. The PR template (`.github/pull_request_template.md`) includes `@codex review` automatically—leave it in place and address any findings before merge.
