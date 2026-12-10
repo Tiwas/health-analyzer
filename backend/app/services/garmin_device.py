@@ -215,7 +215,8 @@ def build_gpx_content_disposition(route_name: str) -> str:
     """Build an RFC 5987 Content-Disposition header with ASCII fallback and UTF-8 filename*."""
     raw_name = (route_name or "").strip() or "route"
     ascii_stem = sanitize_gpx_filename_stem(raw_name)
-    safe_utf8_stem = re.sub(r'[\\/:*?"<>|\r\n]+', "_", raw_name).strip(" ._") or "route"
+    cleaned = "".join(ch for ch in raw_name if unicodedata.category(ch) not in ("Cc", "Cf"))
+    safe_utf8_stem = re.sub(r'[\\/:*?"<>|]+', "_", cleaned).strip(" ._")[:96].strip(" ._") or "route"
     encoded = quote(f"{safe_utf8_stem}.gpx", safe="")
     return f'attachment; filename="{ascii_stem}.gpx"; filename*=UTF-8\'\'{encoded}'
 

@@ -165,6 +165,8 @@ export default defineConfig(async ({ mode }) => {
       headers: {
         'X-Frame-Options': 'DENY',
         'Content-Security-Policy': "frame-ancestors 'none'",
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'no-referrer',
       },
       proxy: {
         '/api': {

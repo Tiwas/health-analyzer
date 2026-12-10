@@ -199,8 +199,10 @@ def _restrict_path_permissions(path: Path, *, is_dir: bool = False) -> None:
             if hasattr(subprocess, "CREATE_NO_WINDOW"):
                 kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
             grant = f"{principal}:(OI)(CI)F" if is_dir else f"{principal}:(F)"
+            system_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
+            icacls_exe = os.path.join(system_root, "System32", "icacls.exe")
             res = subprocess.run(
-                ["icacls", str(path), "/inheritance:r", "/grant:r", grant],
+                [icacls_exe, str(path), "/inheritance:r", "/grant:r", grant],
                 **kwargs,
             )
             if res.returncode != 0:
@@ -214,8 +216,14 @@ def _restrict_db_permissions(db_path: Path) -> None:
 
 
 def _restrict_storage_permissions(db_path: Path) -> None:
-    """Restrict permissions on the data directory, SQLite database file, and optional .env file."""
-    _restrict_path_permissions(db_path.parent, is_dir=True)
+    """Restrict permissions on the app's data directory (only when DB lives inside BASE_DIR/data), SQLite file, and optional .env."""
+    data_root = (BASE_DIR / "data").resolve()
+    try:
+        inside_app_data = db_path.parent.resolve().is_relative_to(data_root)
+    except OSError:
+        inside_app_data = False
+    if inside_app_data:
+        _restrict_path_permissions(db_path.parent, is_dir=True)
     _restrict_path_permissions(db_path, is_dir=False)
     env_file = BASE_DIR / ".env"
     if env_file.is_file():

@@ -280,7 +280,9 @@ def test_b7_windows_db_acl_called_on_nt(tmp_path: Path):
     import os as std_os
     import app.db as db_mod
 
-    db_file = tmp_path / "win_secret.db"
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    db_file = data_dir / "win_secret.db"
     invoked: list[list[str]] = []
 
     def fake_run(cmd, **kwargs):
@@ -290,11 +292,12 @@ def test_b7_windows_db_acl_called_on_nt(tmp_path: Path):
     with (
         patch.object(std_os, "name", "nt"),
         patch("app.db.subprocess.run", side_effect=fake_run),
+        patch("app.db.BASE_DIR", tmp_path),
     ):
         db_mod.init_db(db_file)
 
-    assert any(cmd and cmd[0].lower() == "icacls" and str(db_file) in cmd for cmd in invoked)
-    assert any(cmd and cmd[0].lower() == "icacls" and str(db_file.parent) in cmd for cmd in invoked)
+    assert any(cmd and Path(cmd[0]).name.lower() == "icacls.exe" and str(db_file) in cmd for cmd in invoked)
+    assert any(cmd and Path(cmd[0]).name.lower() == "icacls.exe" and str(data_dir) in cmd for cmd in invoked)
 
 
 def test_b8_oauth_state_deleted_on_error_and_missing_code(make_app_client):

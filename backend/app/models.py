@@ -120,7 +120,7 @@ class RouteSegment(BaseModel):
 
 
 class PlannedRouteIn(BaseModel):
-    name: str
+    name: str = Field(..., max_length=200)
     description: str = ""
     activity_profile: Literal["trail", "bicycle", "road", "offpiste"] = "trail"
     anchors: list[RouteAnchor]
