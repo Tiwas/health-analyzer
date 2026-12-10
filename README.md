@@ -4,6 +4,8 @@ A local-first, privacy-friendly, multilingual (i18n: English and Norwegian) open
 
 Licensed under the [MIT License](LICENSE).
 
+https://github.com/user-attachments/assets/502b2d87-e55d-4f36-bdb1-598fb48b29c0
+
 ---
 
 ## Features
