@@ -9,6 +9,7 @@ import {
   formatDuration,
   formatPace,
   formatSpeedKmh,
+  getDeviceBadgeClass,
   getDeviceCategory,
   translateActivityType,
   type DeviceCategory,
@@ -329,11 +330,7 @@ export function TrainingTab({
                       </div>
                     </td>
                     <td>
-                      <span
-                        className={`badge ${
-                          getDeviceCategory(act.device_type) === 'alpha_handheld' ? 'badge-alpha' : 'badge-watch'
-                        }`}
-                      >
+                      <span className={`badge ${getDeviceBadgeClass(act.device_type)}`}>
                         {act.device_name || act.device_type}
                       </span>
                     </td>

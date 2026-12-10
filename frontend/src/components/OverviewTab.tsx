@@ -18,7 +18,7 @@ import {
   formatDuration,
   formatHours,
   formatSpeedKmh,
-  getDeviceCategory,
+  getDeviceBadgeClass,
   translateActivityType,
 } from '../utils/format';
 
@@ -239,11 +239,7 @@ export function OverviewTab({ data, onOpenActivity3D, onGoToTab }: OverviewTabPr
                 >
                   <td style={{ fontWeight: 600 }}>{act.name}</td>
                   <td>
-                    <span
-                      className={`badge ${
-                        getDeviceCategory(act.device_type) === 'alpha_handheld' ? 'badge-alpha' : 'badge-watch'
-                      }`}
-                    >
+                    <span className={`badge ${getDeviceBadgeClass(act.device_type)}`}>
                       {act.device_name || act.device_type}
                     </span>
                   </td>

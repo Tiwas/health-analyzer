@@ -268,16 +268,24 @@ export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabPr
                   background: 'var(--surface-2)',
                 }}
               >
-                {normalizedStages.map((seg, i) => (
-                  <div
-                    key={i}
-                    style={{
-                      width: `${(seg.weight / stageTotalWeight) * 100}%`,
-                      background: stageColors[seg.level],
-                    }}
-                    title={seg.level}
-                  />
-                ))}
+                {normalizedStages.map((seg, i) => {
+                  const stageLabels: Record<string, string> = {
+                    deep: t.sleep.deepSleep,
+                    rem: t.sleep.remSleep,
+                    light: t.sleep.lightSleep,
+                    awake: t.sleep.awakeTime,
+                  };
+                  return (
+                    <div
+                      key={i}
+                      style={{
+                        width: `${(seg.weight / stageTotalWeight) * 100}%`,
+                        background: stageColors[seg.level],
+                      }}
+                      title={stageLabels[seg.level] || seg.level}
+                    />
+                  );
+                })}
               </div>
             </div>
           )}

@@ -466,6 +466,10 @@ export const nb: TranslationDict = {
     OAUTH_AUTHORIZE_FAILED: 'Kunne ikke starte autorisasjon: {{reason}}',
     PROVIDER_SYNC_FAILED: 'Synk fra {{provider}} feilet: {{reason}}',
     GARMIN_KEY_NOT_CONFIGURED: 'Garmin Personal API-nøkkel er ikke konfigurert.',
+    GARMIN_API_KEY_MISSING: 'GARMIN_PERSONAL_API_KEY er ikke konfigurert.',
+    GARMIN_TOKEN_HTTP_ERROR: 'Garmins token-endepunkt returnerte HTTP {{status}}.',
+    GARMIN_TOKEN_EMPTY: 'Tom respons fra Garmins token-endepunkt.',
+    GARMIN_TOKEN_UNREADABLE: 'Kunne ikke lese Bearer-token fra Garmin Personal API.',
     GARMIN_SYNC_FAILED: 'Garmin-synkronisering feilet: {{reason}}',
     SYNC_ALREADY_RUNNING: 'En synkronisering for {{provider}} kjører allerede.',
     UNSUPPORTED_ROUTE_FORMAT: 'Ikke støttet ruteformat. Bruk .gpx, .kml eller .kmz.',
@@ -519,5 +523,6 @@ export const nb: TranslationDict = {
     GARMIN_FITNESS_AGE_SKIPPED: 'Kondisjonsalder hoppet over: {{reason}}',
     TRACK_REPLACED_DURING_CORRECTION: 'Sporet ble erstattet av en samtidig synkronisering under korrigering – kjør korrigeringen på nytt.',
     AUTO_SWITCHED_TO_PERSONAL_MODE: 'Byttet til personlig modus slik at dine importerte data vises. Demodata er skjult og kan slås på igjen under Innstillinger.',
+    OURA_ENDPOINT_ERROR: 'Oura {{endpoint}} feilet: {{reason}}',
   },
 };

@@ -96,6 +96,8 @@ async def trigger_garmin_sync(req: SyncRequest) -> dict[str, Any]:
     async with lock:
         try:
             result = await svc.sync_recent_data(days_back=req.days_back, include_fit_files=req.include_fit_files)
+        except DomainError as exc:
+            raise api_error(exc.status_code, exc.code, exc.message, **exc.params) from exc
         except Exception as exc:
             raise api_error(502, "GARMIN_SYNC_FAILED", f"Garmin sync failed: {exc}", reason=str(exc)) from exc
     return result

@@ -461,7 +461,14 @@ async def _sync_oura(client: httpx.AsyncClient, token: str, start_s: str, end_s:
             r.raise_for_status()
             return r.json().get("data") or []
         except Exception as exc:
-            summary["errors"].append(f"{ep}: {exc}")
+            summary["errors"].append(
+                structured_msg(
+                    "OURA_ENDPOINT_ERROR",
+                    f"Oura {ep}: {exc}",
+                    endpoint=ep,
+                    reason=str(exc),
+                )
+            )
             return []
 
     daily_sleep = await _fetch("daily_sleep")
@@ -605,7 +612,15 @@ async def _sync_oura(client: httpx.AsyncClient, token: str, start_s: str, end_s:
             else:
                 st = f"{w.get('day', start_s)}T12:00:00+00:00"
                 start_estimated = True
-                summary["warnings"].append(f"Oura {wid}: mangler starttid – bruker estimert tid.")
+                summary["warnings"].append(
+                    structured_msg(
+                        "MISSING_START_TIME",
+                        f"Oura {wid}: Missing start time – using estimated timestamp.",
+                        name=f"Oura {wid}",
+                        provider="oura",
+                        activity_id=wid,
+                    )
+                )
             dur = 0.0
             if st_raw and en:
                 try:

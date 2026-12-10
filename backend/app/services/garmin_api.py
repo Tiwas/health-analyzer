@@ -13,7 +13,7 @@ from starlette.concurrency import run_in_threadpool
 from .. import config
 from ..config import settings
 from ..db import get_conn, replace_own_activity_tracks, upsert_activity
-from ..errors import structured_msg
+from ..errors import DomainError, structured_msg
 from .parsers import parse_fit_bytes
 from .priority import detect_and_resolve_overlaps, normalize_utc_iso
 from .sample_data import auto_switch_personal_notice, ensure_personal_mode_on_write
@@ -61,7 +61,11 @@ class GarminPersonalApiService:
             return self._bearer_token
 
         if not self.api_key:
-            raise RuntimeError("GARMIN_PERSONAL_API_KEY er ikke konfigurert.")
+            raise DomainError(
+                "GARMIN_API_KEY_MISSING",
+                "GARMIN_PERSONAL_API_KEY is not configured.",
+                status_code=400,
+            )
 
         # Use official garmin_personal_api package if available
         try:
@@ -79,7 +83,7 @@ class GarminPersonalApiService:
         except ImportError:
             pass
         except Exception as exc:
-            logger.warning("garmin_personal_api authenticator feilet, prøver direkte HTTP: %s", exc)
+            logger.warning("garmin_personal_api authenticator failed, falling back to direct HTTP: %s", exc)
 
         resp = await client.post(
             f"{self.base_url}/personalapitoken-service/personal-api/personal-api-key/token",
@@ -87,19 +91,41 @@ class GarminPersonalApiService:
             timeout=25.0,
         )
         if not resp.is_success:
-            raise RuntimeError(f"Token-feil HTTP {resp.status_code}: {resp.text[:300]}")
+            logger.warning("Garmin token endpoint returned HTTP %s: %s", resp.status_code, resp.text[:300])
+            raise DomainError(
+                "GARMIN_TOKEN_HTTP_ERROR",
+                f"Garmin token endpoint returned HTTP {resp.status_code}.",
+                status_code=502,
+                status=resp.status_code,
+            )
 
         raw_text = resp.text.strip()
         if not raw_text:
-            raise RuntimeError("Tom respons fra Garmins token-endepunkt.")
+            raise DomainError(
+                "GARMIN_TOKEN_EMPTY",
+                "Empty response from Garmin token endpoint.",
+                status_code=502,
+            )
 
         # Garmin Personal API returns a raw JWT string (not JSON), but accept JSON too just in case.
         token = raw_text
         if raw_text.startswith("{"):
-            payload = json.loads(raw_text)
+            try:
+                payload = json.loads(raw_text)
+            except json.JSONDecodeError as exc:
+                logger.warning("Garmin token endpoint returned malformed JSON: %s", exc)
+                raise DomainError(
+                    "GARMIN_TOKEN_UNREADABLE",
+                    "Could not read Bearer token from Garmin Personal API.",
+                    status_code=502,
+                ) from exc
             token = payload.get("access_token") or payload.get("token") or payload.get("jwt") or ""
         if not token:
-            raise RuntimeError("Kunne ikke lese Bearer-token fra Garmin Personal API.")
+            raise DomainError(
+                "GARMIN_TOKEN_UNREADABLE",
+                "Could not read Bearer token from Garmin Personal API.",
+                status_code=502,
+            )
 
         self._bearer_token = token
         self._token_expires_at = _decode_jwt_exp(token)
@@ -116,7 +142,8 @@ class GarminPersonalApiService:
         if resp.status_code == 204 or not resp.content or not resp.text.strip():
             return None
         if not resp.is_success:
-            raise RuntimeError(f"HTTP {resp.status_code} fra {path}: {resp.text[:250]}")
+            logger.warning("Garmin API HTTP %s from %s: %s", resp.status_code, path, resp.text[:250])
+            raise RuntimeError(f"HTTP {resp.status_code} from {path}")
         try:
             return resp.json()
         except ValueError as exc:

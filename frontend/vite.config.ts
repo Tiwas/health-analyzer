@@ -8,7 +8,7 @@ function readDefaultAppName(): string {
   try {
     const cfgPath = path.resolve(__dirname, 'src', 'config', 'app.ts');
     const src = fs.readFileSync(cfgPath, 'utf8');
-    const m = src.match(/appName:\s*['"]([^'"]+)['"]/);
+    const m = src.match(/(?:DEFAULT_APP_NAME\s*=|appName:)\s*['"]([^'"]+)['"]/);
     if (m?.[1]) return m[1];
   } catch {
     // Fallback if config cannot be read
@@ -33,8 +33,22 @@ function isPortOpen(host: string, port: number, timeoutMs = 200): Promise<boolea
   });
 }
 
-function portLoggerPlugin(rootDir: string, appName: string, requestedPort: number, apiTarget: string): Plugin {
-  const frontendPortFile = path.resolve(rootDir, 'data', '.frontend_port');
+function resolveFrontendPortFile(rootDir: string, env: Record<string, string>): string {
+  const configured = (env.FRONTEND_PORT_FILE_PATH || process.env.FRONTEND_PORT_FILE_PATH || '').trim();
+  if (configured) {
+    return path.isAbsolute(configured) ? configured : path.resolve(rootDir, configured);
+  }
+  return path.resolve(rootDir, 'data', '.frontend_port');
+}
+
+function portLoggerPlugin(
+  rootDir: string,
+  env: Record<string, string>,
+  appName: string,
+  requestedPort: number,
+  apiTarget: string,
+): Plugin {
+  const frontendPortFile = resolveFrontendPortFile(rootDir, env);
   const removePortFile = () => {
     try {
       if (fs.existsSync(frontendPortFile)) {
@@ -131,7 +145,10 @@ export default defineConfig(async ({ mode }) => {
   const port = Number(env.VITE_PORT || process.env.VITE_PORT || 5173);
 
   return {
-    plugins: [react(), portLoggerPlugin(rootDir, appName, port, apiTarget)],
+    define: {
+      __APP_NAME__: JSON.stringify(appName),
+    },
+    plugins: [react(), portLoggerPlugin(rootDir, env, appName, port, apiTarget)],
     build: {
       rollupOptions: {
         output: {

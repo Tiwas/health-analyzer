@@ -1315,8 +1315,8 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
                     }))}
                   >
                     <CartesianGrid stroke="#233140" strokeDasharray="3 3" />
-                    <XAxis dataKey="km" stroke="#8b9bb0" fontSize={11} unit=" km" />
-                    <YAxis stroke="#8b9bb0" fontSize={11} unit=" m" domain={['auto', 'auto']} />
+                    <XAxis dataKey="km" stroke="#8b9bb0" fontSize={11} unit={` ${t.common.kmUnit}`} />
+                    <YAxis stroke="#8b9bb0" fontSize={11} unit={` ${t.common.meterUnit}`} domain={['auto', 'auto']} />
                     <Tooltip
                       contentStyle={{ background: '#111921', border: '1px solid #233140', borderRadius: 10 }}
                     />
