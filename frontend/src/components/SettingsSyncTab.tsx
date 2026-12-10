@@ -23,6 +23,7 @@ import { api } from '../api/client';
 import { formatStructuredMessage, hasOwnKey, useI18n, type StructuredMessage } from '../i18n';
 import type { ProviderStatus, SourcePriorities, SystemStatus } from '../types/garmin';
 import { formatDateTime } from '../utils/format';
+import { formatSyncAllFeedback } from '../utils/syncFeedback';
 import {
   formatGeolocationError,
   getBrowserGeolocationEnabled,
@@ -450,13 +451,12 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
       const res = await api.syncAll(7);
       await loadProvidersAndPriorities();
       await onRefreshAll();
-      const errs = (res.errors || []).map((item) => formatStructuredMessage(item, locale));
-      if (res.synced_sources.length === 0 && errs.length === 0) {
-        return t.settings.syncAllNone;
+      const feedback = formatSyncAllFeedback(res, locale);
+      if (feedback.kind === 'err') {
+        setError(feedback.text);
+        return;
       }
-      const labels = res.synced_sources.map((s) => sourceLabel(s)).join(', ');
-      const okPart = res.synced_sources.length > 0 ? fmt(t.settings.syncAllDone, { sources: labels }) : '';
-      return [okPart, errs.length ? `(${errs.join(' | ')})` : ''].filter(Boolean).join(' ');
+      return feedback.text;
     });
 
   return (

@@ -64,7 +64,17 @@ def load_privacy_settings(conn: Any | None = None) -> dict[str, Any]:
         }
     raw = parsed
 
-    enabled = bool(raw.get("enabled", False))
+    raw_enabled = raw.get("enabled")
+    if raw_enabled is False:
+        enabled = False
+    elif raw_enabled is True:
+        enabled = True
+    else:
+        logger.warning(
+            "Missing or non-boolean stored privacy enabled=%r; failing closed with masking enabled.",
+            raw_enabled,
+        )
+        enabled = True
 
     raw_radius = raw.get("radius_m", DEFAULT_PRIVACY_RADIUS_M)
     radius_m = _parse_finite_float(raw_radius)

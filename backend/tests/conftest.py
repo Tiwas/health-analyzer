@@ -32,13 +32,22 @@ _ISOLATED_ENV_KEYS = (
 )
 
 
+async def _noop_auto_sync_loop() -> None:
+    """Stub background auto-sync loop in tests so TestClient lifespan never triggers network calls."""
+    return None
+
+
 @pytest.fixture(autouse=True)
 def _restore_environment_after_test(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Prevent any test from leaking environment mutations or touching the repo's real .env/data files."""
     import app.db as db_mod
+    import app.main as main_mod
+    import app.services.auto_sync as auto_sync_mod
 
     snapshot = dict(os.environ)
     monkeypatch.setattr(db_mod, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(main_mod, "auto_sync_loop", _noop_auto_sync_loop)
+    auto_sync_mod.reset_auto_sync_loop_state()
     monkeypatch.setenv("FRONTEND_PORT_FILE_PATH", str(tmp_path / ".frontend_port"))
     for key in (
         "MAX_UPLOAD_MB",
@@ -124,6 +133,7 @@ def make_app_client(
         importlib.reload(db_mod)
         monkeypatch.setattr(db_mod, "BASE_DIR", tmp_path)
         importlib.reload(main_mod)
+        monkeypatch.setattr(main_mod, "auto_sync_loop", _noop_auto_sync_loop)
         return TestClient(main_mod.app, base_url="http://localhost"), db_mod
 
     return _factory

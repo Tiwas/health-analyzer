@@ -13,6 +13,7 @@ import {
 import { APP_CONFIG } from '../config/app';
 import { LOCALES, useI18n, type LocaleCode } from '../i18n';
 import type { NavTab, SystemStatus } from '../types/garmin';
+import type { SyncAllFeedback } from '../utils/syncFeedback';
 
 interface LayoutProps {
   activeTab: NavTab;
@@ -22,6 +23,7 @@ interface LayoutProps {
   onTogglePrivacy: () => void;
   onSyncAll?: () => void;
   syncingAll?: boolean;
+  syncAllStatus?: SyncAllFeedback | null;
   children: React.ReactNode;
 }
 
@@ -33,6 +35,7 @@ export function Layout({
   onTogglePrivacy,
   onSyncAll,
   syncingAll = false,
+  syncAllStatus = null,
   children,
 }: LayoutProps) {
   const { t, locale, setLocale } = useI18n();
@@ -94,15 +97,40 @@ export function Layout({
           </div>
 
           {status?.any_source_connected && onSyncAll && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={syncingAll}
-              onClick={onSyncAll}
-            >
-              <RefreshCw size={14} />
-              <span>{syncingAll ? t.nav.syncingAll : t.nav.syncAll}</span>
-            </button>
+            <>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={syncingAll}
+                onClick={onSyncAll}
+              >
+                <RefreshCw size={14} />
+                <span>{syncingAll ? t.nav.syncingAll : t.nav.syncAll}</span>
+              </button>
+              {syncAllStatus && (
+                <div
+                  role="status"
+                  style={{
+                    fontSize: 11.5,
+                    lineHeight: 1.35,
+                    padding: '6px 8px',
+                    borderRadius: 8,
+                    wordBreak: 'break-word',
+                    color: syncAllStatus.kind === 'err' ? '#fca5a5' : '#86efac',
+                    background:
+                      syncAllStatus.kind === 'err'
+                        ? 'rgba(239, 68, 68, 0.12)'
+                        : 'rgba(34, 197, 94, 0.1)',
+                    border:
+                      syncAllStatus.kind === 'err'
+                        ? '1px solid rgba(239, 68, 68, 0.35)'
+                        : '1px solid rgba(34, 197, 94, 0.25)',
+                  }}
+                >
+                  {syncAllStatus.text}
+                </div>
+              )}
+            </>
           )}
 
           <button

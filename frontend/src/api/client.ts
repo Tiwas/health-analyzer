@@ -313,6 +313,7 @@ export const api = {
       synced_sources: string[];
       skipped_sources: string[];
       errors: StructuredMessage[];
+      warnings: StructuredMessage[];
       last_sync_at: string | null;
     }>('/api/settings/sync-all', {
       method: 'POST',
