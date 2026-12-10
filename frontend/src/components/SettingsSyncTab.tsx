@@ -33,6 +33,10 @@ interface SettingsSyncTabProps {
   onRefreshAll: () => Promise<void>;
 }
 
+// Any web page can send the browser to the OAuth return address (?oauth_connected=<provider>),
+// so the automatic sync after OAuth only runs when this tab started the flow for that provider.
+const OAUTH_PENDING_KEY = 'oauth_pending_provider';
+
 export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) {
   const { t, fmt, locale } = useI18n();
   const sourceLabel = (src: string) => (t.sources as Record<string, string>)[src] || src;
@@ -137,7 +141,7 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
     );
   };
 
-  const loadProvidersAndPriorities = async () => {
+  const loadProvidersAndPriorities = async (): Promise<ProviderStatus[]> => {
     const [provList, prioMap] = await Promise.all([api.listProviders(), api.getPriorities()]);
     setProviders(provList);
     setPriorities(prioMap);
@@ -150,6 +154,7 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
       }
       return next;
     });
+    return provList;
   };
 
   useEffect(() => {
@@ -157,8 +162,12 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
     const connected = params.get('oauth_connected');
     const oauthError = params.get('oauth_error');
     const oauthProvider = params.get('provider') || '';
-    if (oauthError) {
+    const pendingProvider = sessionStorage.getItem(OAUTH_PENDING_KEY);
+    if (connected || oauthError) {
       window.history.replaceState({}, '', window.location.pathname);
+      sessionStorage.removeItem(OAUTH_PENDING_KEY);
+    }
+    if (oauthError) {
       setError(
         formatStructuredMessage(
           {
@@ -170,9 +179,9 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
       );
     }
     loadProvidersAndPriorities()
-      .then(() => {
-        if (connected) {
-          window.history.replaceState({}, '', window.location.pathname);
+      .then((provList) => {
+        const startedHere = connected !== null && connected === pendingProvider;
+        if (startedHere && provList.some((p) => p.provider === connected && p.connected)) {
           handleSyncProvider(connected);
         }
       })
@@ -251,6 +260,7 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
         await api.saveProviderCredentials(provider, inp);
       }
       const { authorize_url } = await api.getProviderAuthorizeUrl(provider);
+      sessionStorage.setItem(OAUTH_PENDING_KEY, provider);
       window.location.href = authorize_url;
     } catch (e) {
       const errText = (e as Error).message;
