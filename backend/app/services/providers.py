@@ -196,19 +196,20 @@ def _take_oauth_state(
     provider: str,
     state: str | None,
 ) -> tuple[Literal["missing", "invalid", "ok"], dict[str, Any] | None]:
-    """Validate OAuth state without deleting on mismatch; delete only when matched or expired/corrupt."""
+    """Validate OAuth state without deleting on mismatch; delete compare-and-swap only when matched or expired/corrupt."""
     key = f"oauth_state_{provider}"
     with get_conn() as conn:
         st_row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
         if not st_row:
             return "missing", None
+        raw_value = st_row["value"]
         try:
-            parsed = json.loads(st_row["value"])
+            parsed = json.loads(raw_value)
         except Exception:
-            conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
+            conn.execute("DELETE FROM app_settings WHERE key = ? AND value = ?", (key, raw_value))
             return "missing", None
         if not isinstance(parsed, dict) or _is_oauth_state_expired(parsed):
-            conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
+            conn.execute("DELETE FROM app_settings WHERE key = ? AND value = ?", (key, raw_value))
             return "missing", None
         expected_state = parsed.get("state")
         if (
@@ -219,7 +220,9 @@ def _take_oauth_state(
             or not hmac.compare_digest(state.encode("utf-8"), expected_state.encode("utf-8"))
         ):
             return "invalid", parsed
-        conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
+        cur = conn.execute("DELETE FROM app_settings WHERE key = ? AND value = ?", (key, raw_value))
+        if cur.rowcount != 1:
+            return "missing", None
         return "ok", parsed
 
 

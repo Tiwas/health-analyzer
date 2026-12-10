@@ -1,4 +1,4 @@
-import { LOCALES, type LocaleCode } from '../i18n';
+import { hasOwnKey, LOCALES, type LocaleCode } from '../i18n';
 
 export function formatDuration(seconds: number | null | undefined, locale: LocaleCode = 'nb'): string {
   if (seconds === null || seconds === undefined || Number.isNaN(seconds)) return '–';
@@ -95,5 +95,5 @@ export function getDeviceBadgeClass(deviceType: string | null | undefined): stri
 
 export function translateActivityType(t: string, locale: LocaleCode = 'nb'): string {
   const dict = LOCALES[locale].dict.activityTypes as Record<string, string>;
-  return dict[t] || t.replace(/_/g, ' ');
+  return hasOwnKey(dict, t) ? dict[t] : t.replace(/_/g, ' ');
 }

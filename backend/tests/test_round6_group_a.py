@@ -207,11 +207,12 @@ def test_a4_empty_privacy_salt_row_is_replaced_and_stable(make_app_client):
     from app.services.privacy import get_or_create_privacy_salt
 
     client, db_mod = make_app_client()
+    locked_salt = "a4" * 32
     with client:
-        with db_mod.get_conn() as conn:
-            conn.execute("INSERT OR REPLACE INTO app_settings(key, value) VALUES ('privacy_salt', '')")
-            s1 = get_or_create_privacy_salt(conn)
-            s2 = get_or_create_privacy_salt(conn)
-        assert s1 != ""
-        assert len(s1) >= 32
+        with patch("app.services.privacy.secrets.token_hex", return_value=locked_salt):
+            with db_mod.get_conn() as conn:
+                conn.execute("INSERT OR REPLACE INTO app_settings(key, value) VALUES ('privacy_salt', '')")
+                s1 = get_or_create_privacy_salt(conn)
+                s2 = get_or_create_privacy_salt(conn)
+        assert s1 == locked_salt
         assert s1 == s2

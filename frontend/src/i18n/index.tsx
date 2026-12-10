@@ -14,8 +14,8 @@ const STORAGE_KEY = 'garmin_analyzer_locale';
 
 function resolveInitialLocale(): LocaleCode {
   try {
-    const saved = localStorage.getItem(STORAGE_KEY) as LocaleCode | null;
-    if (saved && saved in LOCALES) return saved;
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (saved && hasOwnKey(LOCALES, saved)) return saved as LocaleCode;
     const browser = navigator.language.toLowerCase();
     if (browser.startsWith('nb') || browser.startsWith('nn') || browser.startsWith('no')) {
       return 'nb';
@@ -32,7 +32,7 @@ export type StructuredMessage =
 
 export function interpolate(template: string, vars?: Record<string, string | number>): string {
   if (!vars) return template;
-  return template.replace(/\{\{(\w+)\}\}/g, (_, k) => String(vars[k] ?? ''));
+  return template.replace(/\{\{(\w+)\}\}/g, (_, k) => String(hasOwnKey(vars, k) ? (vars[k] ?? '') : ''));
 }
 
 export function hasOwnKey(obj: object, key: string): boolean {
