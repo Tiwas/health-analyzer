@@ -499,6 +499,7 @@ export const nb: TranslationDict = {
     OAUTH_STATE_INVALID: 'Ugyldig OAuth state-parameter.',
     OAUTH_INVALID_REDIRECT: 'Ugyldig videresendingsmål i OAuth-tilstanden.',
     OAUTH_PROVIDER_ERROR: 'Autorisasjon ble avbrutt eller returnerte feil fra {{provider}}.',
+    OAUTH_SIGNIN_FAILED: 'Innloggingen feilet. Prøv å koble til på nytt.',
     OAUTH_MISSING_CODE: 'Mangler autorisasjonskode fra {{provider}}.',
     OAUTH_EXCHANGE_FAILED: 'Kunne ikke fullføre innlogging for {{provider}}.',
     OAUTH_TOKEN_EXCHANGE_FAILED: 'Kunne ikke veksle autorisasjonskode for {{provider}}. Sjekk Client ID/Secret og Redirect-URI.',

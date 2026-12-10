@@ -497,6 +497,7 @@ export const en = {
     OAUTH_STATE_INVALID: 'Invalid OAuth state parameter.',
     OAUTH_INVALID_REDIRECT: 'Invalid redirect target in OAuth state.',
     OAUTH_PROVIDER_ERROR: 'Authorization was declined or returned an error from {{provider}}.',
+    OAUTH_SIGNIN_FAILED: 'Sign-in failed. Try connecting again.',
     OAUTH_MISSING_CODE: 'Missing authorization code from {{provider}}.',
     OAUTH_EXCHANGE_FAILED: 'Could not complete sign-in for {{provider}}.',
     OAUTH_TOKEN_EXCHANGE_FAILED: 'Could not exchange authorization token for {{provider}}. Check Client ID/Secret and redirect URI.',
