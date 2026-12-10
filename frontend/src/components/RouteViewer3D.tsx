@@ -518,6 +518,8 @@ export function RouteViewer3D({
     }
 
     // External reference track (another logged activity or saved planned route)
+    let refExternalActId: number | null = null;
+    let refExternalTrkId: number | null = null;
     if (referenceSpec.startsWith('act:')) {
       const refActId = Number(referenceSpec.slice(4));
       const refCacheKey = `${privacyCacheKey}:${refActId}`;
@@ -531,7 +533,7 @@ export function RouteViewer3D({
           const timeline = buildElapsedTimeline(pts);
           const item: ComparableTrack = {
             key: `ref-act-${refAct.id}`,
-            label: `${refAct.name}`,
+            label: refAct.tracks.length > 1 ? `${refAct.name} · ${refTrk.track_name}` : `${refAct.name}`,
             color: '#facc15',
             role: 'reference',
             points: pts,
@@ -542,6 +544,8 @@ export function RouteViewer3D({
             activityId: refAct.id,
           };
           refTrack = item;
+          refExternalActId = refAct.id;
+          refExternalTrkId = refTrk.id;
           list.push(item);
         }
       }
@@ -569,15 +573,15 @@ export function RouteViewer3D({
       }
     }
 
-    // Additional comparison overlay activities
+    // Additional comparison overlay activities (skip only the specific track already shown as reference)
     let colorIdx = 0;
     for (const ovId of overlayActivityIds) {
       if (ovId === detail?.id) continue;
-      if (referenceSpec === `act:${ovId}`) continue;
       const ovCacheKey = `${privacyCacheKey}:${ovId}`;
       const ovAct = hasOwnKey(overlayDetails, ovCacheKey) ? overlayDetails[ovCacheKey] : undefined;
       if (!ovAct) continue;
       for (const trk of ovAct.tracks) {
+        if (ovId === refExternalActId && trk.id === refExternalTrkId) continue;
         const key = `ov-act-${ovAct.id}-trk-${trk.id}`;
         if (hiddenOverlayKeys[key]) continue;
         const pts = (useSnapped && trk.snapped_points ? trk.snapped_points : trk.points).filter(
@@ -1486,6 +1490,10 @@ export function RouteViewer3D({
     if (!selectedAlignTrack) return;
     const rounded = Math.round(nextOffsetSec);
     setTrackOffsets((prev) => ({ ...prev, [selectedAlignTrack.key]: rounded }));
+    if (selectedAlignTrack.key === primaryTrackKey && primaryComparable) {
+      const hit = interpolateTrackAtTime(primaryComparable, refTimeSec + rounded);
+      if (hit) setHoverIdx(hit.pointIdx);
+    }
   };
 
   const handleSnapSelectedToReferencePos = () => {
@@ -1906,7 +1914,7 @@ export function RouteViewer3D({
                       </span>
                       {trk.sourceKind === 'overlay_activity' &&
                         trk.activityId != null &&
-                        referenceSpec !== `act:${trk.activityId}` && (
+                        trk.key !== referenceTrack?.key && (
                           <button
                             type="button"
                             className="btn btn-sm"
