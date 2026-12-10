@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import os
@@ -21,6 +22,7 @@ from .config import BASE_DIR, settings
 from .db import init_db
 from .errors import error_payload
 from .routers import activities, health, providers, routes, settings as settings_router
+from .services.auto_sync import auto_sync_loop
 from .services.sample_data import seed_demo_data_if_empty
 
 logger = logging.getLogger("garmin_analyzer")
@@ -60,7 +62,15 @@ async def lifespan(_app: FastAPI):
         print(f"[{settings.app_name} Backend] Configured frontend: http://localhost:{frontend_port}\n", flush=True)
     else:
         print("", flush=True)
-    yield
+    sync_task = asyncio.create_task(auto_sync_loop())
+    try:
+        yield
+    finally:
+        sync_task.cancel()
+        try:
+            await sync_task
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(

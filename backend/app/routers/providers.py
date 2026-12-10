@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import logging
 from html import escape
 from typing import Any
@@ -11,6 +10,7 @@ from pydantic import BaseModel
 
 from .. import config
 from ..errors import DomainError, OAuthCallbackError, api_error
+from ..services.auto_sync import get_sync_lock as _get_sync_lock
 from ..services.providers import (
     OAUTH_PROVIDERS,
     build_authorize_url,
@@ -24,15 +24,6 @@ from ..services.providers import (
 
 router = APIRouter(prefix="/api/providers", tags=["providers"])
 logger = logging.getLogger(__name__)
-_SYNC_LOCKS: dict[str, asyncio.Lock] = {}
-
-
-def _get_sync_lock(provider: str) -> asyncio.Lock:
-    lock = _SYNC_LOCKS.get(provider)
-    if lock is None:
-        lock = asyncio.Lock()
-        _SYNC_LOCKS[provider] = lock
-    return lock
 
 
 class ProviderCredentialsIn(BaseModel):

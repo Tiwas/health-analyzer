@@ -10,7 +10,14 @@ from starlette.concurrency import run_in_threadpool
 from .. import config
 from ..db import get_conn, replace_own_activity_tracks, upsert_parsed_activity
 from ..errors import DomainError, api_error, structured_msg
-from ..models import ApiKeyUpdateIn, DataModeUpdateIn, PrivacySettingsIn, SyncRequest
+from ..models import ApiKeyUpdateIn, AutoSyncSettingsIn, DataModeUpdateIn, PrivacySettingsIn, SyncRequest
+from ..services.auto_sync import (
+    get_sync_lock as _get_sync_lock,
+    has_any_connected_source,
+    load_auto_sync_settings,
+    save_auto_sync_settings,
+    sync_all_connected,
+)
 from ..services.garmin_api import GarminPersonalApiService
 from ..services.privacy import get_or_create_privacy_salt, load_privacy_settings
 from ..services.priority import detect_and_resolve_overlaps, get_source_priorities, save_source_priorities
@@ -24,7 +31,6 @@ from ..services.sample_data import (
     set_data_mode,
 )
 from ..uploads import parse_activity_path_async
-from .providers import _get_sync_lock
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 logger = logging.getLogger(__name__)
@@ -44,6 +50,7 @@ def get_status() -> dict[str, Any]:
     with get_conn() as conn:
         last_sync_row = conn.execute("SELECT value FROM app_settings WHERE key = 'last_sync_at'").fetchone()
         privacy = load_privacy_settings(conn)
+        auto_sync = load_auto_sync_settings(conn)
         demo_active = has_demo_data(conn)
         data_mode = get_data_mode(conn)
         src_clause = "source = 'demo'" if data_mode == "demo" else "source != 'demo'"
@@ -64,6 +71,8 @@ def get_status() -> dict[str, Any]:
         "has_demo_data": demo_active,
         "data_mode": data_mode,
         "privacy_settings": privacy,
+        "auto_sync": auto_sync,
+        "any_source_connected": has_any_connected_source(),
     }
 
 
@@ -205,6 +214,18 @@ def update_privacy_settings(cfg: PrivacySettingsIn) -> dict[str, Any]:
         if cfg.enabled:
             get_or_create_privacy_salt(conn)
     return payload
+
+
+@router.put("/auto-sync")
+def update_auto_sync(body: AutoSyncSettingsIn) -> dict[str, Any]:
+    return save_auto_sync_settings(body.interval_hours)
+
+
+@router.post("/sync-all")
+async def trigger_sync_all(req: SyncRequest | None = None) -> dict[str, Any]:
+    days_back = req.days_back if req is not None else 7
+    include_fit = req.include_fit_files if req is not None else True
+    return await sync_all_connected(days_back=days_back, include_fit_files=include_fit)
 
 
 @router.put("/data-mode")

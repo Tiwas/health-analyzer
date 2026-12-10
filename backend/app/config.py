@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     max_xml_mb: int = 50
     max_xml_elements: int = 2_000_000
     enable_api_docs: bool = False
+    auto_sync_interval_hours: int = 0
 
     model_config = SettingsConfigDict(
         env_file=(str(BASE_DIR / ".env"), ".env"),

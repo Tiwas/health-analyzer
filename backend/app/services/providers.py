@@ -1080,14 +1080,16 @@ async def _sync_intervals(client: httpx.AsyncClient, api_key: str, start_s: str,
                 continue
             conn.execute(
                 """
-                INSERT INTO daily_health (date, source, steps, step_goal, resting_hr, hrv_ms, weight_kg, spo2_avg, vo2_max)
-                VALUES (?, 'intervals', ?, NULL, ?, ?, ?, ?, ?)
+                INSERT INTO daily_health (date, source, steps, step_goal, resting_hr, hrv_ms, weight_kg, spo2_avg, bp_systolic, bp_diastolic, vo2_max)
+                VALUES (?, 'intervals', ?, NULL, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(date, source) DO UPDATE SET
                     steps = COALESCE(excluded.steps, daily_health.steps),
                     resting_hr = COALESCE(excluded.resting_hr, daily_health.resting_hr),
                     hrv_ms = COALESCE(excluded.hrv_ms, daily_health.hrv_ms),
                     weight_kg = COALESCE(excluded.weight_kg, daily_health.weight_kg),
                     spo2_avg = COALESCE(excluded.spo2_avg, daily_health.spo2_avg),
+                    bp_systolic = COALESCE(excluded.bp_systolic, daily_health.bp_systolic),
+                    bp_diastolic = COALESCE(excluded.bp_diastolic, daily_health.bp_diastolic),
                     vo2_max = COALESCE(excluded.vo2_max, daily_health.vo2_max)
                 """,
                 (
@@ -1097,6 +1099,8 @@ async def _sync_intervals(client: httpx.AsyncClient, api_key: str, start_s: str,
                     w.get("hrv"),
                     w.get("weight"),
                     w.get("spO2"),
+                    int(round(float(w["systolic"]))) if w.get("systolic") is not None else None,
+                    int(round(float(w["diastolic"]))) if w.get("diastolic") is not None else None,
                     w.get("vo2max"),
                 ),
             )

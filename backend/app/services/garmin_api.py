@@ -134,7 +134,14 @@ class GarminPersonalApiService:
         self._token_expires_at = _decode_jwt_exp(token)
         return token
 
-    async def _get_json(self, client: httpx.AsyncClient, path: str, params: dict[str, Any] | None = None) -> Any:
+    async def _get_json(
+        self,
+        client: httpx.AsyncClient,
+        path: str,
+        params: dict[str, Any] | None = None,
+        *,
+        allow_not_found: bool = False,
+    ) -> Any:
         token = await self.obtain_bearer_token(client)
         resp = await client.get(
             f"{self.base_url}{path}",
@@ -143,6 +150,9 @@ class GarminPersonalApiService:
             timeout=30.0,
         )
         if resp.status_code == 204 or not resp.content or not resp.text.strip():
+            return None
+        if allow_not_found and resp.status_code in (403, 404):
+            logger.info("Garmin optional endpoint %s returned HTTP %s; skipping.", path, resp.status_code)
             return None
         if not resp.is_success:
             logger.warning("Garmin API HTTP %s from %s: %s", resp.status_code, path, resp.text[:250])
@@ -297,9 +307,15 @@ class GarminPersonalApiService:
                     ("/usersummary-service/v2/dailysummaries", {"startDate": cs, "endDate": ce}, "daily_summaries"),
                     ("/wellness-service/wellness/bodyBattery/reports/daily", {"startDate": cs, "endDate": ce}, "body_battery"),
                     (f"/weight-service/weight/range/{cs}/{ce}", {"includeAll": "true"}, "weight"),
+                    (f"/bloodpressure-service/bloodpressure/range/{cs}/{ce}", {"includeAll": "true"}, "blood_pressure"),
                 ):
                     try:
-                        data = await self._get_json(client, ep, params=params)
+                        data = await self._get_json(
+                            client,
+                            ep,
+                            params=params,
+                            allow_not_found=(handler == "blood_pressure"),
+                        )
                         self._merge_range_health(data, handler, ensure_day)
                     except Exception as exc:
                         logger.warning(
@@ -431,11 +447,58 @@ class GarminPersonalApiService:
                 items = data.get("data") or data.get("dailySummaries") or []
             elif kind == "weight":
                 items = data.get("dailyWeightSummaries") or data.get("dateWeightList") or []
+            elif kind == "blood_pressure":
+                items = data.get("measurementSummaries") or data.get("measurements") or data.get("data") or []
             else:
                 items = data.get("data") or []
         elif isinstance(data, list):
             items = data
         else:
+            return
+
+        if kind == "blood_pressure":
+            bp_by_day: dict[str, tuple[list[float], list[float]]] = {}
+            for entry in items:
+                if not isinstance(entry, dict):
+                    continue
+                meas_list = entry.get("measurements")
+                if isinstance(meas_list, list) and meas_list:
+                    for m in meas_list:
+                        if not isinstance(m, dict):
+                            continue
+                        sys_v = m.get("systolic")
+                        dia_v = m.get("diastolic")
+                        ts_raw = (
+                            m.get("measurementTimestampLocal")
+                            or m.get("measurementTimestampGMT")
+                            or entry.get("startDate")
+                            or entry.get("calendarDate")
+                        )
+                        if sys_v is not None and dia_v is not None and ts_raw:
+                            d_key = str(ts_raw)[:10]
+                            bucket = bp_by_day.setdefault(d_key, ([], []))
+                            bucket[0].append(float(sys_v))
+                            bucket[1].append(float(dia_v))
+                else:
+                    d_raw = (
+                        entry.get("calendarDate")
+                        or entry.get("startDate")
+                        or entry.get("date")
+                        or entry.get("measurementTimestampLocal")
+                    )
+                    if not d_raw:
+                        continue
+                    sys_vals = [float(v) for v in (entry.get("systolic"), entry.get("highSystolic"), entry.get("lowSystolic")) if v is not None]
+                    dia_vals = [float(v) for v in (entry.get("diastolic"), entry.get("highDiastolic"), entry.get("lowDiastolic")) if v is not None]
+                    if sys_vals and dia_vals:
+                        d_key = str(d_raw)[:10]
+                        bucket = bp_by_day.setdefault(d_key, ([], []))
+                        bucket[0].append(sum(sys_vals) / len(sys_vals))
+                        bucket[1].append(sum(dia_vals) / len(dia_vals))
+            for d_key, (s_list, d_list) in bp_by_day.items():
+                row = ensure_day(d_key)
+                row["bp_systolic"] = int(round(sum(s_list) / len(s_list)))
+                row["bp_diastolic"] = int(round(sum(d_list) / len(d_list)))
             return
 
         for entry in items:
@@ -514,8 +577,9 @@ class GarminPersonalApiService:
                 date, source, steps, step_goal, resting_hr, min_hr, max_hr, hrv_ms, hrv_status,
                 body_battery_high, body_battery_low, body_battery_charged, body_battery_drained,
                 stress_avg, stress_max, spo2_avg, respiration_avg, calories_active, calories_total,
-                hydration_ml, weight_kg, body_fat_pct, muscle_mass_kg, bmi, vo2_max, fitness_age
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                hydration_ml, weight_kg, body_fat_pct, muscle_mass_kg, bmi, bp_systolic, bp_diastolic,
+                vo2_max, fitness_age
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(date, source) DO UPDATE SET
                 steps = COALESCE(excluded.steps, daily_health.steps),
                 step_goal = COALESCE(excluded.step_goal, daily_health.step_goal),
@@ -538,6 +602,8 @@ class GarminPersonalApiService:
                 body_fat_pct = COALESCE(excluded.body_fat_pct, daily_health.body_fat_pct),
                 muscle_mass_kg = COALESCE(excluded.muscle_mass_kg, daily_health.muscle_mass_kg),
                 bmi = COALESCE(excluded.bmi, daily_health.bmi),
+                bp_systolic = COALESCE(excluded.bp_systolic, daily_health.bp_systolic),
+                bp_diastolic = COALESCE(excluded.bp_diastolic, daily_health.bp_diastolic),
                 vo2_max = COALESCE(excluded.vo2_max, daily_health.vo2_max),
                 fitness_age = COALESCE(excluded.fitness_age, daily_health.fitness_age)
             """,
@@ -566,6 +632,8 @@ class GarminPersonalApiService:
                 row.get("body_fat_pct"),
                 row.get("muscle_mass_kg"),
                 row.get("bmi"),
+                row.get("bp_systolic"),
+                row.get("bp_diastolic"),
                 row.get("vo2_max"),
                 row.get("fitness_age"),
             ),
