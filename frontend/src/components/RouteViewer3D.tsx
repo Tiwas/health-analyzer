@@ -25,7 +25,7 @@ import {
 import { api } from '../api/client';
 import { useTerrainFollowCamera, type AvoidOffset } from '../hooks/useTerrainFollowCamera';
 import { useTrackReplay } from '../hooks/useTrackReplay';
-import { LOCALES, useI18n } from '../i18n';
+import { formatStructuredMessage, LOCALES, useI18n } from '../i18n';
 import type { ActivityDetail, ActivitySummary, TrackPoint } from '../types/garmin';
 import { formatDateTime, formatDistance, formatDuration, formatPace, formatSpeedKmh } from '../utils/format';
 import { buildMapStyle, MAP_LAYERS, type MapLayerKey } from '../utils/mapStyles';
@@ -34,7 +34,7 @@ interface RouteViewer3DProps {
   activities: ActivitySummary[];
   selectedActivityId: number | null;
   onSelectActivityId: (id: number) => void;
-  privacyMode: boolean;
+  privacyMode: boolean | null;
 }
 
 type ColorBy = 'speed' | 'hr' | 'elevation' | 'grade' | 'track';
@@ -121,6 +121,16 @@ function approxBoundsSpanKm(bounds: maplibregl.LngLatBounds): number {
   return Math.hypot(dLatKm, dLonKm);
 }
 
+function computeMinMax(values: number[]): { min: number; max: number } {
+  let min = values[0];
+  let max = values[0];
+  for (let i = 1; i < values.length; i++) {
+    if (values[i] < min) min = values[i];
+    if (values[i] > max) max = values[i];
+  }
+  return { min, max };
+}
+
 function buildColoredSegmentsGeoJson(points: TrackPoint[], colorBy: ColorBy, fixedColor: string) {
   if (points.length < 2) return { type: 'FeatureCollection' as const, features: [] };
 
@@ -158,8 +168,7 @@ function buildColoredSegmentsGeoJson(points: TrackPoint[], colorBy: ColorBy, fix
       ],
     };
   }
-  const minV = Math.min(...validVals);
-  const maxV = Math.max(...validVals);
+  const { min: minV, max: maxV } = computeMinMax(validVals);
   const span = Math.max(maxV - minV, 0.001);
 
   // Quantize into 24 discrete color buckets (bucket -1 = missing telemetry -> neutral gray)
@@ -400,8 +409,15 @@ export function RouteViewer3D({
         details.push(String(props.time));
       }
       const esc = (s: string) =>
-        s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-      const html = `<div style="font-weight:700;color:${esc(String(props.color || '#38bdf8'))}">${esc(title)}</div>${
+        s
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      const rawColor = String(props.color || '#38bdf8');
+      const safeColor = /^#[0-9a-fA-F]{3,8}$/.test(rawColor) ? rawColor : '#38bdf8';
+      const html = `<div style="font-weight:700;color:${safeColor}">${esc(title)}</div>${
         details.length ? `<div style="color:#8b9bb0;margin-top:2px">${esc(details.join(' · '))}</div>` : ''
       }`;
       map.getCanvas().style.cursor = 'pointer';
@@ -783,7 +799,7 @@ export function RouteViewer3D({
         correct_elevation: correctEle,
         position_mode: posMode,
       });
-      setCorrStatus(res.messages.join(' · '));
+      setCorrStatus(res.messages.map((m) => formatStructuredMessage(m, locale)).join(' · '));
       await loadDetail(detail.id);
     } catch (e) {
       setCorrStatus(fmt(t.common.errorPrefix, { error: (e as Error).message }));
@@ -799,6 +815,7 @@ export function RouteViewer3D({
       start_idx: segStart,
       end_idx: segEnd,
       use_snapped: useSnapped,
+      ...(privacyMode !== null ? { apply_privacy: privacyMode } : {}),
     });
     setSegStats(res);
   };
@@ -814,7 +831,7 @@ export function RouteViewer3D({
       distKm: number;
       eleRaw: number | null;
       eleCorr: number | null;
-      speedKmh: number;
+      speedKmh: number | null;
       hr: number | null;
     }[] = [];
     let lastIdx = -1;
@@ -828,7 +845,7 @@ export function RouteViewer3D({
         distKm: Number((p.dist_m / 1000).toFixed(2)),
         eleRaw: p.ele_raw,
         eleCorr: p.ele_corrected ?? p.ele_raw,
-        speedKmh: p.speed_mps ? Number((p.speed_mps * 3.6).toFixed(1)) : 0,
+        speedKmh: p.speed_mps != null ? Number((p.speed_mps * 3.6).toFixed(1)) : null,
         hr: p.hr,
       });
     }
@@ -865,22 +882,21 @@ export function RouteViewer3D({
         .map((p) => metricForColorBy(p, colorBy))
         .filter((v): v is number => v !== null && Number.isFinite(v));
       if (vals.length) {
-        const minV = Math.min(...vals);
-        const maxV = Math.max(...vals);
+        const { min: minV, max: maxV } = computeMinMax(vals);
         if (maxV - minV > 0.001) {
           const intl = LOCALES[locale].intlLocale;
           const fmtNum = (n: number, digits: number) =>
             n.toLocaleString(intl, { minimumFractionDigits: digits, maximumFractionDigits: digits });
           if (colorBy === 'speed') scaleLabel = `${fmtNum(minV, 1)} – ${fmtNum(maxV, 1)} ${t.common.speedUnit}`;
           else if (colorBy === 'elevation') scaleLabel = `${Math.round(minV)} – ${Math.round(maxV)} ${t.common.meterUnit}`;
-          else if (colorBy === 'hr') scaleLabel = `${Math.round(minV)} – ${Math.round(maxV)} bpm`;
+          else if (colorBy === 'hr') scaleLabel = `${Math.round(minV)} – ${Math.round(maxV)} ${t.common.bpmUnit}`;
           else if (colorBy === 'grade') scaleLabel = `${fmtNum(minV, 1)}% – ${fmtNum(maxV, 1)}%`;
         }
       }
     }
 
     return { counts, scaleLabel };
-  }, [detail, hiddenTracks, useSnapped, primaryPoints, colorBy]);
+  }, [detail, hiddenTracks, useSnapped, primaryPoints, colorBy, locale, t]);
 
   return (
     <>
@@ -1349,22 +1365,25 @@ export function RouteViewer3D({
           <div>
             <span style={{ color: 'var(--muted)', fontSize: 12 }}>{t.training.paceSpeed}</span>
             <div className="mono" style={{ fontWeight: 700 }}>
-              {formatSpeedKmh(activePoint.speed_mps, locale)} ({formatPace(activePoint.speed_mps)})
+              {formatSpeedKmh(activePoint.speed_mps, locale)} ({formatPace(activePoint.speed_mps, locale)})
             </div>
           </div>
           <div>
             <span style={{ color: 'var(--muted)', fontSize: 12 }}>{t.route3d.elevationGainLoss}</span>
             <div className="mono" style={{ fontWeight: 700 }}>
-              {activePoint.ele_corrected ?? activePoint.ele_raw ?? '–'} m{' '}
+              {activePoint.ele_corrected ?? activePoint.ele_raw ?? '–'} {t.common.meterUnit}{' '}
               <span style={{ color: 'var(--muted)', fontWeight: 400 }}>
-                ({t.route3d.rawPrefix}: {activePoint.ele_raw ?? '–'} m)
+                {activePoint.ele_corrected != null
+                  ? `(${t.route3d.rawPrefix}: ${activePoint.ele_raw ?? '–'} ${t.common.meterUnit})`
+                  : `(${t.route3d.rawPrefix})`}
               </span>
             </div>
           </div>
           <div>
             <span style={{ color: 'var(--muted)', fontSize: 12 }}>{t.route3d.gradeHr}</span>
             <div className="mono" style={{ fontWeight: 700 }}>
-              {activePoint.grade_pct ?? 0}% · {activePoint.hr ? `${activePoint.hr} bpm` : '–'}
+              {activePoint.grade_pct != null ? `${activePoint.grade_pct}%` : '–'} ·{' '}
+              {activePoint.hr != null ? `${activePoint.hr} ${t.common.bpmUnit}` : '–'}
             </div>
           </div>
         </div>
@@ -1482,10 +1501,11 @@ export function RouteViewer3D({
 
             {segStats && (
               <div className="mono" style={{ fontSize: 12.5, color: '#86efac' }}>
-                {formatDistance(segStats.distance_m, locale)} · +{segStats.elevation_gain_m}m / -{segStats.elevation_loss_m}m ·{' '}
-                {t.overview.avg} {formatSpeedKmh(segStats.avg_speed_mps, locale)} · {t.training.max}{' '}
+                {formatDistance(segStats.distance_m, locale)} · +{segStats.elevation_gain_m} {t.common.meterUnit} / -
+                {segStats.elevation_loss_m} {t.common.meterUnit} · {t.overview.avg}{' '}
+                {formatSpeedKmh(segStats.avg_speed_mps, locale)} · {t.training.max}{' '}
                 {formatSpeedKmh(segStats.max_speed_mps, locale)}
-                {segStats.avg_hr ? ` · ${segStats.avg_hr} bpm` : ''}
+                {segStats.avg_hr ? ` · ${segStats.avg_hr} ${t.common.bpmUnit}` : ''}
               </div>
             )}
           </div>

@@ -17,7 +17,7 @@ interface LayoutProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
   status: SystemStatus | null;
-  privacyMode: boolean;
+  privacyMode: boolean | null;
   onTogglePrivacy: () => void;
   children: React.ReactNode;
 }
@@ -89,13 +89,13 @@ export function Layout({
           </div>
 
           <button
-            className={`btn btn-sm ${privacyMode ? 'btn-active' : ''}`}
+            className={`btn btn-sm ${(privacyMode ?? Boolean(status?.privacy_settings?.enabled)) ? 'btn-active' : ''}`}
             onClick={onTogglePrivacy}
             title={t.nav.privacyTooltip}
           >
             <Shield size={14} />
             <span>
-              {t.nav.privacyZone}: {privacyMode ? t.nav.on : t.nav.off}
+              {t.nav.privacyZone}: {(privacyMode ?? Boolean(status?.privacy_settings?.enabled)) ? t.nav.on : t.nav.off}
             </span>
           </button>
 

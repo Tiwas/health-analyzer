@@ -10,6 +10,13 @@ from ..db import get_conn, replace_own_activity_tracks, upsert_activity
 from .geo import compute_elevation_stats, haversine_m
 
 DEMO_ROUTE_NAME = "Eksempelrute: Frognerseteren – Kobberhaughytta"
+DEMO_ROUTE_COORDS = [
+    [10.6675, 59.9882, 435],
+    [10.6650, 59.9958, 468],
+    [10.6612, 60.0031, 495],
+    [10.6545, 60.0102, 442],
+    [10.6480, 60.0175, 420],
+]
 
 
 def _generate_synthetic_track(
@@ -93,17 +100,43 @@ def _generate_synthetic_track(
     return points, stats
 
 
-def has_demo_data() -> bool:
-    with get_conn() as conn:
+def has_demo_data(conn: Any | None = None) -> bool:
+    if conn is not None:
         for tbl in ("activities", "daily_health", "sleep_records"):
             row = conn.execute(f"SELECT 1 FROM {tbl} WHERE source = 'demo' LIMIT 1").fetchone()
             if row:
                 return True
+        return False
+    with get_conn() as c:
+        return has_demo_data(c)
+
+
+def _has_personal_data(conn: Any) -> bool:
+    for tbl in ("activities", "daily_health", "sleep_records"):
+        row = conn.execute(f"SELECT 1 FROM {tbl} WHERE source != 'demo' LIMIT 1").fetchone()
+        if row:
+            return True
     return False
 
 
+def get_data_mode(conn: Any | None = None) -> str:
+    """Return active data mode ('demo' or 'personal'), keeping demo and personal data cleanly separated."""
+    if conn is not None:
+        row = conn.execute("SELECT value FROM app_settings WHERE key = 'data_mode'").fetchone()
+        demo_present = has_demo_data(conn)
+        if row and row["value"] in ("demo", "personal"):
+            if row["value"] == "demo" and not demo_present:
+                return "personal"
+            return row["value"]
+        if _has_personal_data(conn):
+            return "personal"
+        return "demo" if demo_present else "personal"
+    with get_conn() as c:
+        return get_data_mode(c)
+
+
 def clear_demo_data() -> dict[str, int]:
-    """Remove only synthetic demo rows and remember that demo mode was dismissed."""
+    """Remove only synthetic demo rows, remember dismissal, and switch to personal mode."""
     with get_conn() as conn:
         c_act = conn.execute("DELETE FROM activities WHERE source = 'demo'").rowcount
         c_health = conn.execute("DELETE FROM daily_health WHERE source = 'demo'").rowcount
@@ -112,6 +145,10 @@ def clear_demo_data() -> dict[str, int]:
         conn.execute(
             "INSERT INTO app_settings(key, value) VALUES ('demo_dismissed', '1') "
             "ON CONFLICT(key) DO UPDATE SET value = '1'"
+        )
+        conn.execute(
+            "INSERT INTO app_settings(key, value) VALUES ('data_mode', 'personal') "
+            "ON CONFLICT(key) DO UPDATE SET value = 'personal'"
         )
     return {
         "activities_removed": c_act,
@@ -139,6 +176,11 @@ def seed_demo_data_if_empty(force: bool = False) -> bool:
             conn.execute("DELETE FROM sleep_records WHERE source = 'demo'")
             conn.execute("DELETE FROM planned_routes WHERE is_demo = 1")
             conn.execute("DELETE FROM app_settings WHERE key = 'demo_dismissed'")
+
+        conn.execute(
+            "INSERT INTO app_settings(key, value) VALUES ('data_mode', 'demo') "
+            "ON CONFLICT(key) DO UPDATE SET value = 'demo'"
+        )
 
         today = date.today()
         # 1. 30 days of realistic health & sleep metrics
@@ -479,13 +521,7 @@ def seed_demo_data_if_empty(force: bool = False) -> bool:
             {"id": "a2", "lat": 60.0031, "lon": 10.6612, "label": "Tryvannstua"},
             {"id": "a3", "lat": 60.0175, "lon": 10.6480, "label": "Kobberhaughytta"},
         ]
-        coords = [
-            [10.6675, 59.9882, 435],
-            [10.6650, 59.9958, 468],
-            [10.6612, 60.0031, 495],
-            [10.6545, 60.0102, 442],
-            [10.6480, 60.0175, 420],
-        ]
+        coords = DEMO_ROUTE_COORDS
         segments = [
             {"id": "s1", "from_anchor_id": "a1", "to_anchor_id": "a2", "mode": "freehand", "control_point": None, "coordinates": coords[:3], "distance_m": 1720, "snapped": False},
             {"id": "s2", "from_anchor_id": "a2", "to_anchor_id": "a3", "mode": "freehand", "control_point": None, "coordinates": coords[2:], "distance_m": 1780, "snapped": False},

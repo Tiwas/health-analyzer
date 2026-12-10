@@ -1,9 +1,17 @@
 from __future__ import annotations
 
+import asyncio
+from pathlib import Path
+from typing import Any
+
 from fastapi import UploadFile
+from starlette.concurrency import run_in_threadpool
 
 from . import config
 from .errors import api_error
+from .services.parsers import parse_activity_file
+
+_PARSE_SEMAPHORE = asyncio.Semaphore(2)
 
 
 async def read_upload_bytes(file: UploadFile) -> bytes:
@@ -29,3 +37,19 @@ async def read_upload_bytes(file: UploadFile) -> bytes:
     if not raw:
         raise api_error(400, "EMPTY_FILE", "Empty file.")
     return raw
+
+
+async def parse_activity_file_async(raw: bytes, filename: str) -> dict[str, Any]:
+    """Parse an activity file in a threadpool with bounded concurrency."""
+    async with _PARSE_SEMAPHORE:
+        return await run_in_threadpool(parse_activity_file, raw, filename)
+
+
+def _read_and_parse_path(path: Path) -> dict[str, Any]:
+    return parse_activity_file(path.read_bytes(), path.name)
+
+
+async def parse_activity_path_async(path: Path) -> dict[str, Any]:
+    """Read and parse an activity file from disk in a threadpool with bounded concurrency."""
+    async with _PARSE_SEMAPHORE:
+        return await run_in_threadpool(_read_and_parse_path, path)

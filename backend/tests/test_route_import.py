@@ -108,53 +108,56 @@ def test_garmin_usb_device_discovery_and_send_route(tmp_path: Path) -> None:
 
     os.environ["GARMIN_DEVICE_PATH"] = str(fake_usb)
     try:
-        with _make_client(tmp_path) as client:
-            dev_resp = client.get("/api/routes/garmin-devices")
-            assert dev_resp.status_code == 200
-            payload = dev_resp.json()
-            assert payload["garmin_connect_courses_url"].startswith("https://connect.garmin.com/")
-            matched = [d for d in payload["devices"] if d["name"] == "Garmin Fenix 8"]
-            assert len(matched) == 1
-            target_dir = matched[0]["target_dir"]
+        from unittest.mock import patch
 
-            route_body = {
-                "name": "Ødemørk Eventyrstien",
-                "description": "Test",
-                "activity_profile": "trail",
-                "anchors": [
-                    {"id": "a1", "lat": 59.61, "lon": 10.75, "label": "Start"},
-                    {"id": "a2", "lat": 59.62, "lon": 10.76, "label": "Slutt"},
-                ],
-                "segments": [],
-                "coordinates": [[10.75, 59.61, 120], [10.76, 59.62, 145]],
-                "distance_m": 1250.0,
-                "elevation_gain_m": 25.0,
-                "elevation_loss_m": 0.0,
-                "estimated_duration_sec": 900.0,
-            }
+        with patch("app.services.garmin_device._candidate_mount_roots", return_value=[]):
+            with _make_client(tmp_path) as client:
+                dev_resp = client.get("/api/routes/garmin-devices")
+                assert dev_resp.status_code == 200
+                payload = dev_resp.json()
+                assert payload["garmin_connect_courses_url"].startswith("https://connect.garmin.com/")
+                matched = [d for d in payload["devices"] if d["name"] == "Garmin Fenix 8"]
+                assert len(matched) == 1
+                target_dir = matched[0]["target_dir"]
 
-            send_resp = client.post(
-                "/api/routes/send-to-garmin",
-                json={"route": route_body, "target_dir": target_dir},
-            )
-            assert send_resp.status_code == 200
-            sent = send_resp.json()
-            assert sent["ok"] is True
-            assert sent["device_name"] == "Garmin Fenix 8"
-            written = Path(sent["file_path"])
-            assert written.exists()
-            gpx_text = written.read_text(encoding="utf-8")
-            assert "<gpx" in gpx_text
-            assert "59.61" in gpx_text
+                route_body = {
+                    "name": "Ødemørk Eventyrstien",
+                    "description": "Test",
+                    "activity_profile": "trail",
+                    "anchors": [
+                        {"id": "a1", "lat": 59.61, "lon": 10.75, "label": "Start"},
+                        {"id": "a2", "lat": 59.62, "lon": 10.76, "label": "Slutt"},
+                    ],
+                    "segments": [],
+                    "coordinates": [[10.75, 59.61, 120], [10.76, 59.62, 145]],
+                    "distance_m": 1250.0,
+                    "elevation_gain_m": 25.0,
+                    "elevation_loss_m": 0.0,
+                    "estimated_duration_sec": 900.0,
+                }
 
-            # Reject arbitrary non-Garmin path (path traversal / allowlist protection)
-            evil_dir = tmp_path / "not_garmin"
-            evil_dir.mkdir()
-            bad_resp = client.post(
-                "/api/routes/send-to-garmin",
-                json={"route": route_body, "target_dir": str(evil_dir)},
-            )
-            assert bad_resp.status_code == 404
-            assert bad_resp.json()["detail"]["code"] == "GARMIN_DEVICE_NOT_FOUND"
+                send_resp = client.post(
+                    "/api/routes/send-to-garmin",
+                    json={"route": route_body, "target_dir": target_dir},
+                )
+                assert send_resp.status_code == 200
+                sent = send_resp.json()
+                assert sent["ok"] is True
+                assert sent["device_name"] == "Garmin Fenix 8"
+                written = Path(sent["file_path"])
+                assert written.exists()
+                gpx_text = written.read_text(encoding="utf-8")
+                assert "<gpx" in gpx_text
+                assert "59.61" in gpx_text
+
+                # Reject arbitrary non-Garmin path (path traversal / allowlist protection)
+                evil_dir = tmp_path / "not_garmin"
+                evil_dir.mkdir()
+                bad_resp = client.post(
+                    "/api/routes/send-to-garmin",
+                    json={"route": route_body, "target_dir": str(evil_dir)},
+                )
+                assert bad_resp.status_code == 404
+                assert bad_resp.json()["detail"]["code"] == "GARMIN_DEVICE_NOT_FOUND"
     finally:
         os.environ.pop("GARMIN_DEVICE_PATH", None)

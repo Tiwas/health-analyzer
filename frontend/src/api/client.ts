@@ -1,4 +1,4 @@
-import { interpolate, LOCALES, type LocaleCode } from '../i18n';
+import { interpolate, LOCALES, type LocaleCode, type StructuredMessage } from '../i18n';
 import type {
   ActivityDetail,
   ActivitySummary,
@@ -30,14 +30,18 @@ function formatApiErrorDetail(detail: unknown, status: number): string {
   return `HTTP ${status}`;
 }
 
+async function parseErrorResponse(resp: Response): Promise<Error> {
+  const body = await resp.json().catch(() => ({}));
+  return new Error(formatApiErrorDetail(body.detail, resp.status));
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(url, {
     headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
     ...init,
   });
   if (!resp.ok) {
-    const body = await resp.json().catch(() => ({}));
-    throw new Error(formatApiErrorDetail(body.detail, resp.status));
+    throw await parseErrorResponse(resp);
   }
   return resp.json() as Promise<T>;
 }
@@ -48,13 +52,46 @@ export const api = {
   getSleep: (days = 30) => request<SleepRecord[]>(`/api/health/sleep?days=${days}`),
   getCorrelations: (days = 30) => request<CorrelationRow[]>(`/api/health/correlations?days=${days}`),
 
-  listActivities: (params?: { device_type?: string; search?: string; include_duplicates?: boolean }) => {
-    const q = new URLSearchParams();
-    if (params?.device_type && params.device_type !== 'all') q.set('device_type', params.device_type);
-    if (params?.search) q.set('search', params.search);
-    if (params?.include_duplicates) q.set('include_duplicates', 'true');
-    const qs = q.toString();
-    return request<ActivitySummary[]>(`/api/activities${qs ? `?${qs}` : ''}`);
+  listActivities: async (params?: {
+    device_type?: string;
+    search?: string;
+    include_duplicates?: boolean;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const buildUrl = (limitVal: number, offsetVal: number) => {
+      const q = new URLSearchParams();
+      if (params?.device_type && params.device_type !== 'all') q.set('device_type', params.device_type);
+      if (params?.search) q.set('search', params.search);
+      if (params?.include_duplicates) q.set('include_duplicates', 'true');
+      q.set('limit', String(limitVal));
+      q.set('offset', String(offsetVal));
+      return `/api/activities?${q.toString()}`;
+    };
+
+    if (params?.limit !== undefined || params?.offset !== undefined) {
+      return request<ActivitySummary[]>(buildUrl(params.limit ?? 500, params.offset ?? 0));
+    }
+
+    const pageSize = 500;
+    const all: ActivitySummary[] = [];
+    let offset = 0;
+    for (let page = 0; page < 40; page++) {
+      const resp = await fetch(buildUrl(pageSize, offset), {
+        headers: { 'Content-Type': 'application/json' },
+      });
+      if (!resp.ok) {
+        throw await parseErrorResponse(resp);
+      }
+      const batch = (await resp.json()) as ActivitySummary[];
+      all.push(...batch);
+      const totalHeader = Number(resp.headers.get('X-Total-Count') || '0');
+      offset += batch.length;
+      if (batch.length < pageSize || (totalHeader > 0 && all.length >= totalHeader)) {
+        break;
+      }
+    }
+    return all;
   },
 
   mergeActivities: (primaryId: number, secondaryId: number) =>
@@ -66,9 +103,11 @@ export const api = {
   promoteActivity: (id: number) =>
     request<{ promoted: number }>(`/api/activities/${id}/promote`, { method: 'POST' }),
 
-  getActivity: (id: number, applyPrivacy?: boolean) =>
+  getActivity: (id: number, applyPrivacy?: boolean | null) =>
     request<ActivityDetail>(
-      applyPrivacy === undefined ? `/api/activities/${id}` : `/api/activities/${id}?apply_privacy=${applyPrivacy}`,
+      applyPrivacy === undefined || applyPrivacy === null
+        ? `/api/activities/${id}`
+        : `/api/activities/${id}?apply_privacy=${applyPrivacy}`,
     ),
 
   uploadActivity: async (file: File) => {
@@ -76,8 +115,7 @@ export const api = {
     fd.append('file', file);
     const resp = await fetch('/api/activities/upload', { method: 'POST', body: fd });
     if (!resp.ok) {
-      const body = await resp.json().catch(() => ({}));
-      throw new Error(formatApiErrorDetail(body.detail, resp.status));
+      throw await parseErrorResponse(resp);
     }
     return resp.json() as Promise<{
       id: number;
@@ -85,7 +123,7 @@ export const api = {
       tracks_count: number;
       device_type: string;
       start_time_estimated?: boolean;
-      warnings?: string[];
+      warnings?: StructuredMessage[];
     }>;
   },
 
@@ -98,7 +136,7 @@ export const api = {
   ) =>
     request<{
       ok: boolean;
-      messages: string[];
+      messages: StructuredMessage[];
       corrected_gain_m: number;
       corrected_loss_m: number;
       is_elevation_corrected?: boolean;
@@ -111,7 +149,7 @@ export const api = {
 
   getSegmentStats: (
     id: number,
-    payload: { track_index: number; start_idx: number; end_idx: number; use_snapped: boolean },
+    payload: { track_index: number; start_idx: number; end_idx: number; use_snapped: boolean; apply_privacy?: boolean | null },
   ) =>
     request<{
       start_idx: number;
@@ -134,9 +172,22 @@ export const api = {
   updatePlannedRoute: (id: number, route: PlannedRoute) =>
     request<PlannedRoute>(`/api/routes/${id}`, { method: 'PUT', body: JSON.stringify(route) }),
   deletePlannedRoute: (id: number) => request<{ deleted: boolean }>(`/api/routes/${id}`, { method: 'DELETE' }),
+  exportPreviewGpx: async (route: PlannedRoute): Promise<Blob> => {
+    const resp = await fetch('/api/routes/export-preview-gpx', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(route),
+    });
+    if (!resp.ok) {
+      throw await parseErrorResponse(resp);
+    }
+    return resp.blob();
+  },
   listGarminDevices: () =>
     request<{
       devices: { id: string; name: string; mount_path: string; target_dir: string; kind: 'newfiles' | 'gpx' }[];
+      usb_supported?: boolean;
+      usb_unavailable_reason?: string | null;
       garmin_connect_courses_url: string;
       garmin_explore_url: string;
     }>('/api/routes/garmin-devices'),
@@ -157,8 +208,7 @@ export const api = {
     fd.append('file', file);
     const resp = await fetch(`/api/routes/import?track_index=${trackIndex}`, { method: 'POST', body: fd });
     if (!resp.ok) {
-      const body = await resp.json().catch(() => ({}));
-      throw new Error(formatApiErrorDetail(body.detail, resp.status));
+      throw await parseErrorResponse(resp);
     }
     return resp.json() as Promise<
       PlannedRoute & {
@@ -172,7 +222,7 @@ export const api = {
   },
 
   snapSegment: (points: [number, number][], mode: 'trail' | 'bicycle' | 'road') =>
-    request<{ coordinates: number[][]; distance_m: number; snapped: boolean; message: string }>(
+    request<{ coordinates: number[][]; distance_m: number; snapped: boolean; message: StructuredMessage }>(
       '/api/routes/snap-segment',
       { method: 'POST', body: JSON.stringify({ points, mode }) },
     ),
@@ -205,14 +255,20 @@ export const api = {
       activities_synced: number;
       health_days_synced: number;
       sleep_days_synced: number;
-      errors: string[];
-      warnings?: string[];
+      errors: StructuredMessage[];
+      warnings?: StructuredMessage[];
     }>(
       '/api/settings/sync',
       { method: 'POST', body: JSON.stringify({ days_back, include_fit_files: true }) },
     ),
   scanAlphaFolder: (force = false) =>
-    request<{ folder: string; imported: string[]; skipped: string[]; errors: string[]; warnings?: string[] }>(
+    request<{
+      folder: string;
+      imported: string[];
+      skipped: string[];
+      errors: StructuredMessage[];
+      warnings?: StructuredMessage[];
+    }>(
       force ? '/api/settings/scan-alpha-folder?force=true' : '/api/settings/scan-alpha-folder',
       { method: 'POST' },
     ),

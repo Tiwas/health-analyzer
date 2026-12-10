@@ -10,8 +10,10 @@ from typing import Any
 import httpx
 from starlette.concurrency import run_in_threadpool
 
+from .. import config
 from ..config import settings
 from ..db import get_conn, replace_own_activity_tracks, upsert_activity
+from ..errors import structured_msg
 from .parsers import parse_fit_bytes
 from .priority import detect_and_resolve_overlaps, normalize_utc_iso
 
@@ -121,17 +123,27 @@ class GarminPersonalApiService:
 
     async def _get_bytes(self, client: httpx.AsyncClient, path: str) -> bytes:
         token = await self.obtain_bearer_token(client)
-        resp = await client.get(
+        max_upload_mb = config.settings.max_upload_mb
+        max_bytes = max(1, max_upload_mb) * 1024 * 1024
+        async with client.stream(
+            "GET",
             f"{self.base_url}{path}",
             headers={
                 "Authorization": f"Bearer {token}",
                 "Accept": "application/zip, application/x-zip-compressed, application/octet-stream",
             },
             timeout=60.0,
-        )
-        if not resp.is_success:
-            raise RuntimeError(f"HTTP {resp.status_code} ved nedlasting av {path}")
-        return resp.content
+        ) as resp:
+            if not resp.is_success:
+                raise RuntimeError(f"HTTP {resp.status_code} downloading {path}")
+            chunks: list[bytes] = []
+            total = 0
+            async for chunk in resp.aiter_bytes():
+                total += len(chunk)
+                if total > max_bytes:
+                    raise RuntimeError(f"Download from {path} exceeded {max_upload_mb} MB limit")
+                chunks.append(chunk)
+            return b"".join(chunks)
 
     async def sync_recent_data(self, days_back: int = 14, include_fit_files: bool = True) -> dict[str, Any]:
         if not self.is_configured():
@@ -160,11 +172,13 @@ class GarminPersonalApiService:
         async with httpx.AsyncClient() as client:
             await self.obtain_bearer_token(client)
 
-            # 1. Activities (paginated across the full requested date range)
+            # 1. Activities (paginated across the full requested date range, capped at MAX_ACTIVITY_PAGES)
             try:
                 page_start = 0
                 page_size = 100
-                while True:
+                max_pages = 100
+                pages_fetched = 0
+                while pages_fetched < max_pages:
                     acts = await self._get_json(
                         client,
                         "/activitylist-service/activities/search/activities",
@@ -177,6 +191,7 @@ class GarminPersonalApiService:
                     )
                     if not isinstance(acts, list) or not acts:
                         break
+                    pages_fetched += 1
                     for item in acts:
                         try:
                             ext_id = f"garmin_{item.get('activityId')}"
@@ -186,12 +201,27 @@ class GarminPersonalApiService:
                                 summary["warnings"].extend(act_warnings)
                             summary["activities_synced"] += 1
                         except Exception as exc:
-                            summary["errors"].append(f"Aktivitet {item.get('activityId')}: {exc}")
+                            summary["errors"].append(
+                                structured_msg(
+                                    "GARMIN_ACTIVITY_SYNC_ERROR",
+                                    f"Activity {item.get('activityId')}: {exc}",
+                                    activity_id=str(item.get("activityId") or ""),
+                                    reason=str(exc),
+                                )
+                            )
                     if len(acts) < page_size:
                         break
                     page_start += page_size
+                else:
+                    logger.warning("Garmin activity pagination reached safety cap of %d pages.", max_pages)
             except Exception as exc:
-                summary["errors"].append(f"Aktivitetsliste: {exc}")
+                summary["errors"].append(
+                    structured_msg(
+                        "GARMIN_ACTIVITY_LIST_ERROR",
+                        f"Activity list: {exc}",
+                        reason=str(exc),
+                    )
+                )
 
             # 2. Range health metrics in <= 28-day chunks so multi-month / multi-year syncs succeed
             daily_map: dict[str, dict[str, Any]] = {}
@@ -217,7 +247,14 @@ class GarminPersonalApiService:
                         data = await self._get_json(client, ep, params=params)
                         self._merge_range_health(data, handler, ensure_day)
                     except Exception as exc:
-                        summary["errors"].append(f"{handler} ({cs}..{ce}): {exc}")
+                        summary["errors"].append(
+                            structured_msg(
+                                "GARMIN_HEALTH_RANGE_ERROR",
+                                f"Health {handler} ({cs}..{ce}): {exc}",
+                                endpoint=handler,
+                                reason=str(exc),
+                            )
+                        )
 
                 # Sleep range summaries (batch)
                 try:
@@ -240,9 +277,15 @@ class GarminPersonalApiService:
                                 self._upsert_sleep(str(c_date)[:10], dto)
                                 summary["sleep_days_synced"] += 1
                 except Exception as exc:
-                    msg = f"Søvnoversikt {cs}..{ce} hoppet over: {exc}"
-                    logger.warning(msg)
-                    summary["warnings"].append(msg)
+                    logger.warning("Sleep summary %s..%s skipped: %s", cs, ce, exc)
+                    summary["warnings"].append(
+                        structured_msg(
+                            "GARMIN_SLEEP_ERROR",
+                            f"Sleep summary {cs}..{ce} skipped: {exc}",
+                            date=f"{cs}..{ce}",
+                            reason=str(exc),
+                        )
+                    )
 
                 chunk_end = chunk_start - timedelta(days=1)
 
@@ -252,9 +295,14 @@ class GarminPersonalApiService:
                 if isinstance(fa, dict) and fa.get("fitnessAge") is not None:
                     ensure_day(end_s)["fitness_age"] = int(round(float(fa["fitnessAge"])))
             except Exception as exc:
-                msg = f"Fitness age hoppet over: {exc}"
-                logger.warning(msg)
-                summary["warnings"].append(msg)
+                logger.warning("Fitness age skipped: %s", exc)
+                summary["warnings"].append(
+                    structured_msg(
+                        "GARMIN_FITNESS_AGE_SKIPPED",
+                        f"Fitness age skipped: {exc}",
+                        reason=str(exc),
+                    )
+                )
 
             # 4. Per-day detailed sleep only for the most recent 7 days (gives sleepScores/levels if missing in range summary)
             cur = max(start_d, end_d - timedelta(days=6))
@@ -267,9 +315,15 @@ class GarminPersonalApiService:
                         if int(inner.get("sleepTimeSeconds") or 0) > 0:
                             self._upsert_sleep(d_str, sl)
                 except Exception as exc:
-                    msg = f"Søvndetaljer {d_str} hoppet over: {exc}"
-                    logger.warning(msg)
-                    summary["warnings"].append(msg)
+                    logger.warning("Sleep details %s skipped: %s", d_str, exc)
+                    summary["warnings"].append(
+                        structured_msg(
+                            "GARMIN_SLEEP_ERROR",
+                            f"Sleep details {d_str} skipped: {exc}",
+                            date=d_str,
+                            reason=str(exc),
+                        )
+                    )
                 cur += timedelta(days=1)
 
             with get_conn() as conn:
@@ -504,15 +558,21 @@ class GarminPersonalApiService:
 
     async def _upsert_api_activity(
         self, client: httpx.AsyncClient, item: dict[str, Any], include_fit_files: bool
-    ) -> list[str]:
+    ) -> list[dict[str, Any]]:
         ext_id = f"garmin_{item.get('activityId')}"
         act_type = (item.get("activityType", {}) or {}).get("typeKey", "other")
         name = item.get("activityName") or act_type
-        warnings: list[str] = []
+        warnings: list[dict[str, Any]] = []
         raw_gmt = item.get("startTimeGMT") or item.get("beginTimestamp")
         start_time, start_estimated = normalize_utc_iso(raw_gmt, label=ext_id)
         if start_estimated:
-            warnings.append(f"{name} ({ext_id}): mangler UTC-starttid – bruker estimert nåtid.")
+            warnings.append(
+                structured_msg(
+                    "MISSING_START_TIME",
+                    f"{name} ({ext_id}): Missing start time – using estimated timestamp.",
+                    name=f"{name} ({ext_id})",
+                )
+            )
         parsed_fit: dict[str, Any] | None = None
 
         if include_fit_files and item.get("hasPolyline", True):
@@ -520,9 +580,15 @@ class GarminPersonalApiService:
                 raw_fit = await self._get_bytes(client, f"/download-service/files/activity/{item['activityId']}")
                 parsed_fit = parse_fit_bytes(raw_fit, filename=f"{name}.fit")
             except Exception as exc:
-                msg = f"FIT-nedlasting hoppet over for {ext_id}: {exc}"
-                logger.warning(msg)
-                warnings.append(msg)
+                logger.warning("FIT download skipped for %s: %s", ext_id, exc)
+                warnings.append(
+                    structured_msg(
+                        "FIT_DOWNLOAD_SKIPPED",
+                        f"FIT download skipped for {ext_id}: {exc}",
+                        activity_id=ext_id,
+                        reason=str(exc),
+                    )
+                )
 
         tracks = parsed_fit["tracks"] if parsed_fit else []
         device_name = (parsed_fit or {}).get("device_name") or item.get("deviceId") or "Garmin Connect"

@@ -19,9 +19,10 @@ import {
   Unlink,
 } from 'lucide-react';
 import { api } from '../api/client';
-import { useI18n } from '../i18n';
+import { formatStructuredMessage, useI18n, type StructuredMessage } from '../i18n';
 import type { ProviderStatus, SourcePriorities, SystemStatus } from '../types/garmin';
 import {
+  formatGeolocationError,
   getBrowserGeolocationEnabled,
   getBrowserPosition,
   setBrowserGeolocationEnabled,
@@ -33,7 +34,7 @@ interface SettingsSyncTabProps {
 }
 
 export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) {
-  const { t, fmt } = useI18n();
+  const { t, fmt, locale } = useI18n();
   const sourceLabel = (src: string) => (t.sources as Record<string, string>)[src] || src;
   const [apiKey, setApiKey] = useState('');
   const [clearDemoOnSave, setClearDemoOnSave] = useState(true);
@@ -52,15 +53,15 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
   const [homeLat, setHomeLat] = useState(status?.privacy_settings.home_lat?.toString() ?? '');
   const [homeLon, setHomeLon] = useState(status?.privacy_settings.home_lon?.toString() ?? '');
   const [radiusM, setRadiusM] = useState(status?.privacy_settings.radius_m?.toString() ?? '300');
-  const privDirtyRef = useRef(false);
+  const privDirtyRef = useRef({ enabled: false, homeLat: false, homeLon: false, radiusM: false });
 
   useEffect(() => {
     const ps = status?.privacy_settings;
-    if (!ps || privDirtyRef.current) return;
-    setPrivEnabled(Boolean(ps.enabled));
-    setHomeLat(ps.home_lat != null ? String(ps.home_lat) : '');
-    setHomeLon(ps.home_lon != null ? String(ps.home_lon) : '');
-    setRadiusM(ps.radius_m != null ? String(ps.radius_m) : '300');
+    if (!ps) return;
+    if (!privDirtyRef.current.enabled) setPrivEnabled(Boolean(ps.enabled));
+    if (!privDirtyRef.current.homeLat) setHomeLat(ps.home_lat != null ? String(ps.home_lat) : '');
+    if (!privDirtyRef.current.homeLon) setHomeLon(ps.home_lon != null ? String(ps.home_lon) : '');
+    if (!privDirtyRef.current.radiusM) setRadiusM(ps.radius_m != null ? String(ps.radius_m) : '300');
   }, [status?.privacy_settings]);
   const [allowBrowserGeo, setAllowBrowserGeo] = useState(() => getBrowserGeolocationEnabled());
   const [geoBusy, setGeoBusy] = useState(false);
@@ -154,6 +155,20 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const connected = params.get('oauth_connected');
+    const oauthError = params.get('oauth_error');
+    const oauthProvider = params.get('provider') || '';
+    if (oauthError) {
+      window.history.replaceState({}, '', window.location.pathname);
+      setError(
+        formatStructuredMessage(
+          {
+            code: oauthError,
+            params: { provider: oauthProvider ? sourceLabel(oauthProvider) : '' },
+          },
+          locale,
+        ),
+      );
+    }
     loadProvidersAndPriorities()
       .then(() => {
         if (connected) {
@@ -164,64 +179,67 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
       .catch(() => {});
   }, []);
 
-  const handleSaveKey = async () => {
+  const runAction = async (
+    action: () => Promise<string | void>,
+    opts?: { provider?: string; clearMessage?: boolean },
+  ) => {
     setBusy(true);
     setError(null);
-    setMessage(null);
+    if (opts?.clearMessage !== false) setMessage(null);
     try {
-      const res = await api.saveApiKey(apiKey, clearDemoOnSave);
-      setApiKey('');
-      const msg = res.configured ? fmt(t.settings.keySaved, { masked: res.masked }) : t.settings.keyRemoved;
-      setMessage(res.demo_cleared ? `${msg} ${t.settings.demoClearedMsg}` : msg);
-      await onRefreshAll();
+      const okText = await action();
+      if (okText) {
+        setMessage(okText);
+        if (opts?.provider) {
+          setProviderMsg((prev) => ({ ...prev, [opts.provider!]: { kind: 'ok', text: okText } }));
+        }
+      }
     } catch (e) {
-      setError((e as Error).message);
+      const errText = (e as Error).message;
+      setError(errText);
+      if (opts?.provider) {
+        setProviderMsg((prev) => ({ ...prev, [opts.provider!]: { kind: 'err', text: errText } }));
+      }
     } finally {
       setBusy(false);
     }
   };
 
-  const handleSync = async () => {
-    setBusy(true);
-    setError(null);
-    setMessage(null);
-    try {
+  const handleSaveKey = () =>
+    runAction(async () => {
+      const res = await api.saveApiKey(apiKey, clearDemoOnSave);
+      setApiKey('');
+      const msg = res.configured ? fmt(t.settings.keySaved, { masked: res.masked }) : t.settings.keyRemoved;
+      await onRefreshAll();
+      return res.demo_cleared ? `${msg} ${t.settings.demoClearedMsg}` : msg;
+    });
+
+  const handleSync = () =>
+    runAction(async () => {
       const res = await api.triggerSync(daysBack);
-      const issues = [...(res.errors || []), ...(res.warnings || [])];
-      setMessage(
+      const issues = [...(res.errors || []), ...(res.warnings || [])].map((item) =>
+        formatStructuredMessage(item, locale),
+      );
+      await onRefreshAll();
+      return (
         fmt(t.settings.syncDone, {
           acts: res.activities_synced,
           health: res.health_days_synced,
           sleep: res.sleep_days_synced,
-        }) + (issues.length ? ` (${issues.join(' | ')})` : ''),
+        }) + (issues.length ? ` (${issues.join(' | ')})` : '')
       );
-      await onRefreshAll();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
-  const handleSaveProviderCreds = async (provider: string) => {
-    const inp = credInputs[provider] || { client_id: '', client_secret: '', api_key: '' };
-    setBusy(true);
-    setError(null);
-    setMessage(null);
-    try {
-      await api.saveProviderCredentials(provider, inp);
-      await loadProvidersAndPriorities();
-      const okText = fmt(t.settings.credsSavedOk, { provider: sourceLabel(provider) });
-      setMessage(okText);
-      setProviderMsg((prev) => ({ ...prev, [provider]: { kind: 'ok', text: okText } }));
-    } catch (e) {
-      const errText = (e as Error).message;
-      setError(errText);
-      setProviderMsg((prev) => ({ ...prev, [provider]: { kind: 'err', text: errText } }));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const handleSaveProviderCreds = (provider: string) =>
+    runAction(
+      async () => {
+        const inp = credInputs[provider] || { client_id: '', client_secret: '', api_key: '' };
+        await api.saveProviderCredentials(provider, inp);
+        await loadProvidersAndPriorities();
+        return fmt(t.settings.credsSavedOk, { provider: sourceLabel(provider) });
+      },
+      { provider },
+    );
 
   const handleConnectOAuth = async (provider: string) => {
     const inp = credInputs[provider] || { client_id: '', client_secret: '', api_key: '' };
@@ -242,43 +260,31 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
     }
   };
 
-  const handleSyncProvider = async (provider: string) => {
-    setBusy(true);
-    setError(null);
-    setMessage(null);
-    try {
-      const res = await api.syncProvider(provider, daysBack);
-      await loadProvidersAndPriorities();
-      await onRefreshAll();
-      const errs = Array.isArray(res.errors) ? (res.errors as string[]) : [];
-      const warns = Array.isArray(res.warnings) ? (res.warnings as string[]) : [];
-      const issues = [...errs, ...warns];
-      const okText =
-        fmt(t.settings.providerSynced, { provider: sourceLabel(provider) }) +
-        (issues.length ? ` (${issues.join(' | ')})` : '');
-      setMessage(okText);
-      setProviderMsg((prev) => ({ ...prev, [provider]: { kind: 'ok', text: okText } }));
-    } catch (e) {
-      const errText = (e as Error).message;
-      setError(errText);
-      setProviderMsg((prev) => ({ ...prev, [provider]: { kind: 'err', text: errText } }));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const handleSyncProvider = (provider: string) =>
+    runAction(
+      async () => {
+        const res = await api.syncProvider(provider, daysBack);
+        await loadProvidersAndPriorities();
+        await onRefreshAll();
+        const errs = Array.isArray(res.errors) ? (res.errors as StructuredMessage[]) : [];
+        const warns = Array.isArray(res.warnings) ? (res.warnings as StructuredMessage[]) : [];
+        const issues = [...errs, ...warns].map((item) => formatStructuredMessage(item, locale));
+        return (
+          fmt(t.settings.providerSynced, { provider: sourceLabel(provider) }) +
+          (issues.length ? ` (${issues.join(' | ')})` : '')
+        );
+      },
+      { provider },
+    );
 
-  const handleDisconnectProvider = async (provider: string) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.disconnectProvider(provider);
-      await loadProvidersAndPriorities();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const handleDisconnectProvider = (provider: string) =>
+    runAction(
+      async () => {
+        await api.disconnectProvider(provider);
+        await loadProvidersAndPriorities();
+      },
+      { clearMessage: false },
+    );
 
   const movePriority = (domain: string, index: number, delta: -1 | 1) => {
     setPriorities((prev) => {
@@ -290,115 +296,76 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
     });
   };
 
-  const handleSavePriorities = async () => {
-    setBusy(true);
-    setError(null);
-    setMessage(null);
-    try {
+  const handleSavePriorities = () =>
+    runAction(async () => {
       const saved = await api.savePriorities(priorities);
       setPriorities(saved);
       await onRefreshAll();
-      setMessage(t.settings.prioritiesSaved);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+      return t.settings.prioritiesSaved;
+    });
 
-  const handleScanAlpha = async () => {
-    setBusy(true);
-    setError(null);
-    setMessage(null);
-    try {
+  const handleScanAlpha = () =>
+    runAction(async () => {
       const res = await api.scanAlphaFolder(forceAlphaRescan);
-      const issues = [...(res.errors || []), ...(res.warnings || [])];
-      setMessage(
+      const issues = [...(res.errors || []), ...(res.warnings || [])].map((item) =>
+        formatStructuredMessage(item, locale),
+      );
+      await onRefreshAll();
+      return (
         fmt(t.settings.scanDone, {
           folder: res.folder,
           imported: res.imported.length,
           skipped: res.skipped.length,
-        }) + (issues.length ? ` (${issues.join(', ')})` : ''),
+        }) + (issues.length ? ` (${issues.join(', ')})` : '')
       );
-      await onRefreshAll();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
-  const handleSavePrivacy = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.savePrivacy({
-        enabled: privEnabled,
-        home_lat: homeLat ? Number(homeLat) : null,
-        home_lon: homeLon ? Number(homeLon) : null,
-        radius_m: Number(radiusM) || 300,
-      });
-      privDirtyRef.current = false;
-      setMessage(t.settings.privacySaved);
-      await onRefreshAll();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const handleSavePrivacy = () =>
+    runAction(
+      async () => {
+        await api.savePrivacy({
+          enabled: privEnabled,
+          home_lat: homeLat ? Number(homeLat) : null,
+          home_lon: homeLon ? Number(homeLon) : null,
+          radius_m: Number(radiusM) || 300,
+        });
+        privDirtyRef.current = { enabled: false, homeLat: false, homeLon: false, radiusM: false };
+        await onRefreshAll();
+        return t.settings.privacySaved;
+      },
+      { clearMessage: false },
+    );
 
   const handleUseBrowserHomeCoords = async () => {
     setGeoBusy(true);
     setError(null);
     try {
       const pos = await getBrowserPosition();
-      privDirtyRef.current = true;
+      privDirtyRef.current.homeLat = true;
+      privDirtyRef.current.homeLon = true;
       setHomeLat(pos.lat.toFixed(6));
       setHomeLon(pos.lon.toFixed(6));
     } catch (e) {
-      const rawMsg = (e as Error).message;
-      const errText =
-        rawMsg === 'GEOLOCATION_UNSUPPORTED'
-          ? t.common.geolocationUnsupported
-          : rawMsg === 'GEOLOCATION_FAILED'
-            ? t.common.geolocationFailed
-            : rawMsg;
+      const errText = formatGeolocationError((e as Error).message, t);
       setError(fmt(t.settings.browserLocationErr, { error: errText }));
     } finally {
       setGeoBusy(false);
     }
   };
 
-  const handleClearDemo = async () => {
-    setBusy(true);
-    setError(null);
-    setMessage(null);
-    try {
+  const handleClearDemo = () =>
+    runAction(async () => {
       await api.clearDemo();
-      setMessage(t.settings.demoClearedMsg);
       await onRefreshAll();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+      return t.settings.demoClearedMsg;
+    });
 
-  const handleResetDemo = async () => {
-    setBusy(true);
-    setError(null);
-    setMessage(null);
-    try {
+  const handleResetDemo = () =>
+    runAction(async () => {
       await api.resetDemo();
-      setMessage(t.settings.demoSeededMsg);
       await onRefreshAll();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+      return t.settings.demoSeededMsg;
+    });
 
   return (
     <>
@@ -844,7 +811,7 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
               type="checkbox"
               checked={privEnabled}
               onChange={(e) => {
-                privDirtyRef.current = true;
+                privDirtyRef.current.enabled = true;
                 setPrivEnabled(e.target.checked);
               }}
             />
@@ -855,7 +822,7 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
             placeholder={t.settings.homeLat}
             value={homeLat}
             onChange={(e) => {
-              privDirtyRef.current = true;
+              privDirtyRef.current.homeLat = true;
               setHomeLat(e.target.value);
             }}
           />
@@ -864,7 +831,7 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
             placeholder={t.settings.homeLon}
             value={homeLon}
             onChange={(e) => {
-              privDirtyRef.current = true;
+              privDirtyRef.current.homeLon = true;
               setHomeLon(e.target.value);
             }}
           />
@@ -874,7 +841,7 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
             placeholder={t.settings.radiusM}
             value={radiusM}
             onChange={(e) => {
-              privDirtyRef.current = true;
+              privDirtyRef.current.radiusM = true;
               setRadiusM(e.target.value);
             }}
           />

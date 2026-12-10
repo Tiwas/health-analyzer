@@ -8,4 +8,3 @@ gpxpy>=1.6.2
 python-multipart>=0.0.12
 defusedxml>=0.7.1
 garmin-connect-personal-api-python>=0.1.0; python_version >= "3.12"
-pytest>=8.3.0

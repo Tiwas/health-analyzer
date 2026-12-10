@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from ..db import get_conn
+from ..errors import DomainError
 from ..models import SourceId
 
 logger = logging.getLogger(__name__)
@@ -87,7 +88,8 @@ def get_source_priorities(conn: sqlite3.Connection | None = None) -> dict[str, l
             return {k: list(v) for k, v in DEFAULT_PRIORITIES.items()}
         try:
             saved = json.loads(row["value"])
-        except Exception:
+        except Exception as exc:
+            logger.warning("Invalid source_priorities JSON in app_settings; falling back to defaults: %s", exc)
             return {k: list(v) for k, v in DEFAULT_PRIORITIES.items()}
         merged: dict[str, list[str]] = {}
         for domain, default_order in DEFAULT_PRIORITIES.items():
@@ -165,6 +167,7 @@ def merge_daily_health_rows(
             "step_goal": None,
             "available_sources": sorted({c["source"] for c in candidates}),
             "sources_used": {},
+            "field_sources": {},
             "tags": [],
         }
         tags_seen: set[str] = set()
@@ -201,9 +204,11 @@ def merge_daily_health_rows(
                     out[field] = chosen_val
                     if chosen_source is not None:
                         out["sources_used"].setdefault(domain, chosen_source)
+                        out["field_sources"][field] = chosen_source
                 elif field == "steps" and fallback_zero_source is not None:
                     out[field] = 0
                     out["sources_used"].setdefault(domain, fallback_zero_source)
+                    out["field_sources"][field] = fallback_zero_source
                 else:
                     out[field] = None
 
@@ -282,7 +287,7 @@ def detect_and_resolve_overlaps(
         dict(r)
         for r in conn.execute(
             """
-            SELECT id, source, device_type, start_time, duration_sec, has_gps, merged_from_ids_json, user_promoted_at
+            SELECT id, source, device_type, start_time, start_time_estimated, duration_sec, has_gps, merged_from_ids_json, user_promoted_at
             FROM activities
             ORDER BY start_time ASC, id ASC
             """
@@ -305,6 +310,8 @@ def detect_and_resolve_overlaps(
     active_rows = [r for r in rows if r["id"] not in merged_away_ids]
     parsed: list[tuple[dict[str, Any], datetime, float]] = []
     for r in active_rows:
+        if r.get("start_time_estimated"):
+            continue
         dt = _parse_dt(r["start_time"])
         if dt is not None:
             dur = max(float(r.get("duration_sec") or 60.0), 60.0)
@@ -367,12 +374,12 @@ def detect_and_resolve_overlaps(
 def merge_activities_tracks(conn: sqlite3.Connection, primary_id: int, secondary_id: int) -> dict[str, Any]:
     """Attach tracks/waypoints from a concurrent activity (e.g. Alpha dog collars) onto primary_id."""
     if primary_id == secondary_id:
-        raise ValueError("Kan ikke slå sammen en aktivitet med seg selv.")
+        raise DomainError("SELF_MERGE_NOT_ALLOWED", "Cannot merge an activity with itself.")
 
     prim = conn.execute("SELECT * FROM activities WHERE id = ?", (primary_id,)).fetchone()
     sec = conn.execute("SELECT * FROM activities WHERE id = ?", (secondary_id,)).fetchone()
     if not prim or not sec:
-        raise LookupError("Aktivitet ikke funnet")
+        raise LookupError("Activity not found")
 
     try:
         merged_ids = [int(x) for x in json.loads(prim["merged_from_ids_json"] or "[]")]
@@ -382,6 +389,31 @@ def merge_activities_tracks(conn: sqlite3.Connection, primary_id: int, secondary
     if secondary_id in merged_ids:
         conn.execute("UPDATE activities SET is_duplicate_hidden = 1 WHERE id = ?", (secondary_id,))
         return {"primary_id": primary_id, "secondary_id": secondary_id, "tracks_copied": 0, "already_merged": True}
+
+    try:
+        sec_merged_ids = [int(x) for x in json.loads(sec["merged_from_ids_json"] or "[]")]
+    except Exception:
+        sec_merged_ids = []
+
+    if primary_id in sec_merged_ids:
+        raise DomainError(
+            "MERGE_CYCLE",
+            "Cannot merge these activities because the target activity is already merged into the source activity.",
+        )
+
+    other_merges = conn.execute(
+        "SELECT id, merged_from_ids_json FROM activities WHERE merged_from_ids_json IS NOT NULL AND merged_from_ids_json != '[]'"
+    ).fetchall()
+    for row in other_merges:
+        try:
+            ids = [int(x) for x in json.loads(row["merged_from_ids_json"] or "[]")]
+        except Exception:
+            continue
+        if primary_id in ids:
+            raise DomainError(
+                "MERGE_CYCLE",
+                "Cannot merge into an activity that has already been merged into another activity.",
+            )
 
     sec_tracks = conn.execute(
         "SELECT * FROM activity_tracks WHERE activity_id = ? ORDER BY (merged_from_activity_id IS NOT NULL) ASC, id ASC",

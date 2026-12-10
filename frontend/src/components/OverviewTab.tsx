@@ -18,6 +18,7 @@ import {
   formatDuration,
   formatHours,
   formatSpeedKmh,
+  getDeviceCategory,
   translateActivityType,
 } from '../utils/format';
 
@@ -86,9 +87,10 @@ export function OverviewTab({ data, onOpenActivity3D, onGoToTab }: OverviewTabPr
             <span>{t.overview.hrvAndRhr}</span>
             <HeartPulse size={15} color="#38bdf8" />
           </div>
-          <div className="kpi-value">{h?.hrv_ms ? `${h.hrv_ms} ms` : '–'}</div>
+          <div className="kpi-value">{h?.hrv_ms ? `${h.hrv_ms} ${t.common.msUnit}` : '–'}</div>
           <div className="kpi-sub">
-            {t.overview.restingHr}: {h?.resting_hr ?? '–'} bpm · {t.overview.avg30dHrv}: {data.averages.hrv_ms ?? '–'} ms
+            {t.overview.restingHr}: {h?.resting_hr ?? '–'} {t.common.bpmUnit} · {t.overview.avg30dHrv}:{' '}
+            {data.averages.hrv_ms ?? '–'} {t.common.msUnit}
           </div>
         </div>
 
@@ -110,7 +112,7 @@ export function OverviewTab({ data, onOpenActivity3D, onGoToTab }: OverviewTabPr
           </div>
           <div className="kpi-value">{formatDistance(totals.total_distance_m, locale)}</div>
           <div className="kpi-sub">
-            {totals.count} {t.overview.sessions} · +{Math.round(totals.total_gain_m)} m
+            {totals.count} {t.overview.sessions} · +{Math.round(totals.total_gain_m)} {t.common.meterUnit}
           </div>
         </div>
 
@@ -124,7 +126,7 @@ export function OverviewTab({ data, onOpenActivity3D, onGoToTab }: OverviewTabPr
               {h?.readiness_score ?? '–'}
               {h?.temp_deviation_c != null && (
                 <span style={{ fontSize: 15, marginLeft: 8, color: 'var(--muted)' }}>
-                  {h.temp_deviation_c >= 0 ? `+${h.temp_deviation_c}` : h.temp_deviation_c} °C
+                  {h.temp_deviation_c >= 0 ? `+${h.temp_deviation_c}` : h.temp_deviation_c} {t.common.celsiusUnit}
                 </span>
               )}
             </div>
@@ -140,7 +142,7 @@ export function OverviewTab({ data, onOpenActivity3D, onGoToTab }: OverviewTabPr
               <span>{t.overview.bodyWeightBp}</span>
               <Scale size={15} color="#22c55e" />
             </div>
-            <div className="kpi-value">{h?.weight_kg ? `${h.weight_kg} kg` : '–'}</div>
+            <div className="kpi-value">{h?.weight_kg ? `${h.weight_kg} ${t.common.kgUnit}` : '–'}</div>
             <div className="kpi-sub">
               {h?.body_fat_pct != null ? `${t.overview.bodyFat}: ${h.body_fat_pct}% · ` : ''}
               {h?.bp_systolic && h?.bp_diastolic ? `${t.overview.bp}: ${h.bp_systolic}/${h.bp_diastolic}` : ''}
@@ -177,7 +179,7 @@ export function OverviewTab({ data, onOpenActivity3D, onGoToTab }: OverviewTabPr
                 <Area
                   type="monotone"
                   dataKey="hrv"
-                  name="HRV (ms)"
+                  name={t.common.hrvMsLabel}
                   stroke="#38bdf8"
                   fill="rgba(56,189,248,0.14)"
                   strokeWidth={2}
@@ -237,7 +239,11 @@ export function OverviewTab({ data, onOpenActivity3D, onGoToTab }: OverviewTabPr
                 >
                   <td style={{ fontWeight: 600 }}>{act.name}</td>
                   <td>
-                    <span className={`badge ${act.device_type === 'alpha' ? 'badge-alpha' : 'badge-watch'}`}>
+                    <span
+                      className={`badge ${
+                        getDeviceCategory(act.device_type) === 'alpha_handheld' ? 'badge-alpha' : 'badge-watch'
+                      }`}
+                    >
                       {act.device_name || act.device_type}
                     </span>
                   </td>
@@ -245,10 +251,15 @@ export function OverviewTab({ data, onOpenActivity3D, onGoToTab }: OverviewTabPr
                   <td className="mono">{formatDistance(act.distance_m, locale)}</td>
                   <td className="mono">{formatDuration(act.duration_sec, locale)}</td>
                   <td className="mono">
-                    +{Math.round(act.corrected_gain_m ?? act.elevation_gain_m)} m
+                    +{Math.round(act.corrected_gain_m ?? act.elevation_gain_m)} {t.common.meterUnit}
+                    {act.corrected_gain_m == null && (
+                      <span style={{ fontSize: 10.5, color: 'var(--muted)', marginLeft: 4 }}>
+                        ({t.route3d.rawPrefix})
+                      </span>
+                    )}
                   </td>
                   <td className="mono">{formatSpeedKmh(act.avg_speed_mps, locale)}</td>
-                  <td className="mono">{act.avg_hr ? `${act.avg_hr} bpm` : '–'}</td>
+                  <td className="mono">{act.avg_hr ? `${act.avg_hr} ${t.common.bpmUnit}` : '–'}</td>
                 </tr>
               ))}
             </tbody>

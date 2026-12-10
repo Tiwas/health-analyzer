@@ -1,13 +1,18 @@
 from __future__ import annotations
 
+import getpass
 import json
+import logging
 import os
 import sqlite3
+import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
 from .config import settings
+
+logger = logging.getLogger(__name__)
 
 
 SCHEMA_SQL = """
@@ -70,8 +75,8 @@ CREATE INDEX IF NOT EXISTS idx_tracks_activity_id ON activity_tracks(activity_id
 CREATE TABLE IF NOT EXISTS daily_health (
     date TEXT NOT NULL,
     source TEXT NOT NULL DEFAULT 'garmin_api',
-    steps INTEGER DEFAULT 0,
-    step_goal INTEGER DEFAULT 10000,
+    steps INTEGER,
+    step_goal INTEGER,
     resting_hr INTEGER,
     min_hr INTEGER,
     max_hr INTEGER,
@@ -171,8 +176,33 @@ CREATE TABLE IF NOT EXISTS app_settings (
 
 
 def _restrict_db_permissions(db_path: Path) -> None:
-    if os.name == "posix" and db_path.exists():
+    if not db_path.exists():
+        return
+    if os.name == "posix":
         os.chmod(db_path, 0o600)
+    elif os.name == "nt":
+        try:
+            user = os.environ.get("USERNAME") or getpass.getuser()
+            domain = os.environ.get("USERDOMAIN")
+            principal = f"{domain}\\{user}" if domain and user else user
+            if not principal:
+                return
+            kwargs: dict[str, Any] = {
+                "capture_output": True,
+                "text": True,
+                "timeout": 5,
+                "check": False,
+            }
+            if hasattr(subprocess, "CREATE_NO_WINDOW"):
+                kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+            res = subprocess.run(
+                ["icacls", str(db_path), "/inheritance:r", "/grant:r", f"{principal}:(F)"],
+                **kwargs,
+            )
+            if res.returncode != 0:
+                logger.warning("Could not restrict Windows ACL for %s: %s", db_path, res.stderr.strip())
+        except Exception as exc:
+            logger.warning("Could not restrict Windows ACL for %s: %s", db_path, exc)
 
 
 def _connect(db_path: Path) -> sqlite3.Connection:
@@ -226,8 +256,8 @@ def _migrate_existing_tables(conn: sqlite3.Connection) -> None:
             CREATE TABLE daily_health_v2 (
                 date TEXT NOT NULL,
                 source TEXT NOT NULL DEFAULT 'garmin_api',
-                steps INTEGER DEFAULT 0,
-                step_goal INTEGER DEFAULT 10000,
+                steps INTEGER,
+                step_goal INTEGER,
                 resting_hr INTEGER,
                 min_hr INTEGER,
                 max_hr INTEGER,
@@ -327,6 +357,72 @@ def _migrate_existing_tables(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE sleep_records_v2 RENAME TO sleep_records;")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sleep_date ON sleep_records(date DESC);")
 
+    # 4. E1: Clear fabricated 0/10000 steps on sources that do not supply step counts (Withings)
+    conn.execute("UPDATE daily_health SET steps = NULL, step_goal = NULL WHERE source = 'withings'")
+
+    # 5. E5: Mark legacy unmodified demo routes as is_demo = 1 only when BOTH name and coordinates match
+    _migrate_demo_routes(conn)
+
+    # 6. E4: Normalize existing activity start_time values to UTC ISO-8601 (+00:00)
+    _migrate_activity_timestamps_to_utc(conn)
+
+
+def _migrate_demo_routes(conn: sqlite3.Connection) -> None:
+    done = conn.execute(
+        "SELECT value FROM app_settings WHERE key = 'migration_demo_routes_v1'"
+    ).fetchone()
+    if done and done["value"] == "1":
+        return
+
+    from .services.sample_data import DEMO_ROUTE_COORDS, DEMO_ROUTE_NAME
+
+    rows = conn.execute(
+        "SELECT id, coordinates_json FROM planned_routes WHERE is_demo = 0 AND name = ?",
+        (DEMO_ROUTE_NAME,),
+    ).fetchall()
+    for row in rows:
+        try:
+            coords = json.loads(row["coordinates_json"] or "[]")
+        except Exception:
+            continue
+        if coords == DEMO_ROUTE_COORDS:
+            conn.execute("UPDATE planned_routes SET is_demo = 1 WHERE id = ?", (row["id"],))
+
+    conn.execute(
+        "INSERT INTO app_settings(key, value) VALUES ('migration_demo_routes_v1', '1') "
+        "ON CONFLICT(key) DO UPDATE SET value = '1'"
+    )
+
+
+def _migrate_activity_timestamps_to_utc(conn: sqlite3.Connection) -> None:
+    from datetime import datetime, timezone
+
+    rows = conn.execute("SELECT id, start_time, raw_metadata_json FROM activities").fetchall()
+    for row in rows:
+        raw_st = (row["start_time"] or "").strip()
+        if not raw_st:
+            continue
+        # Already canonical UTC with +00:00? Still check if raw_metadata has a more authoritative UTC field when naive.
+        candidate = raw_st
+        try:
+            meta = json.loads(row["raw_metadata_json"] or "{}")
+            if isinstance(meta, dict) and ("+" not in raw_st and not raw_st.endswith("Z")):
+                gmt_val = meta.get("startTimeGMT") or meta.get("start_date")
+                if isinstance(gmt_val, str) and gmt_val.strip():
+                    candidate = gmt_val.strip()
+        except Exception:
+            pass
+
+        try:
+            parsed = datetime.fromisoformat(candidate.replace("Z", "+00:00").replace(" ", "T"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            utc_iso = parsed.astimezone(timezone.utc).isoformat()
+            if utc_iso != raw_st:
+                conn.execute("UPDATE activities SET start_time = ? WHERE id = ?", (utc_iso, row["id"]))
+        except ValueError:
+            continue
+
 
 def init_db(db_path: Path | None = None) -> None:
     path = db_path or settings.sqlite_path
@@ -409,10 +505,18 @@ def upsert_activity(
             conn.execute(
                 """
                 UPDATE activities SET
-                    device_name = ?, device_type = ?, name = ?, activity_type = ?,
+                    device_name = COALESCE(NULLIF(?, ''), device_name),
+                    device_type = ?, name = ?, activity_type = ?,
                     start_time = ?, start_time_estimated = ?, duration_sec = ?, moving_duration_sec = ?,
                     distance_m = ?, elevation_gain_m = ?, elevation_loss_m = ?,
-                    avg_speed_mps = ?, max_speed_mps = ?, has_gps = ?,
+                    avg_speed_mps = ?, max_speed_mps = ?,
+                    avg_hr = COALESCE(?, avg_hr), max_hr = COALESCE(?, max_hr),
+                    calories = COALESCE(?, calories),
+                    avg_cadence = COALESCE(?, avg_cadence),
+                    avg_power = COALESCE(?, avg_power),
+                    training_effect_aerobic = COALESCE(?, training_effect_aerobic),
+                    training_effect_anaerobic = COALESCE(?, training_effect_anaerobic),
+                    has_gps = ?,
                     corrected_gain_m = NULL, corrected_loss_m = NULL,
                     is_elevation_corrected = 0, elevation_provider = NULL, is_snapped = 0,
                     raw_metadata_json = ?
@@ -432,6 +536,13 @@ def upsert_activity(
                     elevation_loss_m,
                     avg_speed_mps,
                     max_speed_mps,
+                    avg_hr,
+                    max_hr,
+                    calories,
+                    avg_cadence,
+                    avg_power,
+                    training_effect_aerobic,
+                    training_effect_anaerobic,
                     gps_int,
                     eff_meta,
                     act_id,
@@ -450,6 +561,8 @@ def upsert_activity(
                     calories = COALESCE(?, calories),
                     avg_cadence = COALESCE(?, avg_cadence),
                     avg_power = COALESCE(?, avg_power),
+                    training_effect_aerobic = COALESCE(?, training_effect_aerobic),
+                    training_effect_anaerobic = COALESCE(?, training_effect_anaerobic),
                     has_gps = ?, raw_metadata_json = ?
                 WHERE id = ?
                 """,
@@ -472,6 +585,8 @@ def upsert_activity(
                     calories,
                     avg_cadence,
                     avg_power,
+                    training_effect_aerobic,
+                    training_effect_anaerobic,
                     gps_int,
                     eff_meta,
                     act_id,
@@ -522,6 +637,48 @@ def upsert_activity(
         ),
     )
     return int(cur.lastrowid)
+
+
+def upsert_parsed_activity(
+    conn: sqlite3.Connection,
+    parsed: dict[str, Any],
+    *,
+    external_id: str,
+    preserve_name_on_update: bool = False,
+    reset_corrections_on_update: bool = False,
+) -> int:
+    """Persist a parsed activity dict consistently across uploads and folder scans."""
+    device_type = parsed.get("device_type", "watch")
+    source = "alpha_gpx" if device_type == "alpha" else "manual_upload"
+    return upsert_activity(
+        conn,
+        external_id=external_id,
+        source=source,
+        device_name=parsed.get("device_name", ""),
+        device_type=device_type,
+        name=parsed["name"],
+        activity_type=parsed.get("activity_type", "other"),
+        start_time=parsed["start_time"],
+        start_time_estimated=bool(parsed.get("start_time_estimated")),
+        duration_sec=parsed.get("duration_sec", 0.0),
+        moving_duration_sec=parsed.get("moving_duration_sec", 0.0),
+        distance_m=parsed.get("distance_m", 0.0),
+        elevation_gain_m=parsed.get("elevation_gain_m", 0.0),
+        elevation_loss_m=parsed.get("elevation_loss_m", 0.0),
+        avg_speed_mps=parsed.get("avg_speed_mps", 0.0),
+        max_speed_mps=parsed.get("max_speed_mps", 0.0),
+        avg_hr=parsed.get("avg_hr"),
+        max_hr=parsed.get("max_hr"),
+        calories=parsed.get("calories"),
+        avg_cadence=parsed.get("avg_cadence"),
+        avg_power=parsed.get("avg_power"),
+        training_effect_aerobic=parsed.get("training_effect_aerobic"),
+        training_effect_anaerobic=parsed.get("training_effect_anaerobic"),
+        has_gps=bool(parsed.get("has_gps")),
+        raw_metadata=parsed.get("raw_metadata", {}),
+        preserve_name_on_update=preserve_name_on_update,
+        reset_corrections_on_update=reset_corrections_on_update,
+    )
 
 
 def replace_own_activity_tracks(

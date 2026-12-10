@@ -68,6 +68,7 @@ export interface SleepRecord {
   temp_deviation_c?: number | null;
   available_sources?: SourceId[];
   tags?: string[];
+  stages?: unknown[];
   source: SourceId;
 }
 

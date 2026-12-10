@@ -7,13 +7,13 @@ from fastapi import APIRouter
 from starlette.concurrency import run_in_threadpool
 
 from .. import config
-from ..db import get_conn, replace_own_activity_tracks, upsert_activity
-from ..errors import api_error
+from ..db import get_conn, replace_own_activity_tracks, upsert_parsed_activity
+from ..errors import DomainError, api_error, structured_msg
 from ..models import ApiKeyUpdateIn, PrivacySettingsIn, SyncRequest
 from ..services.garmin_api import GarminPersonalApiService
-from ..services.parsers import parse_activity_file
 from ..services.priority import detect_and_resolve_overlaps, get_source_priorities, save_source_priorities
-from ..services.sample_data import clear_demo_data, has_demo_data, seed_demo_data_if_empty
+from ..services.sample_data import clear_demo_data, get_data_mode, has_demo_data, seed_demo_data_if_empty
+from ..uploads import parse_activity_path_async
 from .providers import _get_sync_lock
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -22,9 +22,9 @@ router = APIRouter(prefix="/api/settings", tags=["settings"])
 def _mask_key(key: str) -> str:
     if not key:
         return ""
-    if len(key) <= 8:
+    if len(key) <= 4:
         return "*" * len(key)
-    return f"{key[:4]}...{key[-4:]}"
+    return f"****{key[-4:]}"
 
 
 @router.get("/status")
@@ -33,10 +33,14 @@ def get_status() -> dict[str, Any]:
     with get_conn() as conn:
         last_sync_row = conn.execute("SELECT value FROM app_settings WHERE key = 'last_sync_at'").fetchone()
         priv_row = conn.execute("SELECT value FROM app_settings WHERE key = 'privacy_settings'").fetchone()
-        act_count = conn.execute("SELECT COUNT(*) FROM activities").fetchone()[0]
-        alpha_count = conn.execute("SELECT COUNT(*) FROM activities WHERE device_type = 'alpha'").fetchone()[0]
+        demo_active = has_demo_data(conn)
+        data_mode = get_data_mode(conn)
+        src_clause = "source = 'demo'" if data_mode == "demo" else "source != 'demo'"
+        act_count = conn.execute(f"SELECT COUNT(*) FROM activities WHERE {src_clause}").fetchone()[0]
+        alpha_count = conn.execute(
+            f"SELECT COUNT(*) FROM activities WHERE device_type = 'alpha' AND {src_clause}"
+        ).fetchone()[0]
 
-    demo_active = has_demo_data()
     privacy = json.loads(priv_row["value"]) if priv_row else {"enabled": False, "home_lat": None, "home_lon": None, "radius_m": 300.0}
     return {
         "garmin_api_configured": svc.is_configured(),
@@ -48,7 +52,7 @@ def get_status() -> dict[str, Any]:
         "activities_count": act_count,
         "alpha_activities_count": alpha_count,
         "has_demo_data": demo_active,
-        "data_mode": "demo" if demo_active else "personal",
+        "data_mode": data_mode,
         "privacy_settings": privacy,
     }
 
@@ -96,14 +100,21 @@ async def scan_alpha_folder(force: bool = False) -> dict[str, Any]:
     max_bytes = max(1, max_upload_mb) * 1024 * 1024
     imported: list[str] = []
     skipped: list[str] = []
-    errors: list[str] = []
-    warnings: list[str] = []
+    errors: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = []
 
     for path in sorted(alpha_dir.iterdir()):
         if not path.is_file() or path.suffix.lower() not in (".gpx", ".fit", ".kml", ".kmz", ".tcx"):
             continue
         if path.stat().st_size > max_bytes:
-            errors.append(f"{path.name}: Filen overskrider maks størrelse ({max_upload_mb} MB).")
+            errors.append(
+                structured_msg(
+                    "SCAN_FILE_TOO_LARGE",
+                    f"{path.name}: File exceeds maximum allowed size ({max_upload_mb} MB).",
+                    filename=path.name,
+                    max_mb=max_upload_mb,
+                )
+            )
             continue
         ext_id = f"folder_{path.name}"
         with get_conn() as conn:
@@ -115,7 +126,7 @@ async def scan_alpha_folder(force: bool = False) -> dict[str, Any]:
                 skipped.append(path.name)
                 continue
         try:
-            parsed = await run_in_threadpool(parse_activity_file, path.read_bytes(), path.name)
+            parsed = await parse_activity_path_async(path)
             with get_conn() as conn:
                 if exists:
                     # Re-parse upgrade when forced or previously imported without GPS tracks or timestamps/speeds
@@ -125,34 +136,35 @@ async def scan_alpha_folder(force: bool = False) -> dict[str, Any]:
                         continue
                 start_estimated = bool(parsed.get("start_time_estimated"))
                 if start_estimated:
-                    warnings.append(f"{path.name}: mangler starttid – estimert tid brukt.")
-                act_id = upsert_activity(
+                    warnings.append(
+                        structured_msg(
+                            "MISSING_START_TIME",
+                            f"{path.name}: Missing start time – using estimated timestamp.",
+                            name=path.name,
+                        )
+                    )
+                act_id = upsert_parsed_activity(
                     conn,
+                    parsed,
                     external_id=ext_id,
-                    source="alpha_gpx",
-                    device_name=parsed.get("device_name", "Garmin Alpha"),
-                    device_type=parsed.get("device_type", "alpha"),
-                    name=parsed["name"],
-                    activity_type=parsed.get("activity_type", "hunting_dog_track"),
-                    start_time=parsed["start_time"],
-                    start_time_estimated=start_estimated,
-                    duration_sec=parsed.get("duration_sec", 0.0),
-                    moving_duration_sec=parsed.get("moving_duration_sec", 0.0),
-                    distance_m=parsed.get("distance_m", 0.0),
-                    elevation_gain_m=parsed.get("elevation_gain_m", 0.0),
-                    elevation_loss_m=parsed.get("elevation_loss_m", 0.0),
-                    avg_speed_mps=parsed.get("avg_speed_mps", 0.0),
-                    max_speed_mps=parsed.get("max_speed_mps", 0.0),
-                    avg_hr=parsed.get("avg_hr"),
-                    max_hr=parsed.get("max_hr"),
-                    has_gps=bool(parsed.get("has_gps")),
                     preserve_name_on_update=True,
                     reset_corrections_on_update=bool(exists),
                 )
                 replace_own_activity_tracks(conn, act_id, parsed.get("tracks", []))
             imported.append(path.name)
+        except DomainError as exc:
+            err_params = dict(exc.params)
+            err_params.setdefault("filename", path.name)
+            errors.append(structured_msg(exc.code, f"{path.name}: {exc.message}", **err_params))
         except Exception as exc:
-            errors.append(f"{path.name}: {exc}")
+            errors.append(
+                structured_msg(
+                    "SCAN_PARSE_ERROR",
+                    f"{path.name}: {exc}",
+                    filename=path.name,
+                    reason=str(exc),
+                )
+            )
 
     if imported:
         with get_conn() as conn:

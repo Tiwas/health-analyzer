@@ -10,14 +10,75 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 import defusedxml.ElementTree as ET
+from defusedxml.common import DefusedXmlException
 
 import fitdecode
 import gpxpy
 
 from .. import config
+from ..errors import DomainError
 from .geo import haversine_m, compute_elevation_stats, smooth_speeds
 
 logger = logging.getLogger(__name__)
+
+
+def _check_xml_size(raw: bytes) -> None:
+    max_xml_mb = max(1, config.settings.max_xml_mb)
+    if len(raw) > max_xml_mb * 1024 * 1024:
+        raise DomainError(
+            "XML_TOO_LARGE",
+            f"XML document exceeds maximum allowed size ({max_xml_mb} MB).",
+            status_code=400,
+            max_mb=max_xml_mb,
+        )
+
+
+def _iterparse_xml_events(raw: bytes):
+    """Stream XML start/end events via defusedxml while enforcing element count and DTD/entity bans."""
+    _check_xml_size(raw)
+    max_elements = max(1, config.settings.max_xml_elements)
+    count = 0
+    try:
+        for event, elem in ET.iterparse(
+            io.BytesIO(raw),
+            events=("start", "end"),
+            forbid_dtd=True,
+            forbid_entities=True,
+            forbid_external=True,
+        ):
+            if event == "end":
+                count += 1
+                if count > max_elements:
+                    raise DomainError(
+                        "XML_TOO_MANY_ELEMENTS",
+                        f"XML document exceeds maximum allowed element count ({max_elements}).",
+                        status_code=400,
+                        max_elements=max_elements,
+                    )
+            yield event, elem
+    except DefusedXmlException as exc:
+        raise DomainError(
+            "XML_FORBIDDEN_CONSTRUCT",
+            "XML DTD or entity declarations are not allowed.",
+            status_code=400,
+        ) from exc
+
+
+def _validate_xml_stream(raw: bytes) -> None:
+    """Validate XML payload with defusedxml streaming (no DTD/entities, bounded element count)."""
+    stack: list[Any] = []
+    for event, elem in _iterparse_xml_events(raw):
+        if event == "start":
+            stack.append(elem)
+        else:
+            if stack:
+                stack.pop()
+            elem.clear()
+            if stack:
+                try:
+                    stack[-1].remove(elem)
+                except ValueError:
+                    pass
 
 
 SEMICIRCLE_TO_DEG = 180.0 / (2**31)
@@ -36,6 +97,8 @@ def _iso(dt: datetime | None) -> str | None:
         return None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
     return dt.isoformat()
 
 
@@ -195,6 +258,7 @@ def _enrich_points(points: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], 
 
 
 def parse_gpx_bytes(raw: bytes, filename: str = "upload.gpx") -> dict[str, Any]:
+    _validate_xml_stream(raw)
     gpx = gpxpy.parse(raw.decode("utf-8", errors="replace"))
     tracks_out: list[dict[str, Any]] = []
     waypoints_out: list[dict[str, Any]] = []
@@ -311,24 +375,40 @@ def parse_gpx_bytes(raw: bytes, filename: str = "upload.gpx") -> dict[str, Any]:
 
 
 def _read_zip_entry_bounded(zf: zipfile.ZipFile, name: str, max_bytes: int) -> bytes:
-    max_unzipped_mb = config.settings.max_unzipped_mb
+    max_unzipped_mb = max(1, config.settings.max_unzipped_mb)
     info = zf.getinfo(name)
     if info.file_size > max_bytes:
-        raise ValueError(f"Utpakket innhold overskrider maks størrelse ({max_unzipped_mb} MB).")
+        raise DomainError(
+            "ZIP_TOO_LARGE",
+            f"Extracted archive exceeds maximum allowed size ({max_unzipped_mb} MB).",
+            status_code=400,
+            max_mb=max_unzipped_mb,
+        )
     with zf.open(info, "r") as stream:
         data = stream.read(max_bytes + 1)
     if len(data) > max_bytes:
-        raise ValueError(f"Utpakket innhold overskrider maks størrelse ({max_unzipped_mb} MB).")
+        raise DomainError(
+            "ZIP_TOO_LARGE",
+            f"Extracted archive exceeds maximum allowed size ({max_unzipped_mb} MB).",
+            status_code=400,
+            max_mb=max_unzipped_mb,
+        )
     return data
 
 
-def _unpack_fit_if_zip(raw: bytes, max_unzipped_bytes: int | None = None) -> bytes:
+def _unpack_fit_if_zip(raw: bytes, max_unzipped_bytes: int | None = None, filename: str = "upload.zip") -> bytes:
     if raw[:2] == b"PK":
         limit = max_unzipped_bytes if max_unzipped_bytes is not None else max(1, config.settings.max_unzipped_mb) * 1024 * 1024
         with zipfile.ZipFile(io.BytesIO(raw)) as zf:
             for name in zf.namelist():
                 if name.lower().endswith(".fit"):
                     return _read_zip_entry_bounded(zf, name, limit)
+            raise DomainError(
+                "ZIP_NO_FIT",
+                f"No FIT file found inside {filename}.",
+                status_code=400,
+                filename=filename,
+            )
     return raw
 
 
@@ -468,10 +548,7 @@ def _parse_kml_gx_track_points(track_el: ET.Element) -> list[dict[str, Any]]:
             continue
         t_str: str | None = None
         if i < len(whens) and whens[i]:
-            try:
-                t_str = datetime.fromisoformat(whens[i].replace("Z", "+00:00")).isoformat()
-            except ValueError:
-                t_str = None
+            t_str = _parse_iso_time(whens[i])
         pts.append({
             "lon": float(parts[0]),
             "lat": float(parts[1]),
@@ -490,7 +567,12 @@ def _parse_iso_time(raw_ts: str | None) -> str | None:
     if not raw_ts or not raw_ts.strip():
         return None
     try:
-        return datetime.fromisoformat(raw_ts.strip().replace("Z", "+00:00")).isoformat()
+        dt = datetime.fromisoformat(raw_ts.strip().replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        else:
+            dt = dt.astimezone(timezone.utc)
+        return dt.isoformat()
     except ValueError:
         return None
 
@@ -546,56 +628,93 @@ def _parse_kml_point_placemark(pm: ET.Element) -> dict[str, Any] | None:
     }
 
 
-def _collect_kml_placemark_groups(root: ET.Element) -> list[list[ET.Element]]:
-    """Group Placemarks by enclosing Folder in document order so track ordering is preserved."""
-    groups: list[list[ET.Element]] = []
-    pending_non_folder: list[ET.Element] = []
+def _extract_kml_track_placemark(pm: Any) -> dict[str, Any] | None:
+    has_track = any(_local_tag(c) in ("linestring", "track") for c in pm.iter())
+    if not has_track:
+        return None
+    name_el = next((c for c in pm if _local_tag(c) == "name"), None)
+    pm_name = (name_el.text or "").strip() if name_el is not None else ""
+    linestrings: list[list[dict[str, Any]]] = []
+    for line_el in (c for c in pm.iter() if _local_tag(c) == "linestring"):
+        coord_el = next((c for c in line_el.iter() if _local_tag(c) == "coordinates"), None)
+        if coord_el is not None and coord_el.text:
+            pts = _parse_kml_coords_points(coord_el.text)
+            if pts:
+                linestrings.append(pts)
+    gx_tracks: list[list[dict[str, Any]]] = []
+    for gx_el in (c for c in pm.iter() if _local_tag(c) == "track"):
+        pts = _parse_kml_gx_track_points(gx_el)
+        if pts:
+            gx_tracks.append(pts)
+    if not linestrings and not gx_tracks:
+        return None
+    return {"name": pm_name, "linestrings": linestrings, "gx_tracks": gx_tracks}
+
+
+def _stream_kml_placemark_groups(raw: bytes) -> list[dict[str, list[dict[str, Any]]]]:
+    """Stream KML via defusedxml iterparse, grouping extracted Placemark data by enclosing Folder."""
+    groups: list[dict[str, list[dict[str, Any]]]] = []
+    pending_non_folder: dict[str, list[dict[str, Any]]] = {"tracks": [], "points": []}
+    folder_stack: list[dict[str, list[dict[str, Any]]]] = []
+    elem_stack: list[Any] = []
 
     def flush_pending() -> None:
-        if pending_non_folder:
-            groups.append(list(pending_non_folder))
-            pending_non_folder.clear()
+        if pending_non_folder["tracks"] or pending_non_folder["points"]:
+            groups.append({
+                "tracks": list(pending_non_folder["tracks"]),
+                "points": list(pending_non_folder["points"]),
+            })
+            pending_non_folder["tracks"].clear()
+            pending_non_folder["points"].clear()
 
-    def walk(el: ET.Element, in_folder: bool) -> None:
-        tag = _local_tag(el)
-        if tag == "folder":
-            flush_pending()
-            folder_pms = [c for c in el if _local_tag(c) == "placemark"]
-            if folder_pms:
-                groups.append(folder_pms)
-            for c in el:
-                if _local_tag(c) != "placemark":
-                    walk(c, True)
-            return
-        if tag == "placemark":
-            if not in_folder:
-                pending_non_folder.append(el)
-            return
-        for c in el:
-            walk(c, in_folder)
+    for event, elem in _iterparse_xml_events(raw):
+        tag = _local_tag(elem)
+        if event == "start":
+            elem_stack.append(elem)
+            if tag == "folder":
+                flush_pending()
+                bucket: dict[str, list[dict[str, Any]]] = {"tracks": [], "points": []}
+                groups.append(bucket)
+                folder_stack.append(bucket)
+        else:
+            if elem_stack:
+                elem_stack.pop()
+            if tag == "placemark":
+                target = folder_stack[-1] if folder_stack else pending_non_folder
+                trk_data = _extract_kml_track_placemark(elem)
+                if trk_data is not None:
+                    target["tracks"].append(trk_data)
+                pt_item = _parse_kml_point_placemark(elem)
+                if pt_item is not None:
+                    target["points"].append(pt_item)
+                elem.clear()
+                if elem_stack:
+                    try:
+                        elem_stack[-1].remove(elem)
+                    except ValueError:
+                        pass
+            elif tag == "folder":
+                if folder_stack:
+                    folder_stack.pop()
+                elem.clear()
+                if elem_stack:
+                    try:
+                        elem_stack[-1].remove(elem)
+                    except ValueError:
+                        pass
 
-    walk(root, False)
     flush_pending()
-    return groups
+    return [g for g in groups if g["tracks"] or g["points"]]
 
 
 def _parse_kml_document(raw: bytes, filename: str = "upload.kml") -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    root = ET.fromstring(raw.decode("utf-8", errors="replace"))
     tracks_out: list[dict[str, Any]] = []
     orphan_waypoints: list[dict[str, Any]] = []
     earliest_time: datetime | None = None
 
-    for pm_group in _collect_kml_placemark_groups(root):
-        point_items: list[dict[str, Any]] = []
-        track_pms: list[ET.Element] = []
-
-        for pm in pm_group:
-            has_track = any(_local_tag(c) in ("linestring", "track") for c in pm.iter())
-            if has_track:
-                track_pms.append(pm)
-            pt_item = _parse_kml_point_placemark(pm)
-            if pt_item is not None:
-                point_items.append(pt_item)
+    for group in _stream_kml_placemark_groups(raw):
+        point_items = group["points"]
+        track_pms = group["tracks"]
 
         # Index timestamped Point Placemarks in this group to enrich LineString points
         timed_points = [p for p in point_items if p.get("time")]
@@ -606,37 +725,30 @@ def _parse_kml_document(raw: bytes, filename: str = "upload.kml") -> tuple[dict[
 
         group_tracks_start = len(tracks_out)
         for pm in track_pms:
-            name_el = next((c for c in pm if _local_tag(c) == "name"), None)
-            pm_name = (name_el.text or "").strip() if name_el is not None else f"Spor {len(tracks_out) + 1}"
+            pm_name = pm["name"] or f"Spor {len(tracks_out) + 1}"
 
             pm_point_lists: list[list[dict[str, Any]]] = []
-            for line_el in (c for c in pm.iter() if _local_tag(c) == "linestring"):
-                coord_el = next((c for c in line_el.iter() if _local_tag(c) == "coordinates"), None)
-                if coord_el is not None and coord_el.text:
-                    pts = _parse_kml_coords_points(coord_el.text)
-                    if pts:
-                        for i, pt in enumerate(pts):
-                            key = (round(pt["lon"], 6), round(pt["lat"], 6))
-                            q = coord_queues.get(key)
-                            matched: dict[str, Any] | None = q.popleft() if q else None
-                            if (
-                                matched is None
-                                and len(pts) == len(timed_points)
-                                and not timed_points[i]["_consumed"]
-                                and haversine_m(pt["lat"], pt["lon"], timed_points[i]["lat"], timed_points[i]["lon"]) < 20.0
-                            ):
-                                matched = timed_points[i]
-                            if matched is not None:
-                                pt["time"] = matched["time"]
-                                if pt.get("ele_raw") is None and matched.get("ele") is not None:
-                                    pt["ele_raw"] = matched["ele"]
-                                matched["_consumed"] = True
-                        pm_point_lists.append(pts)
+            for pts in pm["linestrings"]:
+                for i, pt in enumerate(pts):
+                    key = (round(pt["lon"], 6), round(pt["lat"], 6))
+                    q = coord_queues.get(key)
+                    matched: dict[str, Any] | None = q.popleft() if q else None
+                    if (
+                        matched is None
+                        and len(pts) == len(timed_points)
+                        and not timed_points[i]["_consumed"]
+                        and haversine_m(pt["lat"], pt["lon"], timed_points[i]["lat"], timed_points[i]["lon"]) < 20.0
+                    ):
+                        matched = timed_points[i]
+                    if matched is not None:
+                        pt["time"] = matched["time"]
+                        if pt.get("ele_raw") is None and matched.get("ele") is not None:
+                            pt["ele_raw"] = matched["ele"]
+                        matched["_consumed"] = True
+                pm_point_lists.append(pts)
 
-            for gx_el in (c for c in pm.iter() if _local_tag(c) == "track"):
-                pts = _parse_kml_gx_track_points(gx_el)
-                if pts:
-                    pm_point_lists.append(pts)
+            for pts in pm["gx_tracks"]:
+                pm_point_lists.append(pts)
 
             for seg_idx, pts in enumerate(pm_point_lists):
                 for pt in pts:
@@ -730,19 +842,29 @@ def parse_kml_bytes(raw: bytes, filename: str = "upload.kml") -> dict[str, Any]:
 
 def parse_kmz_bytes(raw: bytes, filename: str = "upload.kmz") -> dict[str, Any]:
     """Parse a KMZ archive (ZIP containing one or more KML documents such as Garmin Explore exports)."""
-    max_unzipped_mb = config.settings.max_unzipped_mb
-    max_total_bytes = max(1, max_unzipped_mb) * 1024 * 1024
+    max_unzipped_mb = min(max(1, config.settings.max_unzipped_mb), max(1, config.settings.max_xml_mb))
+    max_total_bytes = max_unzipped_mb * 1024 * 1024
     with zipfile.ZipFile(io.BytesIO(raw)) as zf:
         kml_names = sorted(
             (n for n in zf.namelist() if n.lower().endswith(".kml") and not n.startswith("__MACOSX/")),
             key=lambda n: (0 if Path(n).name.lower() == "doc.kml" else 1, n),
         )
         if not kml_names:
-            raise ValueError(f"Fant ingen KML-fil inni {filename}.")
+            raise DomainError(
+                "KMZ_NO_KML",
+                f"No KML file found inside {filename}.",
+                status_code=400,
+                filename=filename,
+            )
 
         declared_total = sum(zf.getinfo(n).file_size for n in kml_names)
         if declared_total > max_total_bytes:
-            raise ValueError(f"Utpakket innhold overskrider maks størrelse ({max_unzipped_mb} MB).")
+            raise DomainError(
+                "ZIP_TOO_LARGE",
+                f"Extracted archive exceeds maximum allowed size ({max_unzipped_mb} MB).",
+                status_code=400,
+                max_mb=max_unzipped_mb,
+            )
 
         all_tracks: list[dict[str, Any]] = []
         all_orphan_waypoints: list[dict[str, Any]] = []
@@ -786,53 +908,72 @@ def parse_kmz_bytes(raw: bytes, filename: str = "upload.kmz") -> dict[str, Any]:
 
 
 def parse_tcx_bytes(raw: bytes, filename: str = "upload.tcx") -> dict[str, Any]:
-    """Parse Training Center XML (.tcx) files (Polar, Suunto, Coros, Garmin)."""
-    root = ET.fromstring(raw.decode("utf-8", errors="replace"))
+    """Parse Training Center XML (.tcx) files (Polar, Suunto, Coros, Garmin) using streaming iterparse."""
     points: list[dict[str, Any]] = []
     sport = "other"
     start_time = None
+    total_calories: int | None = None
+    elem_stack: list[Any] = []
 
-    for act in root.iter():
-        if act.tag.lower().endswith("activity"):
-            sport = (act.attrib.get("Sport") or "other").lower()
-            break
-
-    for tp in root.iter():
-        if not tp.tag.lower().endswith("trackpoint"):
-            continue
-        pos = next((c for c in tp if c.tag.lower().endswith("position")), None)
-        if pos is None:
-            continue
-        lat_el = next((c for c in pos if c.tag.lower().endswith("latitudedegrees")), None)
-        lon_el = next((c for c in pos if c.tag.lower().endswith("longitudedegrees")), None)
-        if lat_el is None or lon_el is None or not lat_el.text or not lon_el.text:
+    for event, elem in _iterparse_xml_events(raw):
+        tag = _local_tag(elem)
+        if event == "start":
+            elem_stack.append(elem)
+            if tag == "activity" and sport == "other":
+                sport = (elem.attrib.get("Sport") or "other").lower()
             continue
 
-        time_el = next((c for c in tp if c.tag.lower().endswith("time")), None)
-        alt_el = next((c for c in tp if c.tag.lower().endswith("altitudemeters")), None)
-        cad_el = next((c for c in tp if c.tag.lower().endswith("cadence")), None)
-        hr_val = None
-        hr_el = next((c for c in tp if c.tag.lower().endswith("heartratebpm")), None)
-        if hr_el is not None:
-            v_el = next((c for c in hr_el if c.tag.lower().endswith("value")), None)
-            if v_el is not None and v_el.text:
-                hr_val = int(float(v_el.text))
+        if elem_stack:
+            elem_stack.pop()
 
-        t_str = time_el.text.strip() if time_el is not None and time_el.text else None
-        if start_time is None and t_str:
-            start_time = t_str
+        if tag == "calories" and elem.text:
+            try:
+                total_calories = (total_calories or 0) + int(float(elem.text.strip()))
+            except ValueError:
+                pass
+            elem.clear()
+            if elem_stack:
+                try:
+                    elem_stack[-1].remove(elem)
+                except ValueError:
+                    pass
+        elif tag == "trackpoint":
+            pos = next((c for c in elem if _local_tag(c) == "position"), None)
+            if pos is not None:
+                lat_el = next((c for c in pos if _local_tag(c) == "latitudedegrees"), None)
+                lon_el = next((c for c in pos if _local_tag(c) == "longitudedegrees"), None)
+                if lat_el is not None and lon_el is not None and lat_el.text and lon_el.text:
+                    time_el = next((c for c in elem if _local_tag(c) == "time"), None)
+                    alt_el = next((c for c in elem if _local_tag(c) == "altitudemeters"), None)
+                    cad_el = next((c for c in elem if _local_tag(c) == "cadence"), None)
+                    hr_val = None
+                    hr_el = next((c for c in elem if _local_tag(c) == "heartratebpm"), None)
+                    if hr_el is not None:
+                        v_el = next((c for c in hr_el if _local_tag(c) == "value"), None)
+                        if v_el is not None and v_el.text:
+                            hr_val = int(float(v_el.text))
 
-        points.append({
-            "lat": round(float(lat_el.text), 7),
-            "lon": round(float(lon_el.text), 7),
-            "ele_raw": round(float(alt_el.text), 2) if alt_el is not None and alt_el.text else None,
-            "ele_corrected": None,
-            "time": t_str,
-            "speed_mps": None,
-            "hr": hr_val,
-            "cadence": float(cad_el.text) if cad_el is not None and cad_el.text else None,
-            "power": None,
-        })
+                    t_str = _parse_iso_time(time_el.text) if time_el is not None and time_el.text else None
+                    if start_time is None and t_str:
+                        start_time = t_str
+
+                    points.append({
+                        "lat": round(float(lat_el.text), 7),
+                        "lon": round(float(lon_el.text), 7),
+                        "ele_raw": round(float(alt_el.text), 2) if alt_el is not None and alt_el.text else None,
+                        "ele_corrected": None,
+                        "time": t_str,
+                        "speed_mps": None,
+                        "hr": hr_val,
+                        "cadence": float(cad_el.text) if cad_el is not None and cad_el.text else None,
+                        "power": None,
+                    })
+            elem.clear()
+            if elem_stack:
+                try:
+                    elem_stack[-1].remove(elem)
+                except ValueError:
+                    pass
 
     enriched, stats = _enrich_points(points)
     act_name = Path(filename).stem.replace("_", " ")
@@ -856,6 +997,7 @@ def parse_tcx_bytes(raw: bytes, filename: str = "upload.tcx") -> dict[str, Any]:
         filename=filename,
         tracks=tracks,
         primary_stats=stats,
+        calories=total_calories,
     )
 
 
@@ -871,4 +1013,9 @@ def parse_activity_file(raw: bytes, filename: str) -> dict[str, Any]:
         return parse_kmz_bytes(raw, filename)
     if lower.endswith(".tcx"):
         return parse_tcx_bytes(raw, filename)
-    raise ValueError(f"Ikke støttet filformat for {filename}. Bruk .gpx, .fit, .tcx, .kml eller .kmz.")
+    raise DomainError(
+        "UNSUPPORTED_FILE_FORMAT",
+        f"Unsupported file format for {filename}. Use .gpx, .fit, .tcx, .kml, or .kmz.",
+        status_code=400,
+        filename=filename,
+    )

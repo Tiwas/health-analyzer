@@ -97,6 +97,7 @@ class SegmentStatsRequest(BaseModel):
     start_idx: int
     end_idx: int
     use_snapped: bool = False
+    apply_privacy: bool | None = None
 
 
 class RouteAnchor(BaseModel):

@@ -6,12 +6,14 @@ import logging
 import os
 import re
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Any
 
 from defusedxml import ElementTree as ET
 
 from .. import config
+from ..errors import DomainError
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +51,17 @@ def _parse_garmin_device_name(garmin_dir: Path, fallback: str) -> str:
     return fallback
 
 
-def _inspect_candidate_root(root_path: Path, *, explicit: bool = False) -> dict[str, str] | None:
+def is_running_in_docker() -> bool:
+    """Return True when the backend process appears to run inside a Docker container."""
+    return Path("/.dockerenv").exists() or os.environ.get("RUNNING_IN_DOCKER", "").strip().lower() in ("1", "true", "yes")
+
+
+def _inspect_candidate_root(
+    root_path: Path,
+    *,
+    explicit: bool = False,
+    require_device_xml: bool = False,
+) -> dict[str, str] | None:
     try:
         if not root_path.exists() or not root_path.is_dir():
             return None
@@ -78,6 +90,8 @@ def _inspect_candidate_root(root_path: Path, *, explicit: bool = False) -> dict[
     newfiles_dir = _find_child_ci(garmin_dir, "newfiles")
     gpx_dir = _find_child_ci(garmin_dir, "gpx")
     has_device_xml = _find_child_ci(garmin_dir, "garmindevice.xml") is not None
+    if require_device_xml and not has_device_xml:
+        return None
 
     if newfiles_dir and newfiles_dir.is_dir():
         target_dir = newfiles_dir
@@ -139,6 +153,15 @@ def _candidate_mount_roots() -> list[Path]:
     return roots
 
 
+def _is_windows_fixed_drive(root: Path) -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        return ctypes.windll.kernel32.GetDriveTypeW(str(root)) == DRIVE_FIXED
+    except Exception:
+        return False
+
+
 def discover_garmin_usb_devices() -> list[dict[str, str]]:
     """Discover connected Garmin USB devices exposing GARMIN/NEWFILES or GARMIN/GPX."""
     found: list[dict[str, str]] = []
@@ -152,7 +175,8 @@ def discover_garmin_usb_devices() -> list[dict[str, str]]:
             found.append(dev)
 
     for root in _candidate_mount_roots():
-        dev = _inspect_candidate_root(root, explicit=False)
+        require_xml = _is_windows_fixed_drive(root)
+        dev = _inspect_candidate_root(root, explicit=False, require_device_xml=require_xml)
         if dev and dev["target_dir"] not in seen:
             seen.add(dev["target_dir"])
             found.append(dev)
@@ -160,20 +184,59 @@ def discover_garmin_usb_devices() -> list[dict[str, str]]:
     return found
 
 
+_TRANSLIT_TABLE = str.maketrans({
+    "æ": "ae",
+    "Æ": "Ae",
+    "ø": "o",
+    "Ø": "O",
+    "å": "a",
+    "Å": "A",
+    "ä": "a",
+    "Ä": "A",
+    "ö": "o",
+    "Ö": "O",
+    "ü": "u",
+    "Ü": "U",
+    "ß": "ss",
+})
+
+
+def _sanitize_gpx_stem(route_name: str) -> str:
+    translit = (route_name or "").translate(_TRANSLIT_TABLE)
+    ascii_str = unicodedata.normalize("NFKD", translit).encode("ascii", "ignore").decode("ascii")
+    return re.sub(r"[^A-Za-z0-9_-]+", "_", ascii_str).strip("_")[:64] or "route"
+
+
 def write_gpx_to_garmin_device(target_dir_str: str, route_name: str, gpx_xml: str) -> dict[str, Any]:
-    """Write a GPX file into a verified connected Garmin USB device directory."""
+    """Write a GPX file into a verified connected Garmin USB device directory without overwriting existing files."""
     requested = str(Path(target_dir_str).resolve())
     devices = discover_garmin_usb_devices()
     matched = next((d for d in devices if d["target_dir"] == requested), None)
     if not matched:
-        raise ValueError("GARMIN_DEVICE_NOT_FOUND")
+        raise DomainError(
+            "GARMIN_DEVICE_NOT_FOUND",
+            "Garmin USB device is not connected or unavailable.",
+            status_code=404,
+        )
 
     target_dir = Path(matched["target_dir"])
     target_dir.mkdir(parents=True, exist_ok=True)
-    safe_stem = re.sub(r"[^A-Za-z0-9_-]+", "_", route_name or "").strip("_")[:64] or "route"
-    filename = f"{safe_stem}.gpx"
-    dest = target_dir / filename
-    dest.write_text(gpx_xml, encoding="utf-8")
+    safe_stem = _sanitize_gpx_stem(route_name)
+
+    payload = gpx_xml.encode("utf-8")
+    suffix = 1
+    while True:
+        filename = f"{safe_stem}.gpx" if suffix == 1 else f"{safe_stem}_{suffix}.gpx"
+        dest = target_dir / filename
+        try:
+            with dest.open("xb") as fh:
+                fh.write(payload)
+            break
+        except FileExistsError:
+            suffix += 1
+            if suffix > 999:
+                raise OSError("Too many colliding route files on Garmin device.")
+
     return {
         "ok": True,
         "device_name": matched["name"],

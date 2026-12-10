@@ -12,18 +12,25 @@ import httpx
 
 from .. import config
 from ..db import get_conn, replace_own_activity_tracks, upsert_activity
+from ..errors import DomainError, structured_msg
 from .geo import haversine_m
 from .priority import detect_and_resolve_overlaps, normalize_utc_iso
 
 logger = logging.getLogger(__name__)
 
-OAUTH_PROVIDERS: dict[str, dict[str, str]] = {
+OAUTH_PROVIDERS: dict[str, dict[str, Any]] = {
     "oura": {
         "label": "Oura Ring",
         "auth_type": "oauth2",
         "authorize_url": "https://cloud.ouraring.com/oauth/authorize",
         "token_url": "https://api.ouraring.com/oauth/token",
         "scope": "email personal daily heartrate workout tag spo2 stress heart_health",
+        "env_client_id": "oura_client_id",
+        "env_client_secret": "oura_client_secret",
+        "env_api_key": "",
+        "extra_authorize_params": {},
+        "extra_token_params": {},
+        "unwrap_body": False,
     },
     "withings": {
         "label": "Withings",
@@ -31,6 +38,12 @@ OAUTH_PROVIDERS: dict[str, dict[str, str]] = {
         "authorize_url": "https://account.withings.com/oauth2_user/authorize2",
         "token_url": "https://wbsapi.withings.net/v2/oauth2",
         "scope": "user.metrics",
+        "env_client_id": "withings_client_id",
+        "env_client_secret": "withings_client_secret",
+        "env_api_key": "",
+        "extra_authorize_params": {},
+        "extra_token_params": {"action": "requesttoken"},
+        "unwrap_body": True,
     },
     "strava": {
         "label": "Strava",
@@ -38,6 +51,12 @@ OAUTH_PROVIDERS: dict[str, dict[str, str]] = {
         "authorize_url": "https://www.strava.com/oauth/authorize",
         "token_url": "https://www.strava.com/api/v3/oauth/token",
         "scope": "read,activity:read_all",
+        "env_client_id": "strava_client_id",
+        "env_client_secret": "strava_client_secret",
+        "env_api_key": "",
+        "extra_authorize_params": {"approval_prompt": "auto"},
+        "extra_token_params": {},
+        "unwrap_body": False,
     },
     "intervals": {
         "label": "Intervals.icu",
@@ -45,26 +64,46 @@ OAUTH_PROVIDERS: dict[str, dict[str, str]] = {
         "authorize_url": "",
         "token_url": "",
         "scope": "",
+        "env_client_id": "",
+        "env_client_secret": "",
+        "env_api_key": "intervals_api_key",
+        "extra_authorize_params": {},
+        "extra_token_params": {},
+        "unwrap_body": False,
     },
 }
 
 
 def _env_credentials(provider: str) -> tuple[str, str, str]:
-    if provider == "oura":
-        return config.settings.oura_client_id, config.settings.oura_client_secret, ""
-    if provider == "withings":
-        return config.settings.withings_client_id, config.settings.withings_client_secret, ""
-    if provider == "strava":
-        return config.settings.strava_client_id, config.settings.strava_client_secret, ""
-    if provider == "intervals":
-        return "", "", config.settings.intervals_api_key
-    return "", "", ""
+    meta = OAUTH_PROVIDERS.get(provider)
+    if not meta:
+        return "", "", ""
+    cid_attr = meta.get("env_client_id", "")
+    csec_attr = meta.get("env_client_secret", "")
+    key_attr = meta.get("env_api_key", "")
+    return (
+        getattr(config.settings, cid_attr, "") if cid_attr else "",
+        getattr(config.settings, csec_attr, "") if csec_attr else "",
+        getattr(config.settings, key_attr, "") if key_attr else "",
+    )
+
+
+def _resolve_token_expiry(payload: dict[str, Any], provider: str) -> datetime:
+    if payload.get("expires_at"):
+        return datetime.fromtimestamp(float(payload["expires_at"]), tz=timezone.utc)
+    raw_exp = payload.get("expires_in")
+    if raw_exp is None:
+        logger.warning("OAuth response for %s omitted expires_in; defaulting expiry to 3600s.", provider)
+        exp_sec = 3600
+    else:
+        exp_sec = int(raw_exp)
+    return datetime.now(timezone.utc) + timedelta(seconds=exp_sec)
 
 
 def get_provider_record(provider: str) -> dict[str, Any]:
     meta = OAUTH_PROVIDERS.get(provider)
     if not meta:
-        raise ValueError(f"Ukjent leverandør: {provider}")
+        raise DomainError("UNKNOWN_PROVIDER", f"Unknown provider: {provider}.", status_code=404, provider=provider)
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM provider_tokens WHERE provider = ?", (provider,)).fetchone()
     env_cid, env_csec, env_key = _env_credentials(provider)
@@ -72,7 +111,7 @@ def get_provider_record(provider: str) -> dict[str, Any]:
         d = dict(row)
         d["client_id"] = d.get("client_id") or env_cid
         d["client_secret"] = d.get("client_secret") or env_csec
-        if provider == "intervals" and not d.get("access_token") and env_key:
+        if meta["auth_type"] == "api_key" and not d.get("access_token") and env_key:
             d["access_token"] = env_key
         return d
     return {
@@ -80,7 +119,7 @@ def get_provider_record(provider: str) -> dict[str, Any]:
         "auth_type": meta["auth_type"],
         "client_id": env_cid,
         "client_secret": env_csec,
-        "access_token": env_key if provider == "intervals" else "",
+        "access_token": env_key if meta["auth_type"] == "api_key" else "",
         "refresh_token": "",
         "expires_at": None,
         "scope": meta["scope"],
@@ -140,16 +179,39 @@ def disconnect_provider(provider: str) -> None:
         conn.execute("DELETE FROM provider_tokens WHERE provider = ?", (provider,))
 
 
+def clear_oauth_state(provider: str) -> None:
+    with get_conn() as conn:
+        conn.execute("DELETE FROM app_settings WHERE key = ?", (f"oauth_state_{provider}",))
+
+
+def pop_oauth_state_frontend(provider: str) -> str:
+    """Read and delete the stored OAuth state for provider, returning its saved frontend_origin."""
+    with get_conn() as conn:
+        st_row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (f"oauth_state_{provider}",)).fetchone()
+        conn.execute("DELETE FROM app_settings WHERE key = ?", (f"oauth_state_{provider}",))
+    if not st_row:
+        return ""
+    try:
+        st_data = json.loads(st_row["value"])
+        return (st_data.get("frontend") or "").strip().rstrip("/")
+    except Exception:
+        return ""
+
+
 def build_authorize_url(provider: str, redirect_uri: str, frontend_origin: str = "") -> str:
     meta = OAUTH_PROVIDERS.get(provider)
     if not meta or meta["auth_type"] != "oauth2":
-        raise ValueError(f"{provider} bruker ikke OAuth 2.0")
+        raise DomainError("OAUTH_NOT_SUPPORTED", f"{provider} does not use OAuth 2.0.", provider=provider)
     normalized_origin = frontend_origin.strip().rstrip("/")
     if normalized_origin and not config.settings.is_allowed_origin(normalized_origin):
-        raise ValueError("Ugyldig frontend_origin.")
+        raise DomainError("INVALID_FRONTEND_ORIGIN", "Disallowed frontend_origin.")
     rec = get_provider_record(provider)
     if not rec["client_id"] or not rec["client_secret"]:
-        raise RuntimeError(f"Mangler Client ID og Client Secret for {meta['label']}.")
+        raise DomainError(
+            "OAUTH_MISSING_CREDENTIALS",
+            f"Missing Client ID and Client Secret for {meta['label']}.",
+            provider=meta["label"],
+        )
 
     state = secrets.token_urlsafe(24)
     with get_conn() as conn:
@@ -164,31 +226,30 @@ def build_authorize_url(provider: str, redirect_uri: str, frontend_origin: str =
         "redirect_uri": redirect_uri,
         "scope": meta["scope"],
         "state": state,
+        **(meta.get("extra_authorize_params") or {}),
     }
-    if provider == "strava":
-        params["approval_prompt"] = "auto"
     return f"{meta['authorize_url']}?{urlencode(params)}"
 
 
 async def exchange_oauth_code(provider: str, code: str, state: str | None) -> str:
     meta = OAUTH_PROVIDERS.get(provider)
     if not meta or meta["auth_type"] != "oauth2":
-        raise ValueError(f"Ugyldig OAuth2-leverandør: {provider}")
+        raise DomainError("OAUTH_NOT_SUPPORTED", f"Invalid OAuth2 provider: {provider}.", provider=provider)
 
     rec = get_provider_record(provider)
     with get_conn() as conn:
         st_row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (f"oauth_state_{provider}",)).fetchone()
         conn.execute("DELETE FROM app_settings WHERE key = ?", (f"oauth_state_{provider}",))
     if not st_row:
-        raise RuntimeError("Mangler eller utløpt OAuth state i sesjonen.")
+        raise DomainError("OAUTH_STATE_MISSING", "Missing or expired OAuth state in session.")
     st_data = json.loads(st_row["value"])
     expected_state = st_data.get("state")
     if not expected_state or not state or not secrets.compare_digest(state, expected_state):
-        raise RuntimeError("Ugyldig OAuth state-parameter.")
+        raise DomainError("OAUTH_STATE_INVALID", "Invalid OAuth state parameter.")
     redirect_uri = st_data.get("redirect_uri", "")
     frontend_origin = (st_data.get("frontend") or "").strip().rstrip("/")
     if frontend_origin and not config.settings.is_allowed_origin(frontend_origin):
-        raise RuntimeError("Ugyldig redirect-mål i OAuth state.")
+        raise DomainError("OAUTH_INVALID_REDIRECT", "Invalid redirect target in OAuth state.")
 
     form: dict[str, str] = {
         "grant_type": "authorization_code",
@@ -196,30 +257,25 @@ async def exchange_oauth_code(provider: str, code: str, state: str | None) -> st
         "client_id": rec["client_id"],
         "client_secret": rec["client_secret"],
         "redirect_uri": redirect_uri,
+        **(meta.get("extra_token_params") or {}),
     }
-    if provider == "withings":
-        form["action"] = "requesttoken"
 
     async with httpx.AsyncClient(timeout=25.0) as client:
         resp = await client.post(meta["token_url"], data=form)
         resp.raise_for_status()
         payload = resp.json()
 
-    if provider == "withings":
+    if meta.get("unwrap_body"):
         if payload.get("status") != 0:
-            raise RuntimeError(f"Withings token-feil: {payload}")
+            raise RuntimeError(f"{meta['label']} token error: {payload}")
         payload = payload.get("body") or {}
 
     access_token = payload.get("access_token")
     refresh_token = payload.get("refresh_token", "")
     if not access_token:
-        raise RuntimeError(f"Mottok ikke access_token fra {meta['label']}.")
+        raise RuntimeError(f"Missing access_token from {meta['label']}.")
 
-    if payload.get("expires_at"):
-        exp_dt = datetime.fromtimestamp(float(payload["expires_at"]), tz=timezone.utc)
-    else:
-        exp_sec = int(payload.get("expires_in", 86400))
-        exp_dt = datetime.now(timezone.utc) + timedelta(seconds=exp_sec)
+    exp_dt = _resolve_token_expiry(payload, provider)
 
     with get_conn() as conn:
         conn.execute(
@@ -241,7 +297,7 @@ async def _ensure_valid_access_token(provider: str, client: httpx.AsyncClient) -
     rec = get_provider_record(provider)
     token = rec.get("access_token") or ""
     if not token:
-        raise RuntimeError(f"{OAUTH_PROVIDERS[provider]['label']} er ikke koblet til.")
+        raise RuntimeError(f"{OAUTH_PROVIDERS[provider]['label']} is not connected.")
 
     if rec["auth_type"] != "oauth2":
         return token
@@ -271,28 +327,23 @@ async def _ensure_valid_access_token(provider: str, client: httpx.AsyncClient) -
         "refresh_token": refresh_tok,
         "client_id": rec["client_id"],
         "client_secret": rec["client_secret"],
+        **(meta.get("extra_token_params") or {}),
     }
-    if provider == "withings":
-        form["action"] = "requesttoken"
 
     resp = await client.post(meta["token_url"], data=form)
     resp.raise_for_status()
     payload = resp.json()
-    if provider == "withings":
+    if meta.get("unwrap_body"):
         if payload.get("status") != 0:
-            raise RuntimeError(f"Withings refresh feilet: {payload}")
+            raise RuntimeError(f"{meta['label']} token refresh failed: {payload}")
         payload = payload.get("body") or {}
 
     new_access = payload.get("access_token")
     new_refresh = payload.get("refresh_token") or refresh_tok
     if not new_access:
-        raise RuntimeError(f"Kunne ikke fornye token for {meta['label']}.")
+        raise RuntimeError(f"Could not refresh token for {meta['label']}.")
 
-    exp_dt = (
-        datetime.fromtimestamp(float(payload["expires_at"]), tz=timezone.utc)
-        if payload.get("expires_at")
-        else datetime.now(timezone.utc) + timedelta(seconds=int(payload.get("expires_in", 86400)))
-    )
+    exp_dt = _resolve_token_expiry(payload, provider)
     with get_conn() as conn:
         conn.execute(
             "UPDATE provider_tokens SET access_token = ?, refresh_token = ?, expires_at = ?, updated_at = CURRENT_TIMESTAMP WHERE provider = ?",
@@ -303,7 +354,7 @@ async def _ensure_valid_access_token(provider: str, client: httpx.AsyncClient) -
 
 async def sync_provider(provider: str, days_back: int = 14) -> dict[str, Any]:
     if provider not in OAUTH_PROVIDERS:
-        raise ValueError(f"Ukjent leverandør: {provider}")
+        raise DomainError("UNKNOWN_PROVIDER", f"Unknown provider: {provider}.", status_code=404, provider=provider)
 
     end_d = date.today()
     start_d = end_d - timedelta(days=max(1, days_back))
@@ -599,9 +650,11 @@ async def _sync_withings(client: httpx.AsyncClient, token: str, start_d: date, e
         for d_str, row in by_day.items():
             conn.execute(
                 """
-                INSERT INTO daily_health (date, source, weight_kg, body_fat_pct, bp_systolic, bp_diastolic)
-                VALUES (?, 'withings', ?, ?, ?, ?)
+                INSERT INTO daily_health (date, source, steps, step_goal, weight_kg, body_fat_pct, bp_systolic, bp_diastolic)
+                VALUES (?, 'withings', NULL, NULL, ?, ?, ?, ?)
                 ON CONFLICT(date, source) DO UPDATE SET
+                    steps = NULL,
+                    step_goal = NULL,
                     weight_kg = COALESCE(excluded.weight_kg, daily_health.weight_kg),
                     body_fat_pct = COALESCE(excluded.body_fat_pct, daily_health.body_fat_pct),
                     bp_systolic = COALESCE(excluded.bp_systolic, daily_health.bp_systolic),
@@ -638,7 +691,16 @@ async def _sync_strava(client: httpx.AsyncClient, token: str, start_d: date) -> 
             break
         page += 1
     synced = 0
-    warnings: list[str] = []
+    warnings: list[dict[str, Any]] = []
+    with get_conn() as conn:
+        existing_with_own_tracks = {
+            row["external_id"]
+            for row in conn.execute(
+                "SELECT DISTINCT a.external_id FROM activities a "
+                "JOIN activity_tracks t ON t.activity_id = a.id "
+                "WHERE a.external_id IS NOT NULL AND t.merged_from_activity_id IS NULL"
+            ).fetchall()
+        }
 
     for item in items:
         sid = item.get("id")
@@ -646,48 +708,68 @@ async def _sync_strava(client: httpx.AsyncClient, token: str, start_d: date) -> 
         points: list[dict[str, Any]] = []
         start_time_utc, start_estimated = normalize_utc_iso(item.get("start_date"), label=ext_id)
         if start_estimated:
-            warnings.append(f"Strava {ext_id}: mangler UTC start_date – bruker estimert tid.")
-        try:
-            sr = await client.get(
-                f"https://www.strava.com/api/v3/activities/{sid}/streams",
-                headers=headers,
-                params={"keys": "time,latlng,altitude,heartrate,cadence,watts,velocity_smooth", "key_by_type": "true"},
+            warnings.append(
+                structured_msg(
+                    "MISSING_START_TIME",
+                    f"{ext_id}: Missing start time – using estimated timestamp.",
+                    name=ext_id,
+                )
             )
-            if sr.is_success:
-                streams = sr.json() or {}
-                latlng = (streams.get("latlng") or {}).get("data") or []
-                alt = (streams.get("altitude") or {}).get("data") or []
-                hr = (streams.get("heartrate") or {}).get("data") or []
-                cad = (streams.get("cadence") or {}).get("data") or []
-                watts = (streams.get("watts") or {}).get("data") or []
-                vel = (streams.get("velocity_smooth") or {}).get("data") or []
-                t_sec = (streams.get("time") or {}).get("data") or []
-                start_dt = datetime.fromisoformat(start_time_utc)
-                cum = 0.0
-                for idx, (lat, lon) in enumerate(latlng):
-                    if idx > 0:
-                        cum += haversine_m(latlng[idx - 1][0], latlng[idx - 1][1], lat, lon)
-                    pt_t = (start_dt + timedelta(seconds=int(t_sec[idx]))).isoformat() if idx < len(t_sec) else None
-                    points.append({
-                        "lat": round(lat, 6),
-                        "lon": round(lon, 6),
-                        "ele_raw": round(float(alt[idx]), 1) if idx < len(alt) else None,
-                        "ele_corrected": None,
-                        "time": pt_t,
-                        "speed_mps": round(float(vel[idx]), 2) if idx < len(vel) else None,
-                        "hr": int(hr[idx]) if idx < len(hr) else None,
-                        "cadence": float(cad[idx]) if idx < len(cad) else None,
-                        "power": float(watts[idx]) if idx < len(watts) else None,
-                        "dist_m": round(cum, 1),
-                    })
-            else:
-                msg = f"Strava streams hoppet over for {sid} (HTTP {sr.status_code})"
-                logger.warning(msg)
-                warnings.append(msg)
-        except Exception as exc:
-            msg = f"Strava streams hoppet over for {sid}: {exc}"
-            logger.warning(msg)
-            warnings.append(msg)
+        need_streams = ext_id not in existing_with_own_tracks
+        if need_streams:
+            try:
+                sr = await client.get(
+                    f"https://www.strava.com/api/v3/activities/{sid}/streams",
+                    headers=headers,
+                    params={"keys": "time,latlng,altitude,heartrate,cadence,watts,velocity_smooth", "key_by_type": "true"},
+                )
+                if sr.is_success:
+                    streams = sr.json() or {}
+                    latlng = (streams.get("latlng") or {}).get("data") or []
+                    alt = (streams.get("altitude") or {}).get("data") or []
+                    hr = (streams.get("heartrate") or {}).get("data") or []
+                    cad = (streams.get("cadence") or {}).get("data") or []
+                    watts = (streams.get("watts") or {}).get("data") or []
+                    vel = (streams.get("velocity_smooth") or {}).get("data") or []
+                    t_sec = (streams.get("time") or {}).get("data") or []
+                    start_dt = datetime.fromisoformat(start_time_utc)
+                    cum = 0.0
+                    for idx, (lat, lon) in enumerate(latlng):
+                        if idx > 0:
+                            cum += haversine_m(latlng[idx - 1][0], latlng[idx - 1][1], lat, lon)
+                        pt_t = (start_dt + timedelta(seconds=int(t_sec[idx]))).isoformat() if idx < len(t_sec) else None
+                        points.append({
+                            "lat": round(lat, 6),
+                            "lon": round(lon, 6),
+                            "ele_raw": round(float(alt[idx]), 1) if idx < len(alt) else None,
+                            "ele_corrected": None,
+                            "time": pt_t,
+                            "speed_mps": round(float(vel[idx]), 2) if idx < len(vel) else None,
+                            "hr": int(hr[idx]) if idx < len(hr) else None,
+                            "cadence": float(cad[idx]) if idx < len(cad) else None,
+                            "power": float(watts[idx]) if idx < len(watts) else None,
+                            "dist_m": round(cum, 1),
+                        })
+                else:
+                    logger.warning("Strava streams skipped for %s (HTTP %s)", sid, sr.status_code)
+                    warnings.append(
+                        structured_msg(
+                            "STRAVA_STREAMS_SKIPPED",
+                            f"Strava streams skipped for {sid} (HTTP {sr.status_code})",
+                            activity_id=str(sid),
+                            reason=f"HTTP {sr.status_code}",
+                        )
+                    )
+            except Exception as exc:
+                logger.warning("Strava streams skipped for %s: %s", sid, exc)
+                warnings.append(
+                    structured_msg(
+                        "STRAVA_STREAMS_SKIPPED",
+                        f"Strava streams skipped for {sid}: {exc}",
+                        activity_id=str(sid),
+                        reason=str(exc),
+                    )
+                )
 
         with get_conn() as conn:
             act_id = upsert_activity(
@@ -712,6 +794,7 @@ async def _sync_strava(client: httpx.AsyncClient, token: str, start_d: date) -> 
                 avg_power=item.get("average_watts"),
                 has_gps=bool(points),
                 raw_metadata=item,
+                reset_corrections_on_update=bool(points),
             )
             if points:
                 replace_own_activity_tracks(
@@ -738,7 +821,7 @@ async def _fetch_intervals_streams(
     headers: dict[str, str],
     activity_id: Any,
     start_utc: str,
-) -> tuple[list[dict[str, Any]], str | None]:
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     """Fetch GPS/HR/power/altitude streams for an Intervals.icu activity."""
     try:
         sr = await client.get(
@@ -747,10 +830,20 @@ async def _fetch_intervals_streams(
             params={"types": "time,latlng,altitude,heartrate,cadence,watts,velocity_smooth"},
         )
         if not sr.is_success:
-            return [], f"Intervals streams hoppet over for {activity_id} (HTTP {sr.status_code})"
+            return [], structured_msg(
+                "INTERVALS_STREAMS_SKIPPED",
+                f"Intervals streams skipped for {activity_id} (HTTP {sr.status_code})",
+                activity_id=str(activity_id),
+                reason=f"HTTP {sr.status_code}",
+            )
         raw = sr.json() or []
     except Exception as exc:
-        return [], f"Intervals streams hoppet over for {activity_id}: {exc}"
+        return [], structured_msg(
+            "INTERVALS_STREAMS_SKIPPED",
+            f"Intervals streams skipped for {activity_id}: {exc}",
+            activity_id=str(activity_id),
+            reason=str(exc),
+        )
 
     if isinstance(raw, list):
         by_type = {str(s.get("type") or s.get("name") or ""): s for s in raw if isinstance(s, dict)}
@@ -831,17 +924,35 @@ async def _sync_intervals(client: httpx.AsyncClient, api_key: str, start_s: str,
     a_resp.raise_for_status()
     acts = a_resp.json() or []
 
-    warnings: list[str] = []
+    warnings: list[dict[str, Any]] = []
+    with get_conn() as conn:
+        existing_with_own_tracks = {
+            row["external_id"]
+            for row in conn.execute(
+                "SELECT DISTINCT a.external_id FROM activities a "
+                "JOIN activity_tracks t ON t.activity_id = a.id "
+                "WHERE a.external_id IS NOT NULL AND t.merged_from_activity_id IS NULL"
+            ).fetchall()
+        }
+
     act_records: list[tuple[dict[str, Any], str, bool, list[dict[str, Any]]]] = []
     for a in acts:
         ext_id = f"intervals_{a.get('id')}"
         start_utc, start_estimated = normalize_utc_iso(a.get("start_date"), label=ext_id)
         if start_estimated:
-            warnings.append(f"Intervals {ext_id}: mangler UTC start_date – bruker estimert tid.")
-        pts, stream_warn = await _fetch_intervals_streams(client, headers, a.get("id"), start_utc)
-        if stream_warn:
-            logger.warning(stream_warn)
-            warnings.append(stream_warn)
+            warnings.append(
+                structured_msg(
+                    "MISSING_START_TIME",
+                    f"{ext_id}: Missing start time – using estimated timestamp.",
+                    name=ext_id,
+                )
+            )
+        pts: list[dict[str, Any]] = []
+        if ext_id not in existing_with_own_tracks:
+            pts, stream_warn = await _fetch_intervals_streams(client, headers, a.get("id"), start_utc)
+            if stream_warn:
+                logger.warning(stream_warn["message"])
+                warnings.append(stream_warn)
         act_records.append((a, start_utc, start_estimated, pts))
 
     with get_conn() as conn:
@@ -915,6 +1026,7 @@ async def _sync_intervals(client: httpx.AsyncClient, api_key: str, start_s: str,
                 avg_power=a.get("icu_average_watts"),
                 has_gps=bool(pts),
                 raw_metadata=a,
+                reset_corrections_on_update=bool(pts),
             )
             if pts:
                 replace_own_activity_tracks(

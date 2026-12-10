@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
@@ -18,7 +19,7 @@ def _is_in_norway(lat: float, lon: float) -> bool:
 async def fetch_elevations_for_coords(coords: list[tuple[float, float]]) -> tuple[list[float | None], str]:
     """
     Fetch terrain elevations (meters) for [(lon, lat), ...].
-    Uses Kartverket Høydedata POST API inside Norway and OpenTopoData elsewhere.
+    Uses Kartverket Høydedata GET API inside Norway and OpenTopoData elsewhere.
     Returns (elevations, actual_provider_used).
     """
     if not coords:
@@ -38,9 +39,13 @@ async def fetch_elevations_for_coords(coords: list[tuple[float, float]]) -> tupl
             try:
                 for start in range(0, len(sampled), 50):
                     chunk = sampled[start : start + 50]
-                    resp = await client.post(
+                    pts_param = json.dumps(
+                        [[round(lon, 6), round(lat, 6)] for lon, lat in chunk],
+                        separators=(",", ":"),
+                    )
+                    resp = await client.get(
                         settings.kartverket_elevation_url,
-                        json={"punkter": [[lon, lat] for lon, lat in chunk], "koordsys": 4326},
+                        params={"punkter": pts_param, "koordsys": 4326},
                     )
                     resp.raise_for_status()
                     payload = resp.json()

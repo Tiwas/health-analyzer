@@ -43,7 +43,11 @@ import type {
 } from '../types/garmin';
 import { formatDistance, formatDuration } from '../utils/format';
 import { haversineMeters } from '../utils/geo';
-import { getBrowserGeolocationEnabled, getBrowserPosition } from '../utils/locationPref';
+import {
+  formatGeolocationError,
+  getBrowserGeolocationEnabled,
+  getBrowserPosition,
+} from '../utils/locationPref';
 import { buildMapStyle, MAP_LAYERS, type MapLayerKey } from '../utils/mapStyles';
 
 type PlannerTool = 'draw' | 'curve' | 'split' | 'offset' | 'delete';
@@ -150,6 +154,7 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
     explore: 'https://explore.garmin.com/',
   });
   const [garminModalMsg, setGarminModalMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [garminUsbSupported, setGarminUsbSupported] = useState(true);
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -823,6 +828,7 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
       }
     }
     commitState({ anchors: revAnchors, segments: revSegs });
+    setElevStats((prev) => ({ gain: prev.loss, loss: prev.gain }));
     if (elevationProfile.length > 1) {
       const totalDist = elevationProfile[elevationProfile.length - 1].dist_m;
       setElevationProfile(
@@ -831,7 +837,6 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
           .reverse()
           .map((p) => ({ ...p, dist_m: Number(Math.max(0, totalDist - p.dist_m).toFixed(1)) })),
       );
-      setElevStats((prev) => ({ gain: prev.loss, loss: prev.gain }));
     }
   };
 
@@ -868,9 +873,9 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
     }
   };
 
-  const buildCurrentRoutePayload = (desc?: string): PlannedRoute => ({
+  const buildCurrentRoutePayload = (): PlannedRoute => ({
     name: routeName.trim() || t.planner.defaultName,
-    description: desc ?? APP_CONFIG.appName,
+    description: APP_CONFIG.appName,
     activity_profile: profile,
     anchors: state.anchors,
     segments: state.segments,
@@ -881,21 +886,24 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
     estimated_duration_sec: estimatedDurationSec,
   });
 
-  const handleExportGpx = async () => {
-    if (flatCoordinates.length < 2) return;
-    const payload = buildCurrentRoutePayload(APP_CONFIG.appName);
-    const resp = await fetch('/api/routes/export-preview-gpx', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const blob = await resp.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${(routeName || 'rute').replace(/[^a-z0-9_-]+/gi, '_')}.gpx`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const handleExportGpx = async (): Promise<boolean> => {
+    if (flatCoordinates.length < 2) return false;
+    try {
+      const payload = buildCurrentRoutePayload();
+      const blob = await api.exportPreviewGpx(payload);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${(routeName || t.planner.defaultFileName).replace(/[^a-z0-9_-]+/gi, '_')}.gpx`;
+      a.click();
+      URL.revokeObjectURL(url);
+      return true;
+    } catch (err) {
+      const msg = fmt(t.common.errorPrefix, { error: (err as Error).message });
+      setStatusMsg(msg);
+      setGarminModalMsg({ kind: 'err', text: msg });
+      return false;
+    }
   };
 
   const scanGarminDevices = async () => {
@@ -904,6 +912,7 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
     try {
       const res = await api.listGarminDevices();
       setGarminDevices(res.devices);
+      setGarminUsbSupported(res.usb_supported !== false);
       setGarminLinks({
         connect: res.garmin_connect_courses_url,
         explore: res.garmin_explore_url,
@@ -938,7 +947,8 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
   };
 
   const handleDownloadAndOpenGarminWeb = async (target: 'connect' | 'explore') => {
-    await handleExportGpx();
+    const ok = await handleExportGpx();
+    if (!ok) return;
     const url = target === 'connect' ? garminLinks.connect : garminLinks.explore;
     const label = target === 'connect' ? 'Garmin Connect' : 'Garmin Explore';
     window.open(url, '_blank', 'noopener,noreferrer');
@@ -955,6 +965,7 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
     setState({ anchors: r.anchors, segments: r.segments });
     setHistory([]);
     setRedoStack([]);
+    setElevationProfile([]);
     setElevStats({ gain: r.elevation_gain_m, loss: r.elevation_loss_m });
     if (r.coordinates.length && mapRef.current) {
       const bounds = new maplibregl.LngLatBounds();
@@ -971,13 +982,7 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
       initialCenteredRef.current = true;
       mapRef.current?.flyTo({ center: [pos.lon, pos.lat], zoom: 13 });
     } catch (e) {
-      const rawMsg = (e as Error).message;
-      const errText =
-        rawMsg === 'GEOLOCATION_UNSUPPORTED'
-          ? t.common.geolocationUnsupported
-          : rawMsg === 'GEOLOCATION_FAILED'
-            ? t.common.geolocationFailed
-            : rawMsg;
+      const errText = formatGeolocationError((e as Error).message, t);
       setStatusMsg(fmt(t.planner.myLocationErr, { error: errText }));
     } finally {
       setGeoBusy(false);
@@ -1256,7 +1261,9 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
               <div className="map-overlay-panel" style={{ fontSize: 12 }}>
                 <span className="mono" style={{ fontWeight: 700 }}>{formatDistance(totalDistanceM, locale)}</span>
                 <span>·</span>
-                <span className="mono">+{elevStats.gain}m / -{elevStats.loss}m</span>
+                <span className="mono">
+                  +{elevStats.gain} {t.common.meterUnit} / -{elevStats.loss} {t.common.meterUnit}
+                </span>
                 <span>·</span>
                 <span className="mono">~{formatDuration(estimatedDurationSec, locale)}</span>
               </div>
@@ -1447,7 +1454,7 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
                   <div>
                     <div style={{ fontSize: 13, fontWeight: 600 }}>{r.name}</div>
                     <div className="mono" style={{ fontSize: 11.5, color: 'var(--muted)' }}>
-                      {formatDistance(r.distance_m, locale)} · +{r.elevation_gain_m}m
+                      {formatDistance(r.distance_m, locale)} · +{r.elevation_gain_m} {t.common.meterUnit}
                     </div>
                   </div>
                   <div style={{ display: 'flex', gap: 4 }} onClick={(e) => e.stopPropagation()}>
@@ -1590,6 +1597,8 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
                     </div>
                   ))}
                 </div>
+              ) : !garminUsbSupported ? (
+                <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>{t.planner.sendGarminDockerNoUsb}</div>
               ) : (
                 <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>{t.planner.sendGarminNoUsb}</div>
               )}

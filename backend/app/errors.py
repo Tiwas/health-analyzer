@@ -5,6 +5,29 @@ from typing import Any
 from fastapi import HTTPException
 
 
+class DomainError(Exception):
+    """Structured domain exception carrying an i18n error code, English fallback, and optional params."""
+
+    def __init__(self, code: str, message: str, status_code: int = 400, **params: Any) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status_code = status_code
+        self.params = params
+
+
+def structured_msg(
+    code: str,
+    message: str,
+    **params: Any,
+) -> dict[str, Any]:
+    """Build a structured i18n message/warning/error object with an English fallback."""
+    payload: dict[str, Any] = {"code": code, "message": message}
+    if params:
+        payload["params"] = params
+    return payload
+
+
 def api_error(
     status_code: int,
     code: str,
