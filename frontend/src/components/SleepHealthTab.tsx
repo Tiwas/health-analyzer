@@ -20,13 +20,46 @@ interface SleepHealthTabProps {
   correlations: CorrelationRow[];
 }
 
+type SleepStageKey = 'deep' | 'rem' | 'light' | 'awake';
+
+const STAGE_CODE_MAP: Record<string, SleepStageKey> = {
+  '0': 'deep',
+  '0.0': 'deep',
+  deep: 'deep',
+  '1': 'light',
+  '1.0': 'light',
+  light: 'light',
+  '2': 'rem',
+  '2.0': 'rem',
+  rem: 'rem',
+  '3': 'awake',
+  '3.0': 'awake',
+  awake: 'awake',
+};
+
+function resolveStageKey(raw: string): SleepStageKey {
+  const key = raw.trim().toLowerCase();
+  if (key in STAGE_CODE_MAP) return STAGE_CODE_MAP[key];
+  if (key.includes('deep')) return 'deep';
+  if (key.includes('light')) return 'light';
+  if (key.includes('rem')) return 'rem';
+  return 'awake';
+}
+
 export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabProps) {
   const { t, locale, fmt } = useI18n();
   const [selectedDate, setSelectedDate] = useState<string>(sleep[sleep.length - 1]?.date || '');
 
   const activeSleep = sleep.find((s) => s.date === selectedDate) || sleep[sleep.length - 1];
-  const activeHealth =
-    health.find((h) => h.date === (activeSleep?.date || selectedDate)) || health[health.length - 1];
+  const activeDate = activeSleep?.date || selectedDate;
+  const activeHealth = health.find((h) => h.date === activeDate);
+  const displayedHrv = activeSleep?.avg_hrv ?? activeHealth?.hrv_ms ?? null;
+  const hrvSourceLabel =
+    activeSleep?.avg_hrv != null
+      ? t.sleep.hrvSourceSleep
+      : activeHealth?.hrv_ms != null
+        ? t.sleep.hrvSourceDaily
+        : null;
 
   const activeTags = Array.from(
     new Set([...(activeHealth?.tags || []), ...(activeSleep?.tags || [])].filter(Boolean)),
@@ -40,53 +73,40 @@ export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabPr
       activeHealth.spo2_avg != null ||
       activeTags.length > 0);
 
-  // Normalize Garmin sleepLevels / Oura stages into displayable timeline segments
+  // Normalize Garmin / Oura sleep stage span objects into displayable timeline segments
   const normalizedStages = (() => {
     const raw = activeSleep?.stages;
     if (!Array.isArray(raw) || raw.length === 0) return [];
-    const out: { level: 'deep' | 'rem' | 'light' | 'awake'; weight: number }[] = [];
+    const out: { level: SleepStageKey; weight: number }[] = [];
     for (const item of raw) {
-      if (typeof item === 'string' || typeof item === 'number') {
-        const s = String(item).toLowerCase();
-        const level =
-          s === '0' || s === '1' || s.includes('deep')
-            ? 'deep'
-            : s === '2' || s.includes('light')
-              ? 'light'
-              : s === '3' || s.includes('rem')
-                ? 'rem'
-                : 'awake';
-        out.push({ level, weight: 1 });
-      } else if (item && typeof item === 'object') {
-        const rec = item as Record<string, unknown>;
-        const rawLv = String(rec.activityLevel ?? rec.stage ?? rec.level ?? rec.type ?? '').toLowerCase();
-        const level: 'deep' | 'rem' | 'light' | 'awake' =
-          rawLv === '0' || rawLv.includes('deep')
-            ? 'deep'
-            : rawLv === '1' || rawLv.includes('light')
-              ? 'light'
-              : rawLv === '2' || rawLv.includes('rem')
-                ? 'rem'
-                : 'awake';
-        let weight = Number(rec.duration_sec ?? rec.duration ?? 0);
-        if (!weight && rec.startGMT && rec.endGMT) {
-          const t0 = Date.parse(String(rec.startGMT));
-          const t1 = Date.parse(String(rec.endGMT));
-          if (Number.isFinite(t0) && Number.isFinite(t1) && t1 > t0) {
-            weight = (t1 - t0) / 1000;
-          }
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const rawLv = String(rec.activityLevel ?? rec.stage ?? rec.level ?? rec.type ?? '');
+      const level = resolveStageKey(rawLv);
+      let weight = Number(rec.duration_sec ?? rec.duration ?? 0);
+      if (!weight && rec.startGMT && rec.endGMT) {
+        const t0 = Date.parse(String(rec.startGMT));
+        const t1 = Date.parse(String(rec.endGMT));
+        if (Number.isFinite(t0) && Number.isFinite(t1) && t1 > t0) {
+          weight = (t1 - t0) / 1000;
         }
-        out.push({ level, weight: weight > 0 ? weight : 1 });
       }
+      out.push({ level, weight: weight > 0 ? weight : 1 });
     }
     return out;
   })();
   const stageTotalWeight = normalizedStages.reduce((acc, s) => acc + s.weight, 0);
-  const stageColors: Record<'deep' | 'rem' | 'light' | 'awake', string> = {
+  const stageColors: Record<SleepStageKey, string> = {
     deep: '#3b82f6',
     rem: '#a855f7',
     light: '#38bdf8',
     awake: '#f97316',
+  };
+  const stageLabels: Record<SleepStageKey, string> = {
+    deep: t.sleep.deepSleep,
+    rem: t.sleep.remSleep,
+    light: t.sleep.lightSleep,
+    awake: t.sleep.awakeTime,
   };
 
   const sleepStagesData = sleep.map((s) => ({
@@ -149,9 +169,12 @@ export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabPr
             </div>
           </div>
           <div className="kpi-card">
-            <div className="kpi-label">{t.sleep.overnightHrvHr}</div>
+            <div className="kpi-label">
+              {t.sleep.overnightHrvHr}
+              {hrvSourceLabel ? ` (${hrvSourceLabel})` : ''}
+            </div>
             <div className="kpi-value">
-              {activeSleep.avg_hrv ?? activeHealth?.hrv_ms ?? '–'} {t.common.msUnit}
+              {displayedHrv != null ? `${displayedHrv} ${t.common.msUnit}` : '–'}
             </div>
             <div className="kpi-sub">
               {t.sleep.avgHr}: {activeSleep.avg_hr ?? '–'} {t.common.bpmUnit} · {t.common.spo2Label}:{' '}
@@ -268,24 +291,16 @@ export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabPr
                   background: 'var(--surface-2)',
                 }}
               >
-                {normalizedStages.map((seg, i) => {
-                  const stageLabels: Record<string, string> = {
-                    deep: t.sleep.deepSleep,
-                    rem: t.sleep.remSleep,
-                    light: t.sleep.lightSleep,
-                    awake: t.sleep.awakeTime,
-                  };
-                  return (
-                    <div
-                      key={i}
-                      style={{
-                        width: `${(seg.weight / stageTotalWeight) * 100}%`,
-                        background: stageColors[seg.level],
-                      }}
-                      title={stageLabels[seg.level] || seg.level}
-                    />
-                  );
-                })}
+                {normalizedStages.map((seg, i) => (
+                  <div
+                    key={i}
+                    style={{
+                      width: `${(seg.weight / stageTotalWeight) * 100}%`,
+                      background: stageColors[seg.level],
+                    }}
+                    title={stageLabels[seg.level]}
+                  />
+                ))}
               </div>
             </div>
           )}

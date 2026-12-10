@@ -146,6 +146,8 @@ export const nb: TranslationDict = {
     light: 'Lett',
     awake: 'Våken',
     overnightHrvHr: 'Nattlig HRV & Puls',
+    hrvSourceSleep: 'søvn',
+    hrvSourceDaily: 'døgn',
     avgHr: 'Snittpuls',
     dailyHealth: 'Dagshelse (Body Battery / Skritt)',
     steps: 'Skritt',

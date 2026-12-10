@@ -11,6 +11,7 @@ from ..db import get_conn, replace_own_activity_tracks, upsert_parsed_activity
 from ..errors import DomainError, api_error, structured_msg
 from ..models import ApiKeyUpdateIn, DataModeUpdateIn, PrivacySettingsIn, SyncRequest
 from ..services.garmin_api import GarminPersonalApiService
+from ..services.privacy import load_privacy_settings
 from ..services.priority import detect_and_resolve_overlaps, get_source_priorities, save_source_priorities
 from ..services.sample_data import (
     auto_switch_personal_notice,
@@ -40,7 +41,7 @@ def get_status() -> dict[str, Any]:
     svc = GarminPersonalApiService()
     with get_conn() as conn:
         last_sync_row = conn.execute("SELECT value FROM app_settings WHERE key = 'last_sync_at'").fetchone()
-        priv_row = conn.execute("SELECT value FROM app_settings WHERE key = 'privacy_settings'").fetchone()
+        privacy = load_privacy_settings(conn)
         demo_active = has_demo_data(conn)
         data_mode = get_data_mode(conn)
         src_clause = "source = 'demo'" if data_mode == "demo" else "source != 'demo'"
@@ -49,7 +50,6 @@ def get_status() -> dict[str, Any]:
             f"SELECT COUNT(*) FROM activities WHERE device_type = 'alpha' AND {src_clause}"
         ).fetchone()[0]
 
-    privacy = json.loads(priv_row["value"]) if priv_row else {"enabled": False, "home_lat": None, "home_lon": None, "radius_m": 300.0}
     return {
         "garmin_api_configured": svc.is_configured(),
         "garmin_api_key_masked": _mask_key(svc.api_key),

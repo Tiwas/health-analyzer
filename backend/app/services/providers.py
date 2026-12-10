@@ -621,14 +621,15 @@ async def _sync_oura(client: httpx.AsyncClient, token: str, start_s: str, end_s:
                         activity_id=wid,
                     )
                 )
-            dur = 0.0
+            dur: float | None = None
             if st_raw and en:
                 try:
                     dur = max(0.0, (datetime.fromisoformat(en) - datetime.fromisoformat(st_raw)).total_seconds())
                 except ValueError:
                     pass
-            dist = float(w.get("distance") or 0.0)
-            avg_spd = dist / dur if dur > 0 else 0.0
+            raw_dist = w.get("distance")
+            dist: float | None = float(raw_dist) if raw_dist is not None else None
+            avg_spd: float | None = round(dist / dur, 3) if (dist is not None and dur is not None and dur > 0) else None
             upsert_activity(
                 conn,
                 external_id=wid,
@@ -642,7 +643,7 @@ async def _sync_oura(client: httpx.AsyncClient, token: str, start_s: str, end_s:
                 duration_sec=dur,
                 moving_duration_sec=dur,
                 distance_m=dist,
-                avg_speed_mps=round(avg_spd, 3),
+                avg_speed_mps=avg_spd,
                 calories=int(w["calories"]) if w.get("calories") else None,
                 has_gps=False,
                 raw_metadata=w,

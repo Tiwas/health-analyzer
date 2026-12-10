@@ -144,6 +144,8 @@ export const en = {
     light: 'Light',
     awake: 'Awake',
     overnightHrvHr: 'Overnight HRV & HR',
+    hrvSourceSleep: 'sleep',
+    hrvSourceDaily: 'daily',
     avgHr: 'Avg HR',
     dailyHealth: 'Daily health (Body Battery / Steps)',
     steps: 'Steps',

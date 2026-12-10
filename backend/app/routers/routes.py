@@ -31,6 +31,7 @@ from ..services.geo import (
 )
 from ..services.geocoding import geocode_query
 from ..services.gpx_export import export_route_to_gpx
+from ..services.privacy import load_privacy_settings
 from ..services.routing import route_segment_valhalla
 from ..services.sample_data import get_data_mode
 from ..uploads import parse_activity_file_async, read_upload_bytes
@@ -41,16 +42,12 @@ router = APIRouter(prefix="/api/routes", tags=["routes"])
 def _load_route_privacy_zone(
     fallback_lon_lat: list[tuple[float, float]] | None = None,
 ) -> tuple[list[tuple[float, float]], float]:
-    with get_conn() as conn:
-        row = conn.execute("SELECT value FROM app_settings WHERE key = 'privacy_settings'").fetchone()
-    if not row:
-        return [], 0.0
-    cfg = json.loads(row["value"])
+    cfg = load_privacy_settings()
     if not cfg.get("enabled"):
         return [], 0.0
     home_lat = cfg.get("home_lat")
     home_lon = cfg.get("home_lon")
-    radius_m = float(cfg.get("radius_m", 300.0))
+    radius_m = float(cfg["radius_m"])
     if radius_m <= 0:
         return [], 0.0
     if home_lat is not None and home_lon is not None:

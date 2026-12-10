@@ -62,8 +62,9 @@ def test_d2_d3_dockerfiles_dockerignore_and_requirements_hardening():
     assert "pytest" in req_dev
 
     compose = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+    compose_lines = [line.strip() for line in compose.splitlines()]
     assert "PUBLIC_API_BASE_URL=http://localhost:8000" in compose
-    assert "ALLOWED_HOSTS=localhost,127.0.0.1\n" in compose or "ALLOWED_HOSTS=localhost,127.0.0.1\r\n" in compose
+    assert any(line.endswith("ALLOWED_HOSTS=localhost,127.0.0.1") for line in compose_lines)
     assert "data-init:" in compose
     assert "chown -R ${APP_UID:-10001}:${APP_GID:-10001} /app/data" in compose
 

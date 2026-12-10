@@ -102,8 +102,8 @@ export function Layout({
           <div className="card" style={{ padding: '10px 12px', fontSize: 12 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
               <span style={{ color: 'var(--muted)' }}>{t.nav.dataSource}</span>
-              <span style={{ color: status?.has_demo_data ? '#fdba74' : '#86efac', fontWeight: 600 }}>
-                {status?.has_demo_data ? t.nav.demoData : t.nav.personalData}
+              <span style={{ color: status?.data_mode === 'demo' ? '#fdba74' : '#86efac', fontWeight: 600 }}>
+                {status?.data_mode === 'demo' ? t.nav.demoData : t.nav.personalData}
               </span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>

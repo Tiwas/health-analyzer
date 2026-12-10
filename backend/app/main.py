@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from . import config
 from .config import BASE_DIR, settings
 from .db import init_db
+from .errors import error_payload
 from .routers import activities, health, providers, routes, settings as settings_router
 from .services.sample_data import seed_demo_data_if_empty
 
@@ -102,12 +103,10 @@ async def dynamic_cors_and_security_middleware(request: Request, call_next):
         if origin is not None and not origin_allowed:
             return _apply_frame_headers(
                 JSONResponse(
-                    {
-                        "detail": {
-                            "code": "DISALLOWED_ORIGIN",
-                            "message": "Blocked mutating request from disallowed Origin.",
-                        }
-                    },
+                    error_payload(
+                        "DISALLOWED_ORIGIN",
+                        "Blocked mutating request from disallowed Origin.",
+                    ),
                     status_code=403,
                 )
             )
@@ -121,13 +120,11 @@ async def dynamic_cors_and_security_middleware(request: Request, call_next):
             if int(content_len_raw) > hard_limit:
                 return _apply_frame_headers(
                     JSONResponse(
-                        {
-                            "detail": {
-                                "code": "FILE_TOO_LARGE",
-                                "message": f"File exceeds maximum allowed size ({max_upload_mb} MB).",
-                                "params": {"max_mb": max_upload_mb},
-                            }
-                        },
+                        error_payload(
+                            "FILE_TOO_LARGE",
+                            f"File exceeds maximum allowed size ({max_upload_mb} MB).",
+                            max_mb=max_upload_mb,
+                        ),
                         status_code=413,
                     )
                 )

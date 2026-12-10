@@ -844,7 +844,7 @@ export function RouteViewer3D({
         idx,
         distKm: Number((p.dist_m / 1000).toFixed(2)),
         eleRaw: p.ele_raw,
-        eleCorr: p.ele_corrected ?? p.ele_raw,
+        eleCorr: p.ele_corrected,
         speedKmh: p.speed_mps != null ? Number((p.speed_mps * 3.6).toFixed(1)) : null,
         hr: p.hr,
       });

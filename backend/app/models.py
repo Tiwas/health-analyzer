@@ -3,6 +3,8 @@ from __future__ import annotations
 from typing import Any, Literal
 from pydantic import BaseModel, Field, conlist
 
+from .services.privacy import DEFAULT_PRIVACY_RADIUS_M
+
 SourceId = Literal[
     "oura",
     "garmin_api",
@@ -60,15 +62,15 @@ class ActivitySummary(BaseModel):
     name: str
     activity_type: str
     start_time: str
-    duration_sec: float
-    moving_duration_sec: float
-    distance_m: float
-    elevation_gain_m: float
-    elevation_loss_m: float
+    duration_sec: float | None = None
+    moving_duration_sec: float | None = None
+    distance_m: float | None = None
+    elevation_gain_m: float | None = None
+    elevation_loss_m: float | None = None
     corrected_gain_m: float | None = None
     corrected_loss_m: float | None = None
-    avg_speed_mps: float
-    max_speed_mps: float
+    avg_speed_mps: float | None = None
+    max_speed_mps: float | None = None
     avg_hr: int | None = None
     max_hr: int | None = None
     calories: int | None = None
@@ -161,7 +163,7 @@ class PrivacySettingsIn(BaseModel):
     enabled: bool = False
     home_lat: float | None = None
     home_lon: float | None = None
-    radius_m: float = 300.0
+    radius_m: float = DEFAULT_PRIVACY_RADIUS_M
 
 
 class ApiKeyUpdateIn(BaseModel):

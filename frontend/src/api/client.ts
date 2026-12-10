@@ -1,4 +1,4 @@
-import { interpolate, LOCALES, type LocaleCode, type StructuredMessage } from '../i18n';
+import { formatStructuredMessage, LOCALES, type LocaleCode, type StructuredMessage } from '../i18n';
 import type {
   ActivityDetail,
   ActivitySummary,
@@ -19,12 +19,7 @@ function resolveActiveLocale(): LocaleCode {
 
 function formatApiErrorDetail(detail: unknown, status: number): string {
   if (detail && typeof detail === 'object' && 'code' in detail) {
-    const errObj = detail as { code: string; params?: Record<string, string | number>; message?: string };
-    const dict = LOCALES[resolveActiveLocale()].dict.errors as Record<string, string>;
-    const tpl = dict[errObj.code];
-    if (tpl) return interpolate(tpl, errObj.params);
-    if (errObj.message) return errObj.message;
-    return errObj.code;
+    return formatStructuredMessage(detail as StructuredMessage, resolveActiveLocale());
   }
   if (typeof detail === 'string' && detail.trim()) return detail;
   return `HTTP ${status}`;
