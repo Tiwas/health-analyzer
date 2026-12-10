@@ -421,6 +421,9 @@ export function RouteViewer3D({
   // Always fetches with the *current* privacy mode, and applies the result only if it is still the newest
   // request and neither the selected activity nor the privacy mode changed while it was in flight.
   const loadDetail = async (id: number) => {
+    // An activity that is no longer selected (e.g. a correction finishing after the user switched) must not
+    // take a sequence number, or it would invalidate the pending load of the newly selected activity.
+    if (activeIdRef.current !== id) return;
     const reqSeq = ++detailReqSeqRef.current;
     const mode = privacyModeRef.current;
     const isCurrent = () =>
