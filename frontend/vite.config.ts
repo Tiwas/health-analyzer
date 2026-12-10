@@ -90,6 +90,7 @@ function delay(ms: number): Promise<void> {
 async function resolveBackendTarget(rootDir: string, env: Record<string, string>): Promise<string> {
   if (env.VITE_API_PROXY) return env.VITE_API_PROXY;
   if (process.env.VITE_API_PROXY) return process.env.VITE_API_PROXY;
+  const fallbackPort = Number(env.BACKEND_PORT || process.env.BACKEND_PORT || 8000);
   const portFile = path.resolve(rootDir, 'data', '.backend_port');
   if (fs.existsSync(portFile)) {
     const portStr = fs.readFileSync(portFile, 'utf8').trim();
@@ -100,7 +101,7 @@ async function resolveBackendTarget(rootDir: string, env: Record<string, string>
           return `http://127.0.0.1:${candidatePort}`;
         }
         // If .backend_port was just written, the backend may still be initializing its DB before listening.
-        // Wait briefly for the advertised port before deciding whether the file is stale.
+        // Wait briefly for the advertised port, and always prefer a fresh port file over the fallback port.
         let ageMs = Infinity;
         try {
           ageMs = Date.now() - fs.statSync(portFile).mtimeMs;
@@ -114,15 +115,12 @@ async function resolveBackendTarget(rootDir: string, env: Record<string, string>
               return `http://127.0.0.1:${candidatePort}`;
             }
           }
-          // Still starting: only fall back to 8000 if 8000 is actually listening
-          if (!(await isPortOpen('127.0.0.1', 8000))) {
-            return `http://127.0.0.1:${candidatePort}`;
-          }
+          return `http://127.0.0.1:${candidatePort}`;
         }
       }
     }
   }
-  return 'http://127.0.0.1:8000';
+  return `http://127.0.0.1:${fallbackPort}`;
 }
 
 export default defineConfig(async ({ mode }) => {

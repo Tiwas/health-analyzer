@@ -16,6 +16,7 @@ from ..db import get_conn, replace_own_activity_tracks, upsert_activity
 from ..errors import structured_msg
 from .parsers import parse_fit_bytes
 from .priority import detect_and_resolve_overlaps, normalize_utc_iso
+from .sample_data import auto_switch_personal_notice, ensure_personal_mode_on_write
 
 logger = logging.getLogger(__name__)
 
@@ -344,6 +345,13 @@ class GarminPersonalApiService:
                     (datetime.now(timezone.utc).isoformat(),),
                 )
                 detect_and_resolve_overlaps(conn)
+                if (
+                    summary["activities_synced"] > 0
+                    or summary["health_days_synced"] > 0
+                    or summary["sleep_days_synced"] > 0
+                ):
+                    if ensure_personal_mode_on_write(conn):
+                        summary["warnings"].append(auto_switch_personal_notice())
         return summary
 
     @staticmethod
@@ -372,8 +380,8 @@ class GarminPersonalApiService:
                 continue
             row = ensure_day(str(d_str)[:10])
             if kind == "steps":
-                row["steps"] = entry.get("totalSteps", row.get("steps", 0))
-                row["step_goal"] = entry.get("stepGoal", 10000)
+                row["steps"] = entry.get("totalSteps", row.get("steps"))
+                row["step_goal"] = entry.get("stepGoal", row.get("step_goal"))
             elif kind == "stress":
                 row["stress_avg"] = entry.get("overallStressLevel") or entry.get("avgStressLevel")
                 row["stress_max"] = entry.get("maxStressLevel")
@@ -416,8 +424,8 @@ class GarminPersonalApiService:
                 steps_val = steps_obj.get("value") if steps_obj else (steps_raw if isinstance(steps_raw, (int, float)) else None)
                 step_goal_val = steps_obj.get("goal") if steps_obj else None
 
-                row["steps"] = steps_val if steps_val is not None else entry.get("totalSteps", row.get("steps", 0))
-                row["step_goal"] = step_goal_val if step_goal_val is not None else entry.get("dailyStepGoal", row.get("step_goal", 10000))
+                row["steps"] = steps_val if steps_val is not None else entry.get("totalSteps", row.get("steps"))
+                row["step_goal"] = step_goal_val if step_goal_val is not None else entry.get("dailyStepGoal", row.get("step_goal"))
                 row["resting_hr"] = hr_obj.get("restingValue", entry.get("restingHeartRate", row.get("resting_hr")))
                 row["min_hr"] = hr_obj.get("minValue", entry.get("minHeartRate", row.get("min_hr")))
                 row["max_hr"] = hr_obj.get("maxValue", entry.get("maxHeartRate", row.get("max_hr")))
@@ -470,8 +478,8 @@ class GarminPersonalApiService:
             (
                 d_str,
                 row.get("source", "garmin_api"),
-                row.get("steps", 0),
-                row.get("step_goal", 10000),
+                row.get("steps"),
+                row.get("step_goal"),
                 row.get("resting_hr"),
                 row.get("min_hr"),
                 row.get("max_hr"),

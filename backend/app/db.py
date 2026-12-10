@@ -366,6 +366,86 @@ def _migrate_existing_tables(conn: sqlite3.Connection) -> None:
     # 6. E4: Normalize existing activity start_time values to UTC ISO-8601 (+00:00)
     _migrate_activity_timestamps_to_utc(conn)
 
+    # 7. A5: Remove legacy DEFAULT 0 / DEFAULT 10000 on daily_health and clear fabricated step_goal
+    _migrate_daily_health_step_goal(conn)
+
+
+def _migrate_daily_health_step_goal(conn: sqlite3.Connection) -> None:
+    done = conn.execute(
+        "SELECT value FROM app_settings WHERE key = 'migration_step_goal_null_v1'"
+    ).fetchone()
+    if done and done["value"] == "1":
+        return
+
+    info = conn.execute("PRAGMA table_info(daily_health)").fetchall()
+    needs_rebuild = any(
+        r["name"] in ("steps", "step_goal") and r["dflt_value"] is not None
+        for r in info
+    )
+    if needs_rebuild:
+        target_cols = [
+            "date", "source", "steps", "step_goal", "resting_hr", "min_hr", "max_hr",
+            "hrv_ms", "hrv_status", "body_battery_high", "body_battery_low",
+            "body_battery_charged", "body_battery_drained", "stress_avg", "stress_max",
+            "spo2_avg", "respiration_avg", "calories_active", "calories_total",
+            "hydration_ml", "weight_kg", "body_fat_pct", "muscle_mass_kg", "bmi",
+            "bp_systolic", "bp_diastolic", "temp_deviation_c", "readiness_score",
+            "resilience_level", "vascular_age", "vo2_max", "fitness_age", "tags_json",
+        ]
+        existing_cols = {r["name"] for r in info}
+        copy_cols = [c for c in target_cols if c in existing_cols]
+        cols_csv = ", ".join(copy_cols)
+        conn.execute(
+            """
+            CREATE TABLE daily_health_v3 (
+                date TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'garmin_api',
+                steps INTEGER,
+                step_goal INTEGER,
+                resting_hr INTEGER,
+                min_hr INTEGER,
+                max_hr INTEGER,
+                hrv_ms REAL,
+                hrv_status TEXT,
+                body_battery_high INTEGER,
+                body_battery_low INTEGER,
+                body_battery_charged INTEGER,
+                body_battery_drained INTEGER,
+                stress_avg INTEGER,
+                stress_max INTEGER,
+                spo2_avg REAL,
+                respiration_avg REAL,
+                calories_active INTEGER,
+                calories_total INTEGER,
+                hydration_ml INTEGER,
+                weight_kg REAL,
+                body_fat_pct REAL,
+                muscle_mass_kg REAL,
+                bmi REAL,
+                bp_systolic INTEGER,
+                bp_diastolic INTEGER,
+                temp_deviation_c REAL,
+                readiness_score INTEGER,
+                resilience_level TEXT,
+                vascular_age INTEGER,
+                vo2_max REAL,
+                fitness_age INTEGER,
+                tags_json TEXT DEFAULT '[]',
+                PRIMARY KEY (date, source)
+            );
+            """
+        )
+        conn.execute(f"INSERT INTO daily_health_v3 ({cols_csv}) SELECT {cols_csv} FROM daily_health;")
+        conn.execute("DROP TABLE daily_health;")
+        conn.execute("ALTER TABLE daily_health_v3 RENAME TO daily_health;")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_daily_health_date ON daily_health(date DESC);")
+
+    conn.execute("UPDATE daily_health SET step_goal = NULL WHERE source IN ('oura', 'intervals', 'withings')")
+    conn.execute(
+        "INSERT INTO app_settings(key, value) VALUES ('migration_step_goal_null_v1', '1') "
+        "ON CONFLICT(key) DO UPDATE SET value = '1'"
+    )
+
 
 def _migrate_demo_routes(conn: sqlite3.Connection) -> None:
     done = conn.execute(
@@ -478,11 +558,12 @@ def upsert_activity(
     preserve_name_on_update: bool = False,
     preserve_device_on_update: bool = False,
     reset_corrections_on_update: bool = False,
+    allow_file_source_update: bool = False,
 ) -> int:
     """Insert or update an activity row cleanly without losing merged tracks or manual edits."""
     existing = (
         conn.execute(
-            "SELECT id, name, device_name, device_type, raw_metadata_json FROM activities WHERE external_id = ?",
+            "SELECT id, source, name, device_name, device_type, raw_metadata_json FROM activities WHERE external_id = ?",
             (external_id,),
         ).fetchone()
         if external_id
@@ -497,6 +578,11 @@ def upsert_activity(
             conn.execute("SELECT 1 FROM activity_tracks WHERE activity_id = ? LIMIT 1", (act_id,)).fetchone()
         )
         gps_int = 1 if (has_gps or has_retained) else 0
+        eff_source = (
+            source
+            if (allow_file_source_update and existing["source"] in ("alpha_gpx", "manual_upload"))
+            else existing["source"]
+        )
         eff_name = existing["name"] if preserve_name_on_update else name
         eff_device_name = (existing["device_name"] or device_name) if preserve_device_on_update else device_name
         eff_device_type = (existing["device_type"] or device_type) if preserve_device_on_update else device_type
@@ -505,6 +591,7 @@ def upsert_activity(
             conn.execute(
                 """
                 UPDATE activities SET
+                    source = ?,
                     device_name = COALESCE(NULLIF(?, ''), device_name),
                     device_type = ?, name = ?, activity_type = ?,
                     start_time = ?, start_time_estimated = ?, duration_sec = ?, moving_duration_sec = ?,
@@ -523,6 +610,7 @@ def upsert_activity(
                 WHERE id = ?
                 """,
                 (
+                    eff_source,
                     eff_device_name,
                     eff_device_type,
                     eff_name,
@@ -552,6 +640,7 @@ def upsert_activity(
             conn.execute(
                 """
                 UPDATE activities SET
+                    source = ?,
                     device_name = COALESCE(NULLIF(?, ''), device_name),
                     device_type = ?, name = ?, activity_type = ?,
                     start_time = ?, start_time_estimated = ?, duration_sec = ?, moving_duration_sec = ?,
@@ -567,6 +656,7 @@ def upsert_activity(
                 WHERE id = ?
                 """,
                 (
+                    eff_source,
                     eff_device_name,
                     eff_device_type,
                     eff_name,
@@ -678,6 +768,7 @@ def upsert_parsed_activity(
         raw_metadata=parsed.get("raw_metadata", {}),
         preserve_name_on_update=preserve_name_on_update,
         reset_corrections_on_update=reset_corrections_on_update,
+        allow_file_source_update=True,
     )
 
 

@@ -233,12 +233,18 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
     mode: SegmentMode,
     controlPoint: [number, number] | null = null,
     existingId?: string,
+    routeAnchors?: RouteAnchor[],
   ): Promise<RouteSegment> => {
     const p0: [number, number] = [fromAnchor.lon, fromAnchor.lat];
     const p1: [number, number] = [toAnchor.lon, toAnchor.lat];
 
     if (mode === 'trail' || mode === 'bicycle' || mode === 'road') {
-      const res = await api.snapSegment([p0, p1], mode);
+      const boundsSource = routeAnchors && routeAnchors.length >= 2 ? routeAnchors : stateRef.current.anchors;
+      const firstAnc = boundsSource[0] ?? fromAnchor;
+      const lastAnc = boundsSource[boundsSource.length - 1] ?? toAnchor;
+      const routeStart: [number, number] = [firstAnc.lon, firstAnc.lat];
+      const routeEnd: [number, number] = [lastAnc.lon, lastAnc.lat];
+      const res = await api.snapSegment([p0, p1], mode, routeStart, routeEnd);
       return {
         id: existingId || uid('seg'),
         from_anchor_id: fromAnchor.id,
@@ -300,7 +306,7 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
           prevSeg?.mode === 'curve' ? 'freehand' : prevSeg?.mode || 'freehand';
         setBusy(true);
         try {
-          const bridgeSeg = await buildSegmentBetween(prevAnc, nextAnc, bridgeMode);
+          const bridgeSeg = await buildSegmentBetween(prevAnc, nextAnc, bridgeMode, null, undefined, nextAnchors);
           nextSegments = [
             ...cur.segments.slice(0, idx - 1),
             bridgeSeg,
@@ -336,7 +342,7 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
     const prevAnchor = cur.anchors[cur.anchors.length - 1];
     setBusy(true);
     try {
-      const seg = await buildSegmentBetween(prevAnchor, newAnchor, activeMode);
+      const seg = await buildSegmentBetween(prevAnchor, newAnchor, activeMode, null, undefined, [...cur.anchors, newAnchor]);
       commitState({
         anchors: [...cur.anchors, newAnchor],
         segments: [...cur.segments, seg],
@@ -655,7 +661,7 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
               if (seg.from_anchor_id !== anc.id && seg.to_anchor_id !== anc.id) return seg;
               const aFrom = nextAnchors.find((x) => x.id === seg.from_anchor_id)!;
               const aTo = nextAnchors.find((x) => x.id === seg.to_anchor_id)!;
-              return buildSegmentBetween(aFrom, aTo, seg.mode, seg.control_point, seg.id);
+              return buildSegmentBetween(aFrom, aTo, seg.mode, seg.control_point, seg.id, nextAnchors);
             }),
           );
           commitState({ anchors: nextAnchors, segments: nextSegments });
@@ -823,6 +829,8 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
             revAnchors[i + 1],
             mode,
             origSeg?.control_point || null,
+            undefined,
+            revAnchors,
           ),
         );
       }

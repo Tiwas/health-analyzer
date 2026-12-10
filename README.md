@@ -95,7 +95,7 @@ cp .env.example .env
 docker compose up --build
 ```
 
-Both ports (`8000` and `5173`) are published on `127.0.0.1` only. The API has no authentication, so do not change the bindings to `0.0.0.0` unless the machine is on a network you fully trust. The `data-init` service automatically prepares `./data` ownership for the non-root `appuser` (`10001:10001`) before starting the backend; if you run the backend container standalone with a host bind mount, ensure the mounted data directory is writable by UID/GID `10001`.
+Both ports (`8000` and `5173`) are published on `127.0.0.1` only. The API has no authentication, so do not change the bindings to `0.0.0.0` unless the machine is on a network you fully trust. The `data-init` service automatically prepares `./data` ownership using `APP_UID`/`APP_GID` (default `10001:10001`) before starting the backend. On Linux and macOS, if you also run the app locally outside Docker, set `APP_UID=$(id -u)` and `APP_GID=$(id -g)` in `.env` so `./data` remains readable and writable by your host user (on Windows with Docker Desktop this has no effect). If you run the backend container standalone with a host bind mount, ensure the mounted data directory is writable by the configured UID/GID.
 
 ---
 
@@ -142,6 +142,7 @@ All configuration options in [`.env.example`](.env.example):
 | `MAX_XML_MB` | `50` | Maximum XML document size (`.GPX`, `.KML`, `.TCX`) in MB |
 | `MAX_XML_ELEMENTS` | `2000000` | Maximum number of XML elements parsed per file |
 | `ENABLE_API_DOCS` | `false` | Set `true` to enable `/docs`, `/redoc`, and `/openapi.json` |
+| `APP_UID` / `APP_GID` | `10001` | UID/GID used by Docker Compose (`data-init` and `backend`); on Linux/macOS set to `id -u` / `id -g` if also running locally |
 
 ---
 

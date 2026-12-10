@@ -140,6 +140,8 @@ class PlannedRouteOut(PlannedRouteIn):
 class SnapSegmentRequest(BaseModel):
     points: list[tuple[float, float]]  # [(lon, lat), ...]
     mode: Literal["trail", "bicycle", "road"] = "trail"
+    route_start: tuple[float, float] | None = None  # (lon, lat) of overall route start
+    route_end: tuple[float, float] | None = None  # (lon, lat) of overall route end
 
 
 class ElevationProfileRequest(BaseModel):
@@ -166,3 +168,7 @@ class PrivacySettingsIn(BaseModel):
 class ApiKeyUpdateIn(BaseModel):
     api_key: str
     clear_demo: bool = True
+
+
+class DataModeUpdateIn(BaseModel):
+    mode: Literal["demo", "personal"]

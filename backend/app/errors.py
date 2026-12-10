@@ -16,6 +16,22 @@ class DomainError(Exception):
         self.params = params
 
 
+class OAuthCallbackError(DomainError):
+    """OAuth callback failure carrying the validated frontend origin for localized error redirects."""
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        frontend_origin: str = "",
+        status_code: int = 400,
+        **params: Any,
+    ) -> None:
+        super().__init__(code, message, status_code=status_code, **params)
+        self.frontend_origin = frontend_origin
+
+
 def structured_msg(
     code: str,
     message: str,

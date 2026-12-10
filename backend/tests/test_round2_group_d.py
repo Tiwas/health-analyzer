@@ -65,7 +65,7 @@ def test_d2_d3_dockerfiles_dockerignore_and_requirements_hardening():
     assert "PUBLIC_API_BASE_URL=http://localhost:8000" in compose
     assert "ALLOWED_HOSTS=localhost,127.0.0.1\n" in compose or "ALLOWED_HOSTS=localhost,127.0.0.1\r\n" in compose
     assert "data-init:" in compose
-    assert "chown -R 10001:10001 /app/data" in compose
+    assert "chown -R ${APP_UID:-10001}:${APP_GID:-10001} /app/data" in compose
 
 
 def test_d4_run_cleanup_removes_backend_port_file(tmp_path: Path):

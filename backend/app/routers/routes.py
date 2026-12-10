@@ -17,6 +17,7 @@ from ..services.elevation import fetch_elevations_for_coords
 from ..services.garmin_device import (
     GARMIN_CONNECT_COURSES_URL,
     GARMIN_EXPLORE_URL,
+    build_gpx_content_disposition,
     discover_garmin_usb_devices,
     is_running_in_docker,
     write_gpx_to_garmin_device,
@@ -31,12 +32,15 @@ from ..services.geo import (
 from ..services.geocoding import geocode_query
 from ..services.gpx_export import export_route_to_gpx
 from ..services.routing import route_segment_valhalla
+from ..services.sample_data import get_data_mode
 from ..uploads import parse_activity_file_async, read_upload_bytes
 
 router = APIRouter(prefix="/api/routes", tags=["routes"])
 
 
-def _load_route_privacy_zone() -> tuple[list[tuple[float, float]], float]:
+def _load_route_privacy_zone(
+    fallback_lon_lat: list[tuple[float, float]] | None = None,
+) -> tuple[list[tuple[float, float]], float]:
     with get_conn() as conn:
         row = conn.execute("SELECT value FROM app_settings WHERE key = 'privacy_settings'").fetchone()
     if not row:
@@ -47,9 +51,14 @@ def _load_route_privacy_zone() -> tuple[list[tuple[float, float]], float]:
     home_lat = cfg.get("home_lat")
     home_lon = cfg.get("home_lon")
     radius_m = float(cfg.get("radius_m", 300.0))
-    if home_lat is None or home_lon is None or radius_m <= 0:
+    if radius_m <= 0:
         return [], 0.0
-    return privacy_anchors([], home_lat, home_lon), radius_m
+    if home_lat is not None and home_lon is not None:
+        return privacy_anchors([], home_lat, home_lon), radius_m
+    if fallback_lon_lat:
+        pts = [{"lat": float(lat), "lon": float(lon)} for lon, lat in fallback_lon_lat]
+        return privacy_anchors(pts, None, None), radius_m
+    return [], 0.0
 
 
 @router.get("/geocode")
@@ -95,7 +104,9 @@ async def send_route_to_garmin(req: SendToGarminRequest) -> dict[str, Any]:
 @router.get("")
 def list_planned_routes() -> list[dict[str, Any]]:
     with get_conn() as conn:
-        rows = conn.execute("SELECT * FROM planned_routes ORDER BY updated_at DESC").fetchall()
+        mode = get_data_mode(conn)
+        where = "WHERE COALESCE(is_demo, 0) = 1" if mode == "demo" else "WHERE COALESCE(is_demo, 0) = 0"
+        rows = conn.execute(f"SELECT * FROM planned_routes {where} ORDER BY updated_at DESC").fetchall()
     out = []
     for r in rows:
         out.append({
@@ -191,7 +202,14 @@ def delete_planned_route(route_id: int) -> dict[str, bool]:
 
 @router.post("/snap-segment")
 async def snap_segment(req: SnapSegmentRequest) -> dict[str, Any]:
-    anchors, radius_m = _load_route_privacy_zone()
+    fallback_bounds: list[tuple[float, float]] = []
+    if req.route_start is not None:
+        fallback_bounds.append((float(req.route_start[0]), float(req.route_start[1])))
+    if req.route_end is not None:
+        fallback_bounds.append((float(req.route_end[0]), float(req.route_end[1])))
+    if not fallback_bounds and req.points:
+        fallback_bounds = [(float(req.points[0][0]), float(req.points[0][1])), (float(req.points[-1][0]), float(req.points[-1][1]))]
+    anchors, radius_m = _load_route_privacy_zone(fallback_lon_lat=fallback_bounds)
     if anchors and radius_m > 0 and req.points:
         in_flags = [
             is_point_in_privacy_zone(float(p[1]), float(p[0]), anchors, radius_m)
@@ -247,7 +265,7 @@ async def get_elevation_profile(req: ElevationProfileRequest) -> dict[str, Any]:
         return {"coordinates": req.coordinates, "profile": [], "distance_m": 0.0, "elevation_gain_m": 0.0, "elevation_loss_m": 0.0}
 
     lon_lat = [(float(c[0]), float(c[1])) for c in req.coordinates]
-    anchors, radius_m = _load_route_privacy_zone()
+    anchors, radius_m = _load_route_privacy_zone(fallback_lon_lat=lon_lat)
     skip_indices = (
         {
             i
@@ -438,11 +456,10 @@ def export_saved_route_gpx(route_id: int) -> Response:
         anchors=json.loads(row["anchors_json"]),
         description=row["description"] or "",
     )
-    safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in row["name"]).strip("_") or "route"
     return Response(
         content=xml,
         media_type="application/gpx+xml",
-        headers={"Content-Disposition": f'attachment; filename="{safe_name}.gpx"'},
+        headers={"Content-Disposition": build_gpx_content_disposition(row["name"])},
     )
 
 
@@ -454,9 +471,8 @@ def export_preview_gpx(route: PlannedRouteIn) -> Response:
         anchors=[a.model_dump() for a in route.anchors],
         description=route.description or "",
     )
-    safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in (route.name or "rute")).strip("_") or "rute"
     return Response(
         content=xml,
         media_type="application/gpx+xml",
-        headers={"Content-Disposition": f'attachment; filename="{safe_name}.gpx"'},
+        headers={"Content-Disposition": build_gpx_content_disposition(route.name or "route")},
     )

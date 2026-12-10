@@ -9,7 +9,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
 from .. import config
-from ..errors import DomainError, api_error
+from ..errors import DomainError, OAuthCallbackError, api_error
 from ..services.providers import (
     OAUTH_PROVIDERS,
     build_authorize_url,
@@ -127,6 +127,8 @@ async def oauth_callback(
         )
     try:
         frontend_origin = await exchange_oauth_code(provider, code=code, state=state)
+    except OAuthCallbackError as exc:
+        return _oauth_error_response(exc.frontend_origin, provider, exc.code, exc.message)
     except DomainError as exc:
         return HTMLResponse(
             f"<h3>Could not complete sign-in for {safe_provider}: {escape(exc.message)}</h3>",

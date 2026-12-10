@@ -221,10 +221,23 @@ export const api = {
     >;
   },
 
-  snapSegment: (points: [number, number][], mode: 'trail' | 'bicycle' | 'road') =>
+  snapSegment: (
+    points: [number, number][],
+    mode: 'trail' | 'bicycle' | 'road',
+    route_start?: [number, number],
+    route_end?: [number, number],
+  ) =>
     request<{ coordinates: number[][]; distance_m: number; snapped: boolean; message: StructuredMessage }>(
       '/api/routes/snap-segment',
-      { method: 'POST', body: JSON.stringify({ points, mode }) },
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          points,
+          mode,
+          ...(route_start ? { route_start } : {}),
+          ...(route_end ? { route_end } : {}),
+        }),
+      },
     ),
 
   geocode: (q: string) =>
@@ -276,6 +289,11 @@ export const api = {
     request<SystemStatus['privacy_settings']>('/api/settings/privacy', {
       method: 'POST',
       body: JSON.stringify(cfg),
+    }),
+  setDataMode: (mode: 'demo' | 'personal') =>
+    request<{ data_mode: 'demo' | 'personal'; has_demo_data: boolean }>('/api/settings/data-mode', {
+      method: 'PUT',
+      body: JSON.stringify({ mode }),
     }),
   resetDemo: () => request<{ seeded: boolean }>('/api/settings/reset-demo', { method: 'POST' }),
   clearDemo: () => request<Record<string, number>>('/api/settings/clear-demo', { method: 'POST' }),

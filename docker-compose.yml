@@ -1,13 +1,14 @@
 services:
   data-init:
     image: alpine:3.21
-    command: ["sh", "-c", "mkdir -p /app/data/alpha_imports && chown -R 10001:10001 /app/data"]
+    command: ["sh", "-c", "mkdir -p /app/data/alpha_imports && chown -R ${APP_UID:-10001}:${APP_GID:-10001} /app/data"]
     volumes:
       - ./data:/app/data
     restart: "no"
 
   backend:
     build: ./backend
+    user: "${APP_UID:-10001}:${APP_GID:-10001}"
     depends_on:
       data-init:
         condition: service_completed_successfully

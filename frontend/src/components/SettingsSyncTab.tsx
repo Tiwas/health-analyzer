@@ -353,6 +353,13 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
     }
   };
 
+  const handleSetDataMode = (mode: 'demo' | 'personal') =>
+    runAction(async () => {
+      await api.setDataMode(mode);
+      await onRefreshAll();
+      return mode === 'demo' ? t.settings.modeSwitchedDemo : t.settings.modeSwitchedPersonal;
+    });
+
   const handleClearDemo = () =>
     runAction(async () => {
       await api.clearDemo();
@@ -465,18 +472,38 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
             <Database size={15} />
           </div>
           <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)' }}>
-            {status?.has_demo_data ? t.settings.dataModeDemoDesc : t.settings.dataModePersonalDesc}
+            {status?.data_mode === 'demo'
+              ? t.settings.dataModeDemoDesc
+              : status?.has_demo_data
+                ? t.settings.dataModeHiddenDemoDesc
+                : t.settings.dataModePersonalDesc}
           </p>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
             <button
-              className={`btn ${!status?.has_demo_data ? 'btn-active' : ''}`}
+              className={`btn ${status?.data_mode === 'personal' ? 'btn-active' : ''}`}
+              disabled={busy || status?.data_mode === 'personal'}
+              onClick={() => handleSetDataMode('personal')}
+            >
+              {t.settings.switchPersonalBtn}
+            </button>
+            <button
+              className={`btn ${status?.data_mode === 'demo' ? 'btn-active' : ''}`}
+              disabled={busy || status?.data_mode === 'demo'}
+              onClick={() => handleSetDataMode('demo')}
+            >
+              {t.settings.switchDemoBtn}
+            </button>
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            <button
+              className="btn btn-sm"
               disabled={busy || !status?.has_demo_data}
               onClick={handleClearDemo}
             >
               <Trash2 size={14} /> {t.settings.useOwnDataBtn}
             </button>
             <button
-              className={`btn ${status?.has_demo_data ? 'btn-active' : ''}`}
+              className="btn btn-sm"
               disabled={busy}
               onClick={handleResetDemo}
             >

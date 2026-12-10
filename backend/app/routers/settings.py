@@ -9,10 +9,18 @@ from starlette.concurrency import run_in_threadpool
 from .. import config
 from ..db import get_conn, replace_own_activity_tracks, upsert_parsed_activity
 from ..errors import DomainError, api_error, structured_msg
-from ..models import ApiKeyUpdateIn, PrivacySettingsIn, SyncRequest
+from ..models import ApiKeyUpdateIn, DataModeUpdateIn, PrivacySettingsIn, SyncRequest
 from ..services.garmin_api import GarminPersonalApiService
 from ..services.priority import detect_and_resolve_overlaps, get_source_priorities, save_source_priorities
-from ..services.sample_data import clear_demo_data, get_data_mode, has_demo_data, seed_demo_data_if_empty
+from ..services.sample_data import (
+    auto_switch_personal_notice,
+    clear_demo_data,
+    ensure_personal_mode_on_write,
+    get_data_mode,
+    has_demo_data,
+    seed_demo_data_if_empty,
+    set_data_mode,
+)
 from ..uploads import parse_activity_path_async
 from .providers import _get_sync_lock
 
@@ -169,6 +177,8 @@ async def scan_alpha_folder(force: bool = False) -> dict[str, Any]:
     if imported:
         with get_conn() as conn:
             detect_and_resolve_overlaps(conn)
+            if ensure_personal_mode_on_write(conn):
+                warnings.append(auto_switch_personal_notice())
 
     return {"folder": str(alpha_dir), "imported": imported, "skipped": skipped, "errors": errors, "warnings": warnings}
 
@@ -183,6 +193,11 @@ def update_privacy_settings(cfg: PrivacySettingsIn) -> dict[str, Any]:
             (json.dumps(payload),),
         )
     return payload
+
+
+@router.put("/data-mode")
+def update_data_mode(body: DataModeUpdateIn) -> dict[str, Any]:
+    return set_data_mode(body.mode)
 
 
 @router.post("/reset-demo")

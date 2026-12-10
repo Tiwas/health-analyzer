@@ -17,14 +17,16 @@ from ..services.elevation import correct_track_elevations
 from ..services.geo import (
     apply_privacy_mask,
     compute_elevation_stats,
+    effective_privacy_radius,
     filter_gps_outliers_and_smooth,
     haversine_m,
     is_point_in_privacy_zone,
     privacy_anchors,
+    rezero_track_distances,
 )
 from ..services.priority import detect_and_resolve_overlaps, merge_activities_tracks
 from ..services.routing import snap_gps_track_valhalla
-from ..services.sample_data import get_data_mode
+from ..services.sample_data import auto_switch_personal_notice, ensure_personal_mode_on_write, get_data_mode
 
 router = APIRouter(prefix="/api/activities", tags=["activities"])
 
@@ -92,17 +94,22 @@ def _mask_track_payload(
     wpts: list[dict[str, Any]],
     privacy_cfg: dict[str, Any],
     apply_privacy: bool | None,
+    activity_id: int | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]] | None, list[dict[str, Any]]]:
     """Apply consistent privacy-zone masking shared by activity detail and segment stats."""
     privacy_enabled = bool(privacy_cfg.get("enabled"))
     if not (privacy_enabled and (apply_privacy is not False)):
         return pts, snapped, wpts
-    r_m = float(privacy_cfg.get("radius_m", 300.0))
+    r_m = effective_privacy_radius(float(privacy_cfg.get("radius_m", 300.0)), activity_id)
     home_lat = privacy_cfg.get("home_lat")
     home_lon = privacy_cfg.get("home_lon")
     anchors = privacy_anchors(pts, home_lat, home_lon)
-    masked_pts = apply_privacy_mask(pts, home_lat, home_lon, r_m, anchors=anchors)
-    masked_snapped = apply_privacy_mask(snapped, home_lat, home_lon, r_m, anchors=anchors) if snapped else None
+    masked_pts = rezero_track_distances(apply_privacy_mask(pts, home_lat, home_lon, r_m, anchors=anchors))
+    masked_snapped = (
+        rezero_track_distances(apply_privacy_mask(snapped, home_lat, home_lon, r_m, anchors=anchors))
+        if snapped
+        else None
+    )
     masked_wpts = apply_privacy_mask(wpts, home_lat, home_lon, r_m, anchors=anchors)
     return masked_pts, masked_snapped, masked_wpts
 
@@ -189,7 +196,7 @@ def get_activity_detail(
         pts = json.loads(tr["points_json"])
         snapped = json.loads(tr["snapped_points_json"]) if tr["snapped_points_json"] else None
         wpts = json.loads(tr["waypoints_json"] or "[]")
-        pts, snapped, wpts = _mask_track_payload(pts, snapped, wpts, privacy_cfg, apply_privacy)
+        pts, snapped, wpts = _mask_track_payload(pts, snapped, wpts, privacy_cfg, apply_privacy, activity_id=activity_id)
         tracks.append({
             "id": tr["id"],
             "track_name": tr["track_name"],
@@ -232,6 +239,8 @@ async def upload_activity_file(file: UploadFile = File(...)) -> dict[str, Any]:
         act_id = upsert_parsed_activity(conn, parsed, external_id=ext_id)
         replace_own_activity_tracks(conn, act_id, parsed.get("tracks", []))
         detect_and_resolve_overlaps(conn)
+        if ensure_personal_mode_on_write(conn):
+            warnings.append(auto_switch_personal_notice())
 
     return {
         "id": act_id,
@@ -343,7 +352,7 @@ async def correct_activity(activity_id: int, req: CorrectionRequest) -> dict[str
 
     privacy_cfg = json.loads(priv_row["value"]) if priv_row else {}
     privacy_enabled = bool(privacy_cfg.get("enabled"))
-    priv_radius_m = float(privacy_cfg.get("radius_m", 300.0))
+    priv_radius_m = effective_privacy_radius(float(privacy_cfg.get("radius_m", 300.0)), activity_id)
     priv_home_lat = privacy_cfg.get("home_lat")
     priv_home_lon = privacy_cfg.get("home_lon")
 
@@ -518,7 +527,7 @@ def compute_segment_stats(
     pts = json.loads(row["points_json"])
     snapped = json.loads(row["snapped_points_json"]) if row["snapped_points_json"] else None
     eff_apply_privacy = req.apply_privacy if req.apply_privacy is not None else apply_privacy
-    pts, snapped, _ = _mask_track_payload(pts, snapped, [], privacy_cfg, eff_apply_privacy)
+    pts, snapped, _ = _mask_track_payload(pts, snapped, [], privacy_cfg, eff_apply_privacy, activity_id=activity_id)
     raw_pts = snapped if (req.use_snapped and snapped) else pts
     i0 = max(0, min(req.start_idx, req.end_idx))
     i1 = min(len(raw_pts) - 1, max(req.start_idx, req.end_idx))
