@@ -332,8 +332,9 @@ export function findNearestPointOnTrack(
 
 /**
  * Compute exact shortest cross-track distance (in meters) from each point in `subjectPoints` to the
- * nearest original segment on `referencePoints`, accelerated by a 2D spatial grid so long tracks
- * remain fast without losing corners or geometry.
+ * nearest original segment on `referencePoints`, accelerated by a flat-array Bounding Volume
+ * Hierarchy (BVH) so both nearby and geographically distant long tracks resolve in milliseconds
+ * without losing any reference geometry.
  */
 export function computeCrossTrackDeviations(
   subjectPoints: TrackPoint[],
@@ -369,47 +370,66 @@ export function computeCrossTrackDeviations(
     return dx * dx + dy * dy;
   };
 
-  // Build spatial grid only when reference has many segments
-  const useGrid = segCount > 250;
-  const CELL_M = 100;
-  const grid = new Map<string, number[]>();
-  const cellKey = (cx: number, cy: number) => `${cx},${cy}`;
-  let gridMinCx = Infinity;
-  let gridMaxCx = -Infinity;
-  let gridMinCy = Infinity;
-  let gridMaxCy = -Infinity;
+  // Build flat-array BVH over polyline segments (midpoint index split exploits polyline coherence)
+  const LEAF_SIZE = 8;
+  const maxNodes = Math.max(1, segCount * 2);
+  const bMinX = new Float64Array(maxNodes);
+  const bMaxX = new Float64Array(maxNodes);
+  const bMinY = new Float64Array(maxNodes);
+  const bMaxY = new Float64Array(maxNodes);
+  const leftChild = new Int32Array(maxNodes).fill(-1);
+  const rightChild = new Int32Array(maxNodes).fill(-1);
+  const segStart = new Int32Array(maxNodes);
+  const segEnd = new Int32Array(maxNodes);
+  let nodeCount = 0;
 
-  if (useGrid) {
-    for (let r = 0; r < segCount; r++) {
-      const cMinX = Math.floor(Math.min(refX[r], refX[r + 1]) / CELL_M);
-      const cMaxX = Math.floor(Math.max(refX[r], refX[r + 1]) / CELL_M);
-      const cMinY = Math.floor(Math.min(refY[r], refY[r + 1]) / CELL_M);
-      const cMaxY = Math.floor(Math.max(refY[r], refY[r + 1]) / CELL_M);
-      if (cMinX < gridMinCx) gridMinCx = cMinX;
-      if (cMaxX > gridMaxCx) gridMaxCx = cMaxX;
-      if (cMinY < gridMinCy) gridMinCy = cMinY;
-      if (cMaxY > gridMaxCy) gridMaxCy = cMaxY;
-      // Guard against pathological single jump spanning huge number of cells
-      const spanCells = (cMaxX - cMinX + 1) * (cMaxY - cMinY + 1);
-      if (spanCells > 400) {
-        const list = grid.get('__large__') || [];
-        list.push(r);
-        grid.set('__large__', list);
-        continue;
+  const buildBvh = (start: number, end: number): number => {
+    const idx = nodeCount++;
+    segStart[idx] = start;
+    segEnd[idx] = end;
+
+    if (end - start <= LEAF_SIZE) {
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (let r = start; r <= end; r++) {
+        const x = refX[r];
+        const y = refY[r];
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
       }
-      for (let cx = cMinX; cx <= cMaxX; cx++) {
-        for (let cy = cMinY; cy <= cMaxY; cy++) {
-          const k = cellKey(cx, cy);
-          const bucket = grid.get(k);
-          if (bucket) bucket.push(r);
-          else grid.set(k, [r]);
-        }
-      }
+      bMinX[idx] = minX;
+      bMaxX[idx] = maxX;
+      bMinY[idx] = minY;
+      bMaxY[idx] = maxY;
+      return idx;
     }
-  }
-  const largeSegs = grid.get('__large__') || [];
-  const visitedMark = useGrid ? new Int32Array(segCount) : null;
-  let visitStamp = 0;
+
+    const mid = (start + end) >> 1;
+    const l = buildBvh(start, mid);
+    const r = buildBvh(mid, end);
+    leftChild[idx] = l;
+    rightChild[idx] = r;
+    bMinX[idx] = bMinX[l] < bMinX[r] ? bMinX[l] : bMinX[r];
+    bMaxX[idx] = bMaxX[l] > bMaxX[r] ? bMaxX[l] : bMaxX[r];
+    bMinY[idx] = bMinY[l] < bMinY[r] ? bMinY[l] : bMinY[r];
+    bMaxY[idx] = bMaxY[l] > bMaxY[r] ? bMaxY[l] : bMaxY[r];
+    return idx;
+  };
+
+  const root = buildBvh(0, segCount);
+
+  const boxDistSq = (sx: number, sy: number, node: number): number => {
+    const dx = sx < bMinX[node] ? bMinX[node] - sx : sx > bMaxX[node] ? sx - bMaxX[node] : 0;
+    const dy = sy < bMinY[node] ? bMinY[node] - sy : sy > bMaxY[node] ? sy - bMaxY[node] : 0;
+    return dx * dx + dy * dy;
+  };
+
+  const stackNode = new Int32Array(128);
+  const stackDist = new Float64Array(128);
 
   const perPointDeviationM = new Array<number>(subjectPoints.length);
   let withinCount = 0;
@@ -423,75 +443,50 @@ export function computeCrossTrackDeviations(
     const sy = (sp.lat - originLat) * scaleY;
     let bestSq = Infinity;
 
-    if (!useGrid || !visitedMark) {
-      for (let r = 0; r < segCount; r++) {
-        const dSq = pointToSegDistSq(sx, sy, r);
-        if (dSq < bestSq) bestSq = dSq;
-      }
-    } else {
-      visitStamp += 1;
-      for (let i = 0; i < largeSegs.length; i++) {
-        const r = largeSegs[i];
-        visitedMark[r] = visitStamp;
-        const dSq = pointToSegDistSq(sx, sy, r);
-        if (dSq < bestSq) bestSq = dSq;
-      }
+    let top = 0;
+    stackNode[top] = root;
+    stackDist[top] = boxDistSq(sx, sy, root);
+    top += 1;
 
-      const baseCx = Math.floor(sx / CELL_M);
-      const baseCy = Math.floor(sy / CELL_M);
-      const clampedStartX = Math.max(gridMinCx, Math.min(gridMaxCx, baseCx));
-      const clampedStartY = Math.max(gridMinCy, Math.min(gridMaxCy, baseCy));
-      const maxRing = Math.min(
-        24,
-        Math.max(
-          Math.abs(gridMaxCx - clampedStartX),
-          Math.abs(clampedStartX - gridMinCx),
-          Math.abs(gridMaxCy - clampedStartY),
-          Math.abs(clampedStartY - gridMinCy),
-        ) + 1,
-      );
-
-      let resolved = false;
-      for (let ring = 0; ring <= maxRing; ring++) {
-        const minX = clampedStartX - ring;
-        const maxX = clampedStartX + ring;
-        const minY = clampedStartY - ring;
-        const maxY = clampedStartY + ring;
-
-        for (let cx = minX; cx <= maxX; cx++) {
-          for (let cy = minY; cy <= maxY; cy++) {
-            if (ring > 0 && cx !== minX && cx !== maxX && cy !== minY && cy !== maxY) continue;
-            const bucket = grid.get(cellKey(cx, cy));
-            if (!bucket) continue;
-            for (let b = 0; b < bucket.length; b++) {
-              const r = bucket[b];
-              if (visitedMark[r] === visitStamp) continue;
-              visitedMark[r] = visitStamp;
-              const dSq = pointToSegDistSq(sx, sy, r);
-              if (dSq < bestSq) bestSq = dSq;
-            }
-          }
-        }
-
-        // Exact lower bound: any segment strictly outside rings 0..ring is at least minDistOutside away
-        if (Number.isFinite(bestSq) && clampedStartX === baseCx && clampedStartY === baseCy) {
-          const distLeft = sx - minX * CELL_M;
-          const distRight = (maxX + 1) * CELL_M - sx;
-          const distBottom = sy - minY * CELL_M;
-          const distTop = (maxY + 1) * CELL_M - sy;
-          const minOutside = Math.min(distLeft, distRight, distBottom, distTop);
-          if (bestSq <= minOutside * minOutside) {
-            resolved = true;
-            break;
-          }
-        }
-      }
-
-      if (!resolved) {
-        for (let r = 0; r < segCount; r++) {
-          if (visitedMark[r] === visitStamp) continue;
+    while (top > 0) {
+      top -= 1;
+      if (stackDist[top] >= bestSq) continue;
+      const node = stackNode[top];
+      const l = leftChild[node];
+      if (l === -1) {
+        const start = segStart[node];
+        const end = segEnd[node];
+        for (let r = start; r < end; r++) {
           const dSq = pointToSegDistSq(sx, sy, r);
           if (dSq < bestSq) bestSq = dSq;
+        }
+      } else {
+        const r = rightChild[node];
+        const dl = boxDistSq(sx, sy, l);
+        const dr = boxDistSq(sx, sy, r);
+        // Push farther child first so the closer child is popped and tightens bestSq immediately
+        if (dl < dr) {
+          if (dr < bestSq) {
+            stackNode[top] = r;
+            stackDist[top] = dr;
+            top += 1;
+          }
+          if (dl < bestSq) {
+            stackNode[top] = l;
+            stackDist[top] = dl;
+            top += 1;
+          }
+        } else {
+          if (dl < bestSq) {
+            stackNode[top] = l;
+            stackDist[top] = dl;
+            top += 1;
+          }
+          if (dr < bestSq) {
+            stackNode[top] = r;
+            stackDist[top] = dr;
+            top += 1;
+          }
         }
       }
     }

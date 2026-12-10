@@ -355,8 +355,8 @@ export function useTerrainFollowCamera({
         currentlyBlocked = clearCam.currentlyBlocked;
       }
 
-      // Escape terrain obstructions quickly (0.65), return back smoothly (0.2)
-      const blend = currentlyBlocked ? 0.65 : isScrubFollow && !playing ? 0.55 : 0.2;
+      // Snap directly on paused scrubs; while playing escape terrain obstructions quickly (0.65) and smooth normally (0.2)
+      const blend = isScrubFollow && !playing ? 1 : currentlyBlocked ? 0.65 : 0.2;
       const curBearing = smoothBearingRef.current ?? map.getBearing();
       const bDelta = (((targetBearing - curBearing) + 540) % 360) - 180;
       const nextBearing = (((curBearing + bDelta * blend) + 540) % 360) - 180;
