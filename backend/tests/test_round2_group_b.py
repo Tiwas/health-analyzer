@@ -310,7 +310,7 @@ def test_b8_oauth_state_deleted_on_error_and_missing_code(make_app_client):
             json={"client_id": "cid", "client_secret": "csec"},
         )
         # 1) error= callback with matching state must clear state and redirect to validated origin
-        r1 = client.get("/api/providers/oura/authorize?frontend_origin=http://localhost:5173")
+        r1 = client.post("/api/providers/oura/authorize?frontend_origin=http://localhost:5173")
         assert r1.status_code == 200
         state1 = parse_qs(urlparse(r1.json()["authorize_url"]).query)["state"][0]
         r_err = client.get(f"/api/providers/oura/callback?error=access_denied&state={state1}", follow_redirects=False)
@@ -320,7 +320,7 @@ def test_b8_oauth_state_deleted_on_error_and_missing_code(make_app_client):
             assert conn.execute("SELECT value FROM app_settings WHERE key = 'oauth_state_oura'").fetchone() is None
 
         # 2) missing code callback with matching state must clear state and redirect to validated origin
-        r2 = client.get("/api/providers/oura/authorize?frontend_origin=http://localhost:5173")
+        r2 = client.post("/api/providers/oura/authorize?frontend_origin=http://localhost:5173")
         assert r2.status_code == 200
         state2 = parse_qs(urlparse(r2.json()["authorize_url"]).query)["state"][0]
         r_nocode = client.get(f"/api/providers/oura/callback?state={state2}", follow_redirects=False)

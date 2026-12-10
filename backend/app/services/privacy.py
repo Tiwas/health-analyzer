@@ -1,31 +1,90 @@
 from __future__ import annotations
 
 import json
+import logging
+import math
 import secrets
 from typing import Any
 
 from ..db import get_conn
 
+logger = logging.getLogger(__name__)
+
 DEFAULT_PRIVACY_RADIUS_M = 300.0
+MAX_PRIVACY_RADIUS_M = 10_000.0
+
+
+def _parse_finite_float(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
 
 
 def load_privacy_settings(conn: Any | None = None) -> dict[str, Any]:
-    """Load privacy zone settings with canonical defaults from app_settings."""
+    """Load privacy zone settings with safe validation and canonical defaults from app_settings."""
     if conn is None:
         with get_conn() as c:
             return load_privacy_settings(c)
     row = conn.execute("SELECT value FROM app_settings WHERE key = 'privacy_settings'").fetchone()
-    raw = json.loads(row["value"]) if row else {}
+    raw: dict[str, Any] = {}
+    if row:
+        try:
+            parsed = json.loads(row["value"])
+            if isinstance(parsed, dict):
+                raw = parsed
+            else:
+                logger.warning("Stored privacy_settings is not a JSON object; using safe defaults.")
+        except Exception as exc:
+            logger.warning("Could not parse stored privacy_settings (%s); using safe defaults.", type(exc).__name__)
+
+    enabled = bool(raw.get("enabled", False))
+
+    raw_radius = raw.get("radius_m", DEFAULT_PRIVACY_RADIUS_M)
+    radius_m = _parse_finite_float(raw_radius)
+    if radius_m is None or radius_m <= 0.0 or radius_m > MAX_PRIVACY_RADIUS_M:
+        logger.warning(
+            "Invalid stored privacy radius_m=%r; falling back to default %.1f m.",
+            raw_radius,
+            DEFAULT_PRIVACY_RADIUS_M,
+        )
+        radius_m = DEFAULT_PRIVACY_RADIUS_M
+
+    raw_lat = raw.get("home_lat")
+    raw_lon = raw.get("home_lon")
+    home_lat: float | None = None
+    home_lon: float | None = None
+    if raw_lat is not None or raw_lon is not None:
+        lat_val = _parse_finite_float(raw_lat)
+        lon_val = _parse_finite_float(raw_lon)
+        if (
+            lat_val is not None
+            and lon_val is not None
+            and -90.0 <= lat_val <= 90.0
+            and -180.0 <= lon_val <= 180.0
+        ):
+            home_lat = lat_val
+            home_lon = lon_val
+        else:
+            logger.warning(
+                "Invalid stored privacy home coordinates (lat=%r, lon=%r); falling back to track start/end masking.",
+                raw_lat,
+                raw_lon,
+            )
+
     return {
-        "enabled": bool(raw.get("enabled", False)),
-        "home_lat": raw.get("home_lat"),
-        "home_lon": raw.get("home_lon"),
-        "radius_m": float(raw.get("radius_m", DEFAULT_PRIVACY_RADIUS_M)),
+        "enabled": enabled,
+        "home_lat": home_lat,
+        "home_lon": home_lon,
+        "radius_m": radius_m,
     }
 
 
 def get_or_create_privacy_salt(conn: Any | None = None) -> str:
-    """Return the server-local secret salt for privacy-zone obfuscation, creating it once on first use."""
+    """Return the server-local secret salt for privacy-zone obfuscation, creating or replacing empty values once."""
     if conn is None:
         with get_conn() as c:
             return get_or_create_privacy_salt(c)
@@ -34,7 +93,10 @@ def get_or_create_privacy_salt(conn: Any | None = None) -> str:
         return str(row["value"])
     salt = secrets.token_hex(32)
     conn.execute(
-        "INSERT OR IGNORE INTO app_settings(key, value) VALUES ('privacy_salt', ?)",
+        """
+        INSERT INTO app_settings(key, value) VALUES ('privacy_salt', ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE app_settings.value = ''
+        """,
         (salt,),
     )
     row = conn.execute("SELECT value FROM app_settings WHERE key = 'privacy_salt'").fetchone()

@@ -72,7 +72,7 @@ def update_credentials(provider: str, body: ProviderCredentialsIn) -> dict[str, 
     )
 
 
-@router.get("/{provider}/authorize")
+@router.post("/{provider}/authorize")
 def get_authorize_url(
     provider: str,
     request: Request,

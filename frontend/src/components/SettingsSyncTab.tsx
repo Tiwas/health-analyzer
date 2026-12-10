@@ -58,6 +58,7 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
   const [homeLat, setHomeLat] = useState(status?.privacy_settings.home_lat?.toString() ?? '');
   const [homeLon, setHomeLon] = useState(status?.privacy_settings.home_lon?.toString() ?? '');
   const [radiusM, setRadiusM] = useState(status?.privacy_settings.radius_m?.toString() ?? '300');
+  const [privacyError, setPrivacyError] = useState<string | null>(null);
   const privDirtyRef = useRef({ enabled: false, homeLat: false, homeLon: false, radiusM: false });
 
   useEffect(() => {
@@ -338,14 +339,52 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
       );
     });
 
-  const handleSavePrivacy = () =>
-    runAction(
+  const handleSavePrivacy = () => {
+    setPrivacyError(null);
+    const parseDecimal = (raw: string) => Number(raw.trim().replace(',', '.'));
+
+    const latRaw = homeLat.trim();
+    const lonRaw = homeLon.trim();
+    let parsedLat: number | null = null;
+    let parsedLon: number | null = null;
+
+    if ((latRaw !== '') !== (lonRaw !== '')) {
+      setPrivacyError(t.settings.privacyCoordsPairInvalid);
+      setError(t.settings.privacyCoordsPairInvalid);
+      return;
+    }
+    if (latRaw !== '' && lonRaw !== '') {
+      parsedLat = parseDecimal(latRaw);
+      parsedLon = parseDecimal(lonRaw);
+      if (
+        !Number.isFinite(parsedLat) ||
+        !Number.isFinite(parsedLon) ||
+        parsedLat < -90 ||
+        parsedLat > 90 ||
+        parsedLon < -180 ||
+        parsedLon > 180
+      ) {
+        setPrivacyError(t.settings.privacyCoordsRangeInvalid);
+        setError(t.settings.privacyCoordsRangeInvalid);
+        return;
+      }
+    }
+
+    const radRaw = radiusM.trim();
+    const parsedRadius = parseDecimal(radRaw);
+    if (radRaw === '' || !Number.isFinite(parsedRadius) || parsedRadius <= 0 || parsedRadius > 10000) {
+      setPrivacyError(t.settings.privacyRadiusInvalid);
+      setError(t.settings.privacyRadiusInvalid);
+      return;
+    }
+
+    return runAction(
       async () => {
         await api.savePrivacy({
           enabled: privEnabled,
-          home_lat: homeLat ? Number(homeLat) : null,
-          home_lon: homeLon ? Number(homeLon) : null,
-          radius_m: Number(radiusM) || 300,
+          home_lat: parsedLat,
+          home_lon: parsedLon,
+          radius_m: parsedRadius,
         });
         privDirtyRef.current = { enabled: false, homeLat: false, homeLon: false, radiusM: false };
         await onRefreshAll();
@@ -353,6 +392,7 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
       },
       { clearMessage: false },
     );
+  };
 
   const handleUseBrowserHomeCoords = async () => {
     setGeoBusy(true);
@@ -902,6 +942,11 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
             {t.settings.savePrivacy}
           </button>
         </div>
+        {privacyError && (
+          <div className="alert alert-error" style={{ padding: '8px 12px', fontSize: 12.5 }}>
+            {privacyError}
+          </div>
+        )}
 
         <div style={{ borderTop: '1px solid var(--border)', paddingTop: 10 }}>
           <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 500 }}>

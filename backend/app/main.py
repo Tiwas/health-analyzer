@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import sys
 from contextlib import asynccontextmanager
 from html import escape
+from typing import Any
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -68,6 +72,25 @@ app = FastAPI(
     openapi_url="/openapi.json" if settings.enable_api_docs else None,
     lifespan=lifespan,
 )
+
+
+def _sanitize_json_errors(obj: Any) -> Any:
+    if isinstance(obj, float) and not math.isfinite(obj):
+        return str(obj)
+    if isinstance(obj, dict):
+        return {k: _sanitize_json_errors(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_json_errors(v) for v in obj]
+    return obj
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    """Ensure validation errors containing NaN/Infinity still serialize cleanly as HTTP 422."""
+    return JSONResponse(
+        status_code=422,
+        content={"detail": jsonable_encoder(_sanitize_json_errors(exc.errors()))},
+    )
 
 
 _SECURITY_HEADERS: tuple[tuple[str, str], ...] = (

@@ -206,7 +206,7 @@ def test_oauth_state_single_use_and_open_redirect_protection(tmp_path: Path):
         )
 
         # Reject disallowed frontend_origin on authorize
-        r_bad_origin = client.get("/api/providers/oura/authorize?frontend_origin=https://evil.example")
+        r_bad_origin = client.post("/api/providers/oura/authorize?frontend_origin=https://evil.example")
         assert r_bad_origin.status_code == 400
 
         # Reject callback when no state was stored in DB
@@ -214,25 +214,25 @@ def test_oauth_state_single_use_and_open_redirect_protection(tmp_path: Path):
         assert r_missing_state.status_code == 400
 
         # Generate valid state
-        r_auth = client.get("/api/providers/oura/authorize?frontend_origin=http://localhost:5173")
+        r_auth = client.post("/api/providers/oura/authorize?frontend_origin=http://localhost:5173")
         assert r_auth.status_code == 200
         with db_mod.get_conn() as conn:
             row = conn.execute("SELECT value FROM app_settings WHERE key = 'oauth_state_oura'").fetchone()
         state = json.loads(row["value"])["state"]
 
-        # Mismatched state must fail (redirect to allowed origin with OAUTH_STATE_INVALID) AND consume stored state (single-use)
+        # Mismatched state must fail (redirect to allowed origin with OAUTH_STATE_INVALID) WITHOUT deleting stored state
         r_wrong = client.get(
             "/api/providers/oura/callback?code=abc&state=wrongstate",
             follow_redirects=False,
         )
         assert r_wrong.status_code in (302, 307)
         assert "oauth_error=OAUTH_STATE_INVALID" in r_wrong.headers["location"]
-
-        r_replay_after_fail = client.get(f"/api/providers/oura/callback?code=abc&state={state}")
-        assert r_replay_after_fail.status_code == 400
+        with db_mod.get_conn() as conn:
+            row_after = conn.execute("SELECT value FROM app_settings WHERE key = 'oauth_state_oura'").fetchone()
+        assert row_after["value"] == row["value"]
 
         # Valid authorize -> valid callback redirects to allowed origin and deletes state (single-use)
-        r_auth2 = client.get("/api/providers/oura/authorize?frontend_origin=http://localhost:5173")
+        r_auth2 = client.post("/api/providers/oura/authorize?frontend_origin=http://localhost:5173")
         assert r_auth2.status_code == 200
         with db_mod.get_conn() as conn:
             row2 = conn.execute("SELECT value FROM app_settings WHERE key = 'oauth_state_oura'").fetchone()

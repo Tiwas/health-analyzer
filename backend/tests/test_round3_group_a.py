@@ -437,7 +437,7 @@ def test_a6_oauth_token_exchange_failure_redirects_with_code(make_app_client):
     client, _ = make_app_client()
     with client:
         client.post("/api/providers/oura/credentials", json={"client_id": "cid", "client_secret": "csec"})
-        r_auth = client.get("/api/providers/oura/authorize?frontend_origin=http://localhost:5173")
+        r_auth = client.post("/api/providers/oura/authorize?frontend_origin=http://localhost:5173")
         assert r_auth.status_code == 200
         from urllib.parse import parse_qs, urlparse
 

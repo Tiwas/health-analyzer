@@ -329,6 +329,7 @@ export const api = {
   getProviderAuthorizeUrl: (provider: string) =>
     request<{ authorize_url: string; redirect_uri: string }>(
       `/api/providers/${providerSegment(provider)}/authorize?frontend_origin=${encodeURIComponent(window.location.origin)}`,
+      { method: 'POST' },
     ),
   syncProvider: (provider: string, days_back = 14) =>
     request<Record<string, unknown>>(`/api/providers/${providerSegment(provider)}/sync?days_back=${days_back}`, {
