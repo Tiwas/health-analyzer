@@ -127,6 +127,54 @@ def test_a1_auto_switch_data_mode_toggle_and_routes_filter(make_app_client):
         assert any(r["name"] == "Edited Demo Route" for r in client.get("/api/routes").json())
 
 
+@pytest.mark.anyio
+async def test_a1_garmin_detailed_sleep_only_switches_demo_to_personal(make_app_client):
+    client, _ = make_app_client(seed_demo=True)
+    with client:
+        from datetime import datetime, timedelta, timezone
+        from app.services.garmin_api import GarminPersonalApiService
+
+        assert client.get("/api/settings/status").json()["data_mode"] == "demo"
+        svc = GarminPersonalApiService(api_key="fake-key")
+        svc._bearer_token = "tok"
+        svc._token_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/sleep-service/sleep/dailySleep"):
+                return httpx.Response(
+                    200,
+                    json={
+                        "dailySleepDTO": {
+                            "sleepTimeSeconds": 27000,
+                            "deepSleepSeconds": 5400,
+                            "lightSleepSeconds": 15000,
+                            "remSleepSeconds": 6000,
+                            "awakeSleepSeconds": 600,
+                        }
+                    },
+                )
+            return httpx.Response(204)
+
+        orig_async_client = httpx.AsyncClient
+
+        def fake_async_client(*args, **kwargs):
+            kwargs["transport"] = httpx.MockTransport(handler)
+            return orig_async_client(*args, **kwargs)
+
+        with patch("app.services.garmin_api.httpx.AsyncClient", side_effect=fake_async_client):
+            summary = await svc.sync_recent_data(days_back=1, include_fit_files=False)
+
+        assert summary["sleep_days_synced"] >= 1
+        assert any(
+            isinstance(w, dict) and w.get("code") == "AUTO_SWITCHED_TO_PERSONAL_MODE"
+            for w in summary.get("warnings", [])
+        )
+        assert client.get("/api/settings/status").json()["data_mode"] == "personal"
+        sleep_rows = client.get("/api/health/sleep?days=7").json()
+        assert len(sleep_rows) >= 1
+        assert all(s["source"] == "garmin_api" for s in sleep_rows)
+
+
 def test_a2_route_planner_privacy_zone_without_home_coords(make_app_client):
     client, _ = make_app_client()
     with client:

@@ -271,6 +271,7 @@ class GarminPersonalApiService:
 
             # 2. Range health metrics in <= 28-day chunks so multi-month / multi-year syncs succeed
             daily_map: dict[str, dict[str, Any]] = {}
+            synced_sleep_dates: set[str] = set()
 
             def ensure_day(d_str: str) -> dict[str, Any]:
                 return daily_map.setdefault(d_str, {"date": d_str, "source": "garmin_api"})
@@ -320,8 +321,9 @@ class GarminPersonalApiService:
                             inner = dto.get("dailySleepDTO") or dto
                             c_date = inner.get("calendarDate")
                             if c_date and int(inner.get("sleepTimeSeconds") or 0) > 0:
-                                self._upsert_sleep(str(c_date)[:10], dto)
-                                summary["sleep_days_synced"] += 1
+                                sleep_d = str(c_date)[:10]
+                                self._upsert_sleep(sleep_d, dto)
+                                synced_sleep_dates.add(sleep_d)
                 except Exception as exc:
                     logger.warning("Sleep summary %s..%s skipped: %s", cs, ce, exc)
                     summary["warnings"].append(
@@ -360,6 +362,7 @@ class GarminPersonalApiService:
                         inner = sl.get("dailySleepDTO") or sl
                         if int(inner.get("sleepTimeSeconds") or 0) > 0:
                             self._upsert_sleep(d_str, sl)
+                            synced_sleep_dates.add(d_str)
                 except Exception as exc:
                     logger.warning("Sleep details %s skipped: %s", d_str, exc)
                     summary["warnings"].append(
@@ -371,6 +374,8 @@ class GarminPersonalApiService:
                         )
                     )
                 cur += timedelta(days=1)
+
+            summary["sleep_days_synced"] = len(synced_sleep_dates)
 
             with get_conn() as conn:
                 for d_str, row in daily_map.items():
