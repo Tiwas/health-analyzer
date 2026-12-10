@@ -1036,12 +1036,16 @@ export function RouteViewer3D({
     map.resize();
     const targetPitch = overridePitch ?? pitchRef.current;
     const targetBearing = overrideBearing ?? bearingRef.current;
+    // freezeElevation: MapLibre freezes the camera elevation for every animation on terrain, but only
+    // releases it again (and re-clamps to the loaded DEM) for animations started with freezeElevation: true.
+    // Without it the elevation from the first fit (often 0 m while DEM tiles are still loading) sticks.
     map.fitBounds(bounds, {
       padding: { top: 85, bottom: 60, left: 60, right: 60 },
       pitch: targetPitch,
       bearing: targetBearing,
       maxZoom: 17,
       duration: immediate ? 0 : 500,
+      freezeElevation: true,
     });
   };
 
@@ -1172,7 +1176,7 @@ export function RouteViewer3D({
     styleReadyRef.current = false;
     map.setStyle(buildMapStyle(layerKey, is3D));
     if (!latestBoundsRef.current) {
-      map.easeTo({ pitch: is3D ? 52 : 0, duration: 400 });
+      map.easeTo({ pitch: is3D ? 52 : 0, duration: 400, freezeElevation: true });
     }
   }, [layerKey, is3D]);
 
@@ -2611,7 +2615,7 @@ export function RouteViewer3D({
                     manual3DRef.current = true;
                     setIs3D(true);
                   } else {
-                    mapRef.current?.easeTo({ pitch: nextPitch, duration: 350 });
+                    mapRef.current?.easeTo({ pitch: nextPitch, duration: 350, freezeElevation: true });
                   }
                 }}
                 title={t.route3d.sideView}
@@ -2626,7 +2630,7 @@ export function RouteViewer3D({
                 onClick={() => {
                   bearingRef.current = 0;
                   setBearing(0);
-                  mapRef.current?.easeTo({ bearing: 0, duration: 300 });
+                  mapRef.current?.easeTo({ bearing: 0, duration: 300, freezeElevation: true });
                 }}
                 title={t.route3d.northUp}
               >
