@@ -10,6 +10,11 @@ from typing import Any
 EARTH_RADIUS_M = 6_371_000.0
 
 
+def optional_float(val: Any) -> float | None:
+    """Convert non-None values to float while preserving None as missing data."""
+    return float(val) if val is not None else None
+
+
 def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     phi1, phi2 = math.radians(lat1), math.radians(lat2)
     dphi = math.radians(lat2 - lat1)

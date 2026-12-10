@@ -14,6 +14,7 @@ from .. import config
 from ..config import settings
 from ..db import get_conn, replace_own_activity_tracks, upsert_activity
 from ..errors import DomainError, structured_msg
+from .geo import optional_float
 from .parsers import parse_fit_bytes
 from .priority import detect_and_resolve_overlaps, normalize_utc_iso
 from .sample_data import auto_switch_personal_notice, ensure_personal_mode_on_write
@@ -667,9 +668,6 @@ class GarminPersonalApiService:
         device_name = (parsed_fit or {}).get("device_name") or item.get("deviceId") or "Garmin Connect"
         device_type = (parsed_fit or {}).get("device_type") or ("alpha" if "alpha" in str(device_name).lower() else "watch")
 
-        def _opt_f(val: Any) -> float | None:
-            return float(val) if val is not None else None
-
         with get_conn() as conn:
             act_id = upsert_activity(
                 conn,
@@ -681,15 +679,15 @@ class GarminPersonalApiService:
                 activity_type=act_type,
                 start_time=start_time,
                 start_time_estimated=start_estimated,
-                duration_sec=_opt_f(item.get("duration")),
-                moving_duration_sec=_opt_f(
+                duration_sec=optional_float(item.get("duration")),
+                moving_duration_sec=optional_float(
                     item.get("movingDuration") if item.get("movingDuration") is not None else item.get("duration")
                 ),
-                distance_m=_opt_f(item.get("distance")),
-                elevation_gain_m=_opt_f(item.get("elevationGain")),
-                elevation_loss_m=_opt_f(item.get("elevationLoss")),
-                avg_speed_mps=_opt_f(item.get("averageSpeed")),
-                max_speed_mps=_opt_f(item.get("maxSpeed")),
+                distance_m=optional_float(item.get("distance")),
+                elevation_gain_m=optional_float(item.get("elevationGain")),
+                elevation_loss_m=optional_float(item.get("elevationLoss")),
+                avg_speed_mps=optional_float(item.get("averageSpeed")),
+                max_speed_mps=optional_float(item.get("maxSpeed")),
                 avg_hr=item.get("averageHR"),
                 max_hr=item.get("maxHR"),
                 calories=item.get("calories"),

@@ -146,14 +146,11 @@ async def oauth_callback(
             exc.code,
             f"Could not complete sign-in for {provider}.",
         )
-    except DomainError as exc:
-        logger.warning("OAuth callback domain error for %s (%s): %s", provider, exc.code, exc.message)
-        return HTMLResponse(
-            f"<h3>Could not complete sign-in for {safe_provider}.</h3>",
-            status_code=400,
-        )
     except Exception as exc:
-        logger.warning("OAuth callback unexpected error for %s (%s): %s", provider, type(exc).__name__, exc)
+        if isinstance(exc, DomainError):
+            logger.warning("OAuth callback domain error for %s (%s): %s", provider, exc.code, exc.message)
+        else:
+            logger.warning("OAuth callback unexpected error for %s (%s): %s", provider, type(exc).__name__, str(exc)[:250])
         return HTMLResponse(
             f"<h3>Could not complete sign-in for {safe_provider}.</h3>",
             status_code=400,

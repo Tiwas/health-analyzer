@@ -14,7 +14,7 @@ import httpx
 from .. import config
 from ..db import get_conn, replace_own_activity_tracks, upsert_activity
 from ..errors import DomainError, OAuthCallbackError, structured_msg
-from .geo import haversine_m
+from .geo import haversine_m, optional_float
 from .priority import detect_and_resolve_overlaps, normalize_utc_iso
 from .sample_data import auto_switch_personal_notice, ensure_personal_mode_on_write
 
@@ -883,9 +883,6 @@ async def _sync_strava(client: httpx.AsyncClient, token: str, start_d: date) -> 
                     )
                 )
 
-        def _opt_f(val: Any) -> float | None:
-            return float(val) if val is not None else None
-
         with get_conn() as conn:
             act_id = upsert_activity(
                 conn,
@@ -897,14 +894,14 @@ async def _sync_strava(client: httpx.AsyncClient, token: str, start_d: date) -> 
                 activity_type=str(item.get("sport_type") or item.get("type") or "other").lower(),
                 start_time=start_time_utc,
                 start_time_estimated=start_estimated,
-                duration_sec=_opt_f(item.get("elapsed_time")),
-                moving_duration_sec=_opt_f(
+                duration_sec=optional_float(item.get("elapsed_time")),
+                moving_duration_sec=optional_float(
                     item.get("moving_time") if item.get("moving_time") is not None else item.get("elapsed_time")
                 ),
-                distance_m=_opt_f(item.get("distance")),
-                elevation_gain_m=_opt_f(item.get("total_elevation_gain")),
-                avg_speed_mps=_opt_f(item.get("average_speed")),
-                max_speed_mps=_opt_f(item.get("max_speed")),
+                distance_m=optional_float(item.get("distance")),
+                elevation_gain_m=optional_float(item.get("total_elevation_gain")),
+                avg_speed_mps=optional_float(item.get("average_speed")),
+                max_speed_mps=optional_float(item.get("max_speed")),
                 avg_hr=int(round(item["average_heartrate"])) if item.get("average_heartrate") else None,
                 max_hr=int(round(item["max_heartrate"])) if item.get("max_heartrate") else None,
                 calories=int(round(item["calories"])) if item.get("calories") else None,
@@ -1120,9 +1117,6 @@ async def _sync_intervals(client: httpx.AsyncClient, api_key: str, start_s: str,
                     ),
                 )
 
-        def _opt_fi(val: Any) -> float | None:
-            return float(val) if val is not None else None
-
         for a, start_utc, start_estimated, pts in act_records:
             ext_id = f"intervals_{a.get('id')}"
             act_id = upsert_activity(
@@ -1135,14 +1129,14 @@ async def _sync_intervals(client: httpx.AsyncClient, api_key: str, start_s: str,
                 activity_type=str(a.get("type") or "other").lower(),
                 start_time=start_utc,
                 start_time_estimated=start_estimated,
-                duration_sec=_opt_fi(
+                duration_sec=optional_float(
                     a.get("elapsed_time") if a.get("elapsed_time") is not None else a.get("moving_time")
                 ),
-                moving_duration_sec=_opt_fi(a.get("moving_time")),
-                distance_m=_opt_fi(a.get("distance")),
-                elevation_gain_m=_opt_fi(a.get("total_elevation_gain")),
-                avg_speed_mps=_opt_fi(a.get("average_speed")),
-                max_speed_mps=_opt_fi(a.get("max_speed")),
+                moving_duration_sec=optional_float(a.get("moving_time")),
+                distance_m=optional_float(a.get("distance")),
+                elevation_gain_m=optional_float(a.get("total_elevation_gain")),
+                avg_speed_mps=optional_float(a.get("average_speed")),
+                max_speed_mps=optional_float(a.get("max_speed")),
                 avg_hr=a.get("average_heartrate"),
                 max_hr=a.get("max_heartrate"),
                 calories=a.get("calories"),

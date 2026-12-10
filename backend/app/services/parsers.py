@@ -17,7 +17,7 @@ import gpxpy
 
 from .. import config
 from ..errors import DomainError
-from .geo import haversine_m, compute_elevation_stats, smooth_speeds
+from .geo import haversine_m, compute_elevation_stats, optional_float, smooth_speeds
 
 logger = logging.getLogger(__name__)
 
@@ -152,8 +152,7 @@ def _build_activity_summary(
         resolved_start = str(start_time)
 
     def _pick_float(explicit: float | None, stat_key: str) -> float | None:
-        val = explicit if explicit is not None else st.get(stat_key)
-        return float(val) if val is not None else None
+        return optional_float(explicit if explicit is not None else st.get(stat_key))
 
     return {
         "name": name,

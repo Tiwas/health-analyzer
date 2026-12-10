@@ -41,6 +41,13 @@ def _row_to_summary(r: Any) -> dict[str, Any]:
     return d
 
 
+def _load_privacy_context(conn: Any) -> tuple[dict[str, Any], str | None]:
+    """Load privacy settings together with the secret salt when privacy masking is enabled."""
+    cfg = load_privacy_settings(conn)
+    salt = get_or_create_privacy_salt(conn) if cfg.get("enabled") else None
+    return cfg, salt
+
+
 def _mask_track_payload(
     pts: list[dict[str, Any]],
     snapped: list[dict[str, Any]] | None,
@@ -141,8 +148,7 @@ def get_activity_detail(
             "SELECT * FROM activity_tracks WHERE activity_id = ? ORDER BY (merged_from_activity_id IS NOT NULL) ASC, id ASC",
             (activity_id,),
         ).fetchall()
-        privacy_cfg = load_privacy_settings(conn)
-        privacy_salt = get_or_create_privacy_salt(conn) if privacy_cfg.get("enabled") else ""
+        privacy_cfg, privacy_salt = _load_privacy_context(conn)
 
     summary = _row_to_summary(act)
     summary.pop("raw_metadata_json", None)
@@ -306,8 +312,7 @@ async def correct_activity(activity_id: int, req: CorrectionRequest) -> dict[str
             "SELECT * FROM activity_tracks WHERE activity_id = ? ORDER BY (merged_from_activity_id IS NOT NULL) ASC, id ASC",
             (activity_id,),
         ).fetchall()
-        privacy_cfg = load_privacy_settings(conn)
-        privacy_salt = get_or_create_privacy_salt(conn) if privacy_cfg.get("enabled") else ""
+        privacy_cfg, privacy_salt = _load_privacy_context(conn)
 
     privacy_enabled = bool(privacy_cfg.get("enabled"))
     base_priv_radius_m = float(privacy_cfg.get("radius_m", DEFAULT_PRIVACY_RADIUS_M))
@@ -326,6 +331,8 @@ async def correct_activity(activity_id: int, req: CorrectionRequest) -> dict[str
         pts = json.loads(tr["points_json"])
         snapped_pts: list[dict[str, Any]] | None = None
         if privacy_enabled:
+            if not privacy_salt:
+                raise ValueError("Privacy zone salt is required when privacy masking is enabled.")
             raw_anchors = privacy_anchors(pts, priv_home_lat, priv_home_lon)
             anchors, priv_radius_m = resolve_privacy_zone(
                 raw_anchors,
@@ -486,8 +493,7 @@ def compute_segment_stats(
             "SELECT points_json, snapped_points_json FROM activity_tracks WHERE activity_id = ? ORDER BY (merged_from_activity_id IS NOT NULL) ASC, id ASC",
             (activity_id,),
         ).fetchall()
-        privacy_cfg = load_privacy_settings(conn)
-        privacy_salt = get_or_create_privacy_salt(conn) if privacy_cfg.get("enabled") else ""
+        privacy_cfg, privacy_salt = _load_privacy_context(conn)
     if not tracks or req.track_index >= len(tracks):
         raise api_error(404, "TRACK_NOT_FOUND", "Track not found.")
 
