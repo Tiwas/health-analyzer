@@ -95,7 +95,7 @@ cp .env.example .env
 docker compose up --build
 ```
 
-Both ports (`8000` and `5173`) are published on `127.0.0.1` only. The API has no authentication, so do not change the bindings to `0.0.0.0` unless the machine is on a network you fully trust.
+Both ports (`8000` and `5173`) are published on `127.0.0.1` only. The API has no authentication, so do not change the bindings to `0.0.0.0` unless the machine is on a network you fully trust. The `data-init` service automatically prepares `./data` ownership for the non-root `appuser` (`10001:10001`) before starting the backend; if you run the backend container standalone with a host bind mount, ensure the mounted data directory is writable by UID/GID `10001`.
 
 ---
 

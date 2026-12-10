@@ -1,6 +1,6 @@
 FROM python:3.13-slim
 
-RUN adduser --disabled-password --gecos "" appuser
+RUN addgroup --gid 10001 appuser && adduser --uid 10001 --gid 10001 --disabled-password --gecos "" appuser
 
 WORKDIR /app
 COPY requirements.txt .

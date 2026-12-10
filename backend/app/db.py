@@ -368,6 +368,12 @@ def _migrate_existing_tables(conn: sqlite3.Connection) -> None:
 
 
 def _migrate_demo_routes(conn: sqlite3.Connection) -> None:
+    done = conn.execute(
+        "SELECT value FROM app_settings WHERE key = 'migration_demo_routes_v1'"
+    ).fetchone()
+    if done and done["value"] == "1":
+        return
+
     from .services.sample_data import DEMO_ROUTE_COORDS, DEMO_ROUTE_NAME
 
     rows = conn.execute(
@@ -381,6 +387,11 @@ def _migrate_demo_routes(conn: sqlite3.Connection) -> None:
             continue
         if coords == DEMO_ROUTE_COORDS:
             conn.execute("UPDATE planned_routes SET is_demo = 1 WHERE id = ?", (row["id"],))
+
+    conn.execute(
+        "INSERT INTO app_settings(key, value) VALUES ('migration_demo_routes_v1', '1') "
+        "ON CONFLICT(key) DO UPDATE SET value = '1'"
+    )
 
 
 def _migrate_activity_timestamps_to_utc(conn: sqlite3.Connection) -> None:

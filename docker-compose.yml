@@ -1,6 +1,16 @@
 services:
+  data-init:
+    image: alpine:3.21
+    command: ["sh", "-c", "mkdir -p /app/data/alpha_imports && chown -R 10001:10001 /app/data"]
+    volumes:
+      - ./data:/app/data
+    restart: "no"
+
   backend:
     build: ./backend
+    depends_on:
+      data-init:
+        condition: service_completed_successfully
     # Bind to loopback only: the API has no authentication and serves health and GPS data,
     # so it must not be reachable from other machines on the LAN.
     ports:
