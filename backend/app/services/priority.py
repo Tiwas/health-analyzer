@@ -317,38 +317,39 @@ def detect_and_resolve_overlaps(
             dur = max(float(r.get("duration_sec") or 60.0), 60.0)
             parsed.append((r, dt, dur))
 
-    # Build connected components of time-overlapping activities
-    n = len(parsed)
-    visited = [False] * n
+    # Build connected components of time-overlapping activities separately for demo vs personal data
     groups: list[list[dict[str, Any]]] = []
-
-    for i in range(n):
-        if visited[i]:
-            continue
-        comp = [parsed[i][0]]
-        visited[i] = True
-        queue = [i]
-        while queue:
-            u = queue.pop()
-            ru, dt_u, dur_u = parsed[u]
-            end_u = dt_u.timestamp() + dur_u
-            start_u = dt_u.timestamp()
-            for v in range(n):
-                if visited[v]:
-                    continue
-                rv, dt_v, dur_v = parsed[v]
-                if rv["source"] == ru["source"] and rv["device_type"] == ru["device_type"]:
-                    continue
-                start_v = dt_v.timestamp()
-                end_v = start_v + dur_v
-                overlap_sec = max(0.0, min(end_u, end_v) - max(start_u, start_v))
-                min_dur = min(dur_u, dur_v)
-                if abs(start_u - start_v) <= 900 and (overlap_sec / min_dur >= 0.45 or abs(start_u - start_v) <= 300):
-                    visited[v] = True
-                    comp.append(rv)
-                    queue.append(v)
-        if len(comp) > 1:
-            groups.append(comp)
+    for is_demo_partition in (True, False):
+        bucket = [item for item in parsed if (item[0].get("source") == "demo") == is_demo_partition]
+        n = len(bucket)
+        visited = [False] * n
+        for i in range(n):
+            if visited[i]:
+                continue
+            comp = [bucket[i][0]]
+            visited[i] = True
+            queue = [i]
+            while queue:
+                u = queue.pop()
+                ru, dt_u, dur_u = bucket[u]
+                end_u = dt_u.timestamp() + dur_u
+                start_u = dt_u.timestamp()
+                for v in range(n):
+                    if visited[v]:
+                        continue
+                    rv, dt_v, dur_v = bucket[v]
+                    if rv["source"] == ru["source"] and rv["device_type"] == ru["device_type"]:
+                        continue
+                    start_v = dt_v.timestamp()
+                    end_v = start_v + dur_v
+                    overlap_sec = max(0.0, min(end_u, end_v) - max(start_u, start_v))
+                    min_dur = min(dur_u, dur_v)
+                    if abs(start_u - start_v) <= 900 and (overlap_sec / min_dur >= 0.45 or abs(start_u - start_v) <= 300):
+                        visited[v] = True
+                        comp.append(rv)
+                        queue.append(v)
+            if len(comp) > 1:
+                groups.append(comp)
 
     def _win_key(r: dict[str, Any]) -> tuple[int, float, int, int, int]:
         prom_ts = 0.0

@@ -652,6 +652,9 @@ class GarminPersonalApiService:
         device_name = (parsed_fit or {}).get("device_name") or item.get("deviceId") or "Garmin Connect"
         device_type = (parsed_fit or {}).get("device_type") or ("alpha" if "alpha" in str(device_name).lower() else "watch")
 
+        def _opt_f(val: Any) -> float | None:
+            return float(val) if val is not None else None
+
         with get_conn() as conn:
             act_id = upsert_activity(
                 conn,
@@ -663,13 +666,15 @@ class GarminPersonalApiService:
                 activity_type=act_type,
                 start_time=start_time,
                 start_time_estimated=start_estimated,
-                duration_sec=float(item.get("duration") or 0),
-                moving_duration_sec=float(item.get("movingDuration") or item.get("duration") or 0),
-                distance_m=float(item.get("distance") or 0),
-                elevation_gain_m=float(item.get("elevationGain") or 0),
-                elevation_loss_m=float(item.get("elevationLoss") or 0),
-                avg_speed_mps=float(item.get("averageSpeed") or 0),
-                max_speed_mps=float(item.get("maxSpeed") or 0),
+                duration_sec=_opt_f(item.get("duration")),
+                moving_duration_sec=_opt_f(
+                    item.get("movingDuration") if item.get("movingDuration") is not None else item.get("duration")
+                ),
+                distance_m=_opt_f(item.get("distance")),
+                elevation_gain_m=_opt_f(item.get("elevationGain")),
+                elevation_loss_m=_opt_f(item.get("elevationLoss")),
+                avg_speed_mps=_opt_f(item.get("averageSpeed")),
+                max_speed_mps=_opt_f(item.get("maxSpeed")),
                 avg_hr=item.get("averageHR"),
                 max_hr=item.get("maxHR"),
                 calories=item.get("calories"),

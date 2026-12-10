@@ -339,7 +339,7 @@ export function TrainingTab({
                     <td className="mono">
                       {act.corrected_gain_m != null ? (
                         <>+{Math.round(act.corrected_gain_m)} {t.common.meterUnit}</>
-                      ) : act.elevation_gain_m != null && act.elevation_gain_m > 0 ? (
+                      ) : act.elevation_gain_m != null ? (
                         <>
                           +{Math.round(act.elevation_gain_m)} {t.common.meterUnit}
                           <span style={{ fontSize: 10.5, color: 'var(--muted)', marginLeft: 4 }}>
@@ -428,7 +428,7 @@ export function TrainingTab({
                 <div className="kpi-value" style={{ fontSize: 18 }}>
                   {selectedDetail.corrected_gain_m != null ? (
                     <>+{Math.round(selectedDetail.corrected_gain_m)} {t.common.meterUnit}</>
-                  ) : selectedDetail.elevation_gain_m != null && selectedDetail.elevation_gain_m > 0 ? (
+                  ) : selectedDetail.elevation_gain_m != null ? (
                     <>
                       +{Math.round(selectedDetail.elevation_gain_m)} {t.common.meterUnit}
                       <span style={{ fontSize: 11.5, color: 'var(--muted)', fontWeight: 400, marginLeft: 5 }}>
@@ -441,7 +441,7 @@ export function TrainingTab({
                 </div>
                 <div className="kpi-sub">
                   {t.training.rawGps}:{' '}
-                  {selectedDetail.elevation_gain_m != null && selectedDetail.elevation_gain_m > 0
+                  {selectedDetail.elevation_gain_m != null
                     ? `+${Math.round(selectedDetail.elevation_gain_m)} ${t.common.meterUnit}`
                     : '–'}
                 </div>

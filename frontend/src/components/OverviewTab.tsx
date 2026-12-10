@@ -249,7 +249,7 @@ export function OverviewTab({ data, onOpenActivity3D, onGoToTab }: OverviewTabPr
                   <td className="mono">
                     {act.corrected_gain_m != null ? (
                       <>+{Math.round(act.corrected_gain_m)} {t.common.meterUnit}</>
-                    ) : act.elevation_gain_m != null && act.elevation_gain_m > 0 ? (
+                    ) : act.elevation_gain_m != null ? (
                       <>
                         +{Math.round(act.elevation_gain_m)} {t.common.meterUnit}
                         <span style={{ fontSize: 10.5, color: 'var(--muted)', marginLeft: 4 }}>

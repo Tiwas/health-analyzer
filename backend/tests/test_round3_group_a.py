@@ -71,37 +71,9 @@ def test_a1_auto_switch_data_mode_toggle_and_routes_filter(make_app_client):
         assert [a["name"] for a in client.get("/api/activities").json()] == ["My Personal Run"]
         assert [r["name"] for r in client.get("/api/routes").json()] == ["My Route"]
 
-        # Saving a new route while in demo mode auto-switches to personal mode so the route stays visible
-        client.put("/api/settings/data-mode", json={"mode": "demo"})
-        assert client.get("/api/settings/status").json()["data_mode"] == "demo"
-        r_new = client.post(
-            "/api/routes",
-            json={
-                "name": "Fresh Route From Demo",
-                "description": "",
-                "activity_profile": "trail",
-                "anchors": [
-                    {"id": "a1", "lat": 60.0, "lon": 10.0, "label": "S"},
-                    {"id": "a2", "lat": 60.01, "lon": 10.01, "label": "E"},
-                ],
-                "segments": [],
-                "coordinates": [[10.0, 60.0], [10.01, 60.01]],
-                "distance_m": 1200,
-                "elevation_gain_m": 20,
-                "elevation_loss_m": 10,
-                "estimated_duration_sec": 600,
-            },
-        )
-        assert r_new.status_code == 200
-        assert any(
-            isinstance(w, dict) and w.get("code") == "AUTO_SWITCHED_TO_PERSONAL_MODE"
-            for w in r_new.json().get("warnings", [])
-        )
-        assert client.get("/api/settings/status").json()["data_mode"] == "personal"
-        assert any(r["name"] == "Fresh Route From Demo" for r in client.get("/api/routes").json())
-
-        # Editing the demo route while in demo mode also auto-switches to personal mode so it stays visible
-        client.put("/api/settings/data-mode", json={"mode": "demo"})
+        # Since user explicitly toggled demo mode, editing the demo route keeps is_demo=1 and stays in demo mode
+        r_demo_again = client.put("/api/settings/data-mode", json={"mode": "demo"})
+        assert r_demo_again.status_code == 200
         demo_route = client.get("/api/routes").json()[0]
         r_upd = client.put(
             f"/api/routes/{demo_route['id']}",
@@ -119,11 +91,7 @@ def test_a1_auto_switch_data_mode_toggle_and_routes_filter(make_app_client):
             },
         )
         assert r_upd.status_code == 200
-        assert any(
-            isinstance(w, dict) and w.get("code") == "AUTO_SWITCHED_TO_PERSONAL_MODE"
-            for w in r_upd.json().get("warnings", [])
-        )
-        assert client.get("/api/settings/status").json()["data_mode"] == "personal"
+        assert client.get("/api/settings/status").json()["data_mode"] == "demo"
         assert any(r["name"] == "Edited Demo Route" for r in client.get("/api/routes").json())
 
 

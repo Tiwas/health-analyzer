@@ -167,13 +167,19 @@ def create_planned_route(route: PlannedRouteIn) -> dict[str, Any]:
 def update_planned_route(route_id: int, route: PlannedRouteIn) -> dict[str, Any]:
     now = datetime.now(timezone.utc).isoformat()
     with get_conn() as conn:
-        cur = conn.execute(
+        existing = conn.execute(
+            "SELECT is_demo FROM planned_routes WHERE id = ?",
+            (route_id,),
+        ).fetchone()
+        if not existing:
+            raise api_error(404, "ROUTE_NOT_FOUND", "Planned route not found.")
+        conn.execute(
             """
             UPDATE planned_routes SET
                 name = ?, description = ?, activity_profile = ?, anchors_json = ?,
                 segments_json = ?, coordinates_json = ?, distance_m = ?,
                 elevation_gain_m = ?, elevation_loss_m = ?, estimated_duration_sec = ?,
-                is_demo = 0, updated_at = ?
+                updated_at = ?
             WHERE id = ?
             """,
             (
@@ -191,9 +197,7 @@ def update_planned_route(route_id: int, route: PlannedRouteIn) -> dict[str, Any]
                 route_id,
             ),
         )
-        if cur.rowcount == 0:
-            raise api_error(404, "ROUTE_NOT_FOUND", "Planned route not found.")
-        switched = ensure_personal_mode_on_write(conn)
+        switched = False if existing["is_demo"] else ensure_personal_mode_on_write(conn)
     warnings = [auto_switch_personal_notice()] if switched else []
     return {"id": route_id, **route.model_dump(), "updated_at": now, "warnings": warnings}
 

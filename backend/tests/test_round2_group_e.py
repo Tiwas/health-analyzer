@@ -146,11 +146,11 @@ def test_e5_demo_route_put_clears_is_demo_and_migration_checks_coords(make_app_c
         }
         r_put = client.put(f"/api/routes/{demo_route['id']}", json=updated_payload)
         assert r_put.status_code == 200
-        # Restarting (re-running init_db) must NOT reclassify the user-edited route back to is_demo=1
+        # Editing a demo route keeps is_demo=1 so clear-demo still removes demo routes cleanly
         db_mod.init_db()
         client.post("/api/settings/clear-demo")
         remaining = client.get("/api/routes").json()
-        assert any(r["id"] == demo_route["id"] for r in remaining)
+        assert not any(r["id"] == demo_route["id"] for r in remaining)
 
         # Legacy migration (when marker not yet recorded) marks unmodified demo route as is_demo=1,
         # and leaves modified route with same name as is_demo=0

@@ -144,7 +144,10 @@ def auto_switch_personal_notice() -> dict[str, Any]:
 
 
 def ensure_personal_mode_on_write(conn: Any) -> bool:
-    """Switch active mode from 'demo' to 'personal' on first personal data write without deleting demo rows."""
+    """Switch active mode from 'demo' to 'personal' on first personal write unless user manually toggled mode."""
+    user_set = conn.execute("SELECT value FROM app_settings WHERE key = 'data_mode_user_set'").fetchone()
+    if user_set and user_set["value"] == "1":
+        return False
     if get_data_mode(conn) != "demo":
         return False
     conn.execute(
@@ -161,17 +164,24 @@ def set_data_mode(mode: str) -> dict[str, Any]:
     if mode == "demo":
         if not has_demo_data():
             seed_demo_data_if_empty(force=True)
-        else:
-            with get_conn() as conn:
-                conn.execute(
-                    "INSERT INTO app_settings(key, value) VALUES ('data_mode', 'demo') "
-                    "ON CONFLICT(key) DO UPDATE SET value = 'demo'"
-                )
+        with get_conn() as conn:
+            conn.execute(
+                "INSERT INTO app_settings(key, value) VALUES ('data_mode', 'demo') "
+                "ON CONFLICT(key) DO UPDATE SET value = 'demo'"
+            )
+            conn.execute(
+                "INSERT INTO app_settings(key, value) VALUES ('data_mode_user_set', '1') "
+                "ON CONFLICT(key) DO UPDATE SET value = '1'"
+            )
     else:
         with get_conn() as conn:
             conn.execute(
                 "INSERT INTO app_settings(key, value) VALUES ('data_mode', 'personal') "
                 "ON CONFLICT(key) DO UPDATE SET value = 'personal'"
+            )
+            conn.execute(
+                "INSERT INTO app_settings(key, value) VALUES ('data_mode_user_set', '1') "
+                "ON CONFLICT(key) DO UPDATE SET value = '1'"
             )
     with get_conn() as conn:
         return {"data_mode": get_data_mode(conn), "has_demo_data": has_demo_data(conn)}

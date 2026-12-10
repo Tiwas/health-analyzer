@@ -130,15 +130,22 @@ async def oauth_callback(
     try:
         frontend_origin = await exchange_oauth_code(provider, code=code, state=state)
     except OAuthCallbackError as exc:
-        return _oauth_error_response(exc.frontend_origin, provider, exc.code, exc.message)
+        return _oauth_error_response(
+            exc.frontend_origin,
+            provider,
+            exc.code,
+            f"Could not complete sign-in for {provider}.",
+        )
     except DomainError as exc:
+        logger.warning("OAuth callback domain error for %s (%s): %s", provider, exc.code, exc.message)
         return HTMLResponse(
-            f"<h3>Could not complete sign-in for {safe_provider}: {escape(exc.message)}</h3>",
+            f"<h3>Could not complete sign-in for {safe_provider}.</h3>",
             status_code=400,
         )
     except Exception as exc:
+        logger.warning("OAuth callback unexpected error for %s (%s): %s", provider, type(exc).__name__, exc)
         return HTMLResponse(
-            f"<h3>Could not complete sign-in for {safe_provider}: {escape(str(exc))}</h3>",
+            f"<h3>Could not complete sign-in for {safe_provider}.</h3>",
             status_code=400,
         )
 
