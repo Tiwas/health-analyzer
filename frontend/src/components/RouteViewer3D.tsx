@@ -421,9 +421,11 @@ export function RouteViewer3D({
     };
   }, []);
 
-  // Reset per-activity reference track selection if it pointed to an internal track of a previous activity
+  // Reset per-activity reference selection if it pointed to an internal track or matches the newly selected primary activity
   useEffect(() => {
-    setReferenceSpec((prev) => (prev.startsWith('track:') ? '' : prev));
+    setReferenceSpec((prev) =>
+      prev.startsWith('track:') || (activeId != null && prev === `act:${activeId}`) ? '' : prev,
+    );
     setSelectedAlignKey(null);
   }, [activeId]);
 
@@ -524,7 +526,10 @@ export function RouteViewer3D({
     if (referenceSpec.startsWith('act:')) {
       const refActId = Number(referenceSpec.slice(4));
       const refCacheKey = `${privacyCacheKey}:${refActId}`;
-      const refAct = hasOwnKey(overlayDetails, refCacheKey) ? overlayDetails[refCacheKey] : undefined;
+      const refAct =
+        refActId !== detail?.id && hasOwnKey(overlayDetails, refCacheKey)
+          ? overlayDetails[refCacheKey]
+          : undefined;
       if (refAct && refAct.tracks.length > 0) {
         const refTrk = refAct.tracks[0];
         const pts = (useSnapped && refTrk.snapped_points ? refTrk.snapped_points : refTrk.points).filter(
@@ -694,6 +699,7 @@ export function RouteViewer3D({
 
   const isReferenceLoading =
     referenceSpec.startsWith('act:') &&
+    Number(referenceSpec.slice(4)) !== detail?.id &&
     !hasOwnKey(overlayDetails, `${privacyCacheKey}:${Number(referenceSpec.slice(4))}`);
 
   // Reset colorBy away from 'deviation' only when reference is cleared or finished loading without a valid deviation
