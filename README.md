@@ -181,3 +181,7 @@ npm run build
 ## Contributing & Code Review
 
 Contributions—including new translations, bug fixes, documentation improvements, and features—are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for a step-by-step guide to adding a new language, setting up local development, and submitting a Pull Request. All Pull Requests must be reviewed and approved via `@codex review` before merging.
+
+---
+
+*This project has been created with the help of AI agents.*
