@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import base64
+import hmac
 import json
 import logging
 import secrets
 import time
 from datetime import date, datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlencode
 
 import httpx
@@ -14,7 +15,8 @@ import httpx
 from .. import config
 from ..db import get_conn, replace_own_activity_tracks, upsert_activity
 from ..errors import DomainError, OAuthCallbackError, structured_msg
-from .geo import haversine_m, optional_float
+from .geo import haversine_m
+from .numbers import optional_float
 from .priority import detect_and_resolve_overlaps, normalize_utc_iso
 from .sample_data import auto_switch_personal_notice, ensure_personal_mode_on_write
 
@@ -190,44 +192,43 @@ def _is_oauth_state_expired(st_data: dict[str, Any]) -> bool:
     return (time.time() - float(created_at)) > OAUTH_STATE_TTL_S
 
 
-def _pop_oauth_state(provider: str) -> dict[str, Any] | None:
-    """Atomically read and delete the stored OAuth state JSON for provider; returns None if missing or expired."""
-    with get_conn() as conn:
-        st_row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (f"oauth_state_{provider}",)).fetchone()
-        conn.execute("DELETE FROM app_settings WHERE key = ?", (f"oauth_state_{provider}",))
-    if not st_row:
-        return None
-    try:
-        parsed = json.loads(st_row["value"])
-        if not isinstance(parsed, dict):
-            return None
-        if _is_oauth_state_expired(parsed):
-            return None
-        return parsed
-    except Exception:
-        return None
-
-
-def pop_oauth_state_frontend(provider: str, state: str | None) -> str | None:
-    """Validate state against the stored OAuth state for provider; delete and return frontend_origin only on match."""
+def _take_oauth_state(
+    provider: str,
+    state: str | None,
+) -> tuple[Literal["missing", "invalid", "ok"], dict[str, Any] | None]:
+    """Validate OAuth state without deleting on mismatch; delete only when matched or expired/corrupt."""
     key = f"oauth_state_{provider}"
     with get_conn() as conn:
         st_row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
         if not st_row:
-            return None
+            return "missing", None
         try:
             parsed = json.loads(st_row["value"])
         except Exception:
             conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
-            return None
+            return "missing", None
         if not isinstance(parsed, dict) or _is_oauth_state_expired(parsed):
             conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
-            return None
+            return "missing", None
         expected_state = parsed.get("state")
-        if not expected_state or not state or not secrets.compare_digest(state, expected_state):
-            return None
+        if (
+            not isinstance(expected_state, str)
+            or not expected_state
+            or not isinstance(state, str)
+            or not state
+            or not hmac.compare_digest(state.encode("utf-8"), expected_state.encode("utf-8"))
+        ):
+            return "invalid", parsed
         conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
-        return (parsed.get("frontend") or "").strip().rstrip("/")
+        return "ok", parsed
+
+
+def pop_oauth_state_frontend(provider: str, state: str | None) -> str | None:
+    """Validate state against the stored OAuth state for provider; delete and return frontend_origin only on match."""
+    status, parsed = _take_oauth_state(provider, state)
+    if status != "ok" or not parsed:
+        return None
+    return (parsed.get("frontend") or "").strip().rstrip("/")
 
 
 def build_authorize_url(provider: str, redirect_uri: str, frontend_origin: str = "") -> str:
@@ -279,14 +280,13 @@ async def exchange_oauth_code(provider: str, code: str, state: str | None) -> st
         raise DomainError("OAUTH_NOT_SUPPORTED", f"Invalid OAuth2 provider: {provider}.", provider=provider)
 
     rec = get_provider_record(provider)
-    st_data = _pop_oauth_state(provider)
-    if not st_data:
+    st_status, st_data = _take_oauth_state(provider, state)
+    if st_status == "missing" or not st_data:
         raise DomainError("OAUTH_STATE_MISSING", "Missing or expired OAuth state in session.")
-    expected_state = st_data.get("state")
     redirect_uri = st_data.get("redirect_uri", "")
     frontend_origin = (st_data.get("frontend") or "").strip().rstrip("/")
     origin_allowed = bool(frontend_origin and config.settings.is_allowed_origin(frontend_origin))
-    if not expected_state or not state or not secrets.compare_digest(state, expected_state):
+    if st_status == "invalid":
         raise OAuthCallbackError(
             "OAUTH_STATE_INVALID",
             "Invalid OAuth state parameter.",

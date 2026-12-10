@@ -17,12 +17,24 @@ import gpxpy
 
 from .. import config
 from ..errors import DomainError
-from .geo import haversine_m, compute_elevation_stats, optional_float, smooth_speeds
+from .geo import haversine_m, compute_elevation_stats, smooth_speeds
+from .numbers import optional_float
 
 logger = logging.getLogger(__name__)
 
 MAX_XML_DEPTH = 64
 MAX_KMZ_KML_FILES = 50
+MAX_ZIP_ENTRIES = 1000
+
+
+def _check_zip_entry_count(raw: bytes) -> None:
+    if raw.count(b"PK\x01\x02") > MAX_ZIP_ENTRIES:
+        raise DomainError(
+            "ZIP_TOO_MANY_ENTRIES",
+            f"ZIP archive contains too many entries (max {MAX_ZIP_ENTRIES}).",
+            status_code=400,
+            max_entries=MAX_ZIP_ENTRIES,
+        )
 
 
 def _check_xml_size(raw: bytes) -> None:
@@ -423,6 +435,7 @@ def _read_zip_entry_bounded(zf: zipfile.ZipFile, name: str, max_bytes: int) -> b
 
 def _unpack_fit_if_zip(raw: bytes, max_unzipped_bytes: int | None = None, filename: str = "upload.zip") -> bytes:
     if raw[:2] == b"PK":
+        _check_zip_entry_count(raw)
         limit = max_unzipped_bytes if max_unzipped_bytes is not None else max(1, config.settings.max_unzipped_mb) * 1024 * 1024
         with zipfile.ZipFile(io.BytesIO(raw)) as zf:
             for name in zf.namelist():
@@ -874,6 +887,7 @@ def parse_kml_bytes(raw: bytes, filename: str = "upload.kml") -> dict[str, Any]:
 
 def parse_kmz_bytes(raw: bytes, filename: str = "upload.kmz") -> dict[str, Any]:
     """Parse a KMZ archive (ZIP containing one or more KML documents such as Garmin Explore exports)."""
+    _check_zip_entry_count(raw)
     max_unzipped_mb = min(max(1, config.settings.max_unzipped_mb), max(1, config.settings.max_xml_mb))
     max_total_bytes = max_unzipped_mb * 1024 * 1024
     with zipfile.ZipFile(io.BytesIO(raw)) as zf:

@@ -62,12 +62,16 @@ def test_a3_oauth_error_requires_matching_state_and_enforces_ttl(make_app_client
 
         # 1) Start OAuth at fixed timestamp t=1000
         with patch.object(prov_mod.time, "time", return_value=1000.0):
-            r_auth = client.get("/api/providers/strava/authorize?frontend_origin=http://localhost:5173")
+            r_auth = client.post("/api/providers/strava/authorize?frontend_origin=http://localhost:5173")
         assert r_auth.status_code == 200
         auth_url = r_auth.json()["authorize_url"]
         real_state = parse_qs(urlparse(auth_url).query)["state"][0]
+        with db_mod.get_conn() as conn:
+            before_val = conn.execute(
+                "SELECT value FROM app_settings WHERE key = 'oauth_state_strava'"
+            ).fetchone()["value"]
 
-        # 2) Callback with error and WRONG state must NOT delete stored state and returns 400 fixed HTML
+        # 2) Callback with error and WRONG state must NOT modify stored state and returns 400 fixed HTML
         with patch.object(prov_mod.time, "time", return_value=1010.0):
             r_spoof = client.get(
                 "/api/providers/strava/callback?error=access_denied&state=wrong-state",
@@ -78,7 +82,7 @@ def test_a3_oauth_error_requires_matching_state_and_enforces_ttl(make_app_client
         assert "access_denied" not in r_spoof.text
         with db_mod.get_conn() as conn:
             row = conn.execute("SELECT value FROM app_settings WHERE key = 'oauth_state_strava'").fetchone()
-            assert row is not None, "Spoofed error callback deleted the stored OAuth state!"
+            assert row is not None and row["value"] == before_val, "Spoofed error callback modified stored OAuth state!"
 
         # 3) Callback with error and MATCHING state deletes stored state and redirects with 307
         with patch.object(prov_mod.time, "time", return_value=1020.0):
@@ -98,7 +102,7 @@ def test_a3_oauth_error_requires_matching_state_and_enforces_ttl(make_app_client
         from app.errors import DomainError
 
         with patch.object(prov_mod.time, "time", return_value=2000.0):
-            r_auth2 = client.get("/api/providers/strava/authorize?frontend_origin=http://localhost:5173")
+            r_auth2 = client.post("/api/providers/strava/authorize?frontend_origin=http://localhost:5173")
         real_state2 = parse_qs(urlparse(r_auth2.json()["authorize_url"]).query)["state"][0]
 
         with patch.object(prov_mod.time, "time", return_value=2601.0):

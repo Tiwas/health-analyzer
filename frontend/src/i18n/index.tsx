@@ -35,14 +35,18 @@ export function interpolate(template: string, vars?: Record<string, string | num
   return template.replace(/\{\{(\w+)\}\}/g, (_, k) => String(vars[k] ?? ''));
 }
 
+export function hasOwnKey(obj: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
 export function formatStructuredMessage(item: StructuredMessage, locale: LocaleCode): string {
   if (typeof item === 'string') return item;
   const dict = LOCALES[locale].dict;
   const msgMap = dict.messages as Record<string, string>;
   const errMap = dict.errors as Record<string, string>;
-  const tpl = Object.hasOwn(msgMap, item.code)
+  const tpl = hasOwnKey(msgMap, item.code)
     ? msgMap[item.code]
-    : Object.hasOwn(errMap, item.code)
+    : hasOwnKey(errMap, item.code)
       ? errMap[item.code]
       : undefined;
   if (tpl) return interpolate(tpl, item.params);

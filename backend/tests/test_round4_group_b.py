@@ -12,7 +12,7 @@ def test_b1_oauth_invalid_state_redirects_and_missing_state_hides_exception_deta
         )
 
         # 1) Invalid state when stored state has allowed origin -> 307 redirect with OAUTH_STATE_INVALID
-        r_auth = client.get("/api/providers/oura/authorize?frontend_origin=http://localhost:5173")
+        r_auth = client.post("/api/providers/oura/authorize?frontend_origin=http://localhost:5173")
         assert r_auth.status_code == 200
         r_bad = client.get(
             "/api/providers/oura/callback?code=abc&state=wrongstate",
@@ -22,6 +22,8 @@ def test_b1_oauth_invalid_state_redirects_and_missing_state_hides_exception_deta
         assert r_bad.headers["location"] == "http://localhost:5173/?oauth_error=OAUTH_STATE_INVALID&provider=oura"
 
         # 2) Missing state -> 400 HTML with fixed message (no internal exception details)
+        with db_mod.get_conn() as conn:
+            conn.execute("DELETE FROM app_settings WHERE key = 'oauth_state_oura'")
         r_missing = client.get(
             "/api/providers/oura/callback?code=abc&state=nonexistent",
             follow_redirects=False,

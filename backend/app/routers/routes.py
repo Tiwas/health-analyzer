@@ -32,7 +32,7 @@ from ..services.geo import (
 )
 from ..services.geocoding import geocode_query
 from ..services.gpx_export import export_route_to_gpx
-from ..services.privacy import get_or_create_privacy_salt, load_privacy_settings
+from ..services.privacy import load_privacy_context
 from ..services.routing import route_segment_valhalla
 from ..services.sample_data import auto_switch_personal_notice, ensure_personal_mode_on_write, get_data_mode
 from ..uploads import parse_activity_file_async, read_upload_bytes
@@ -43,14 +43,12 @@ router = APIRouter(prefix="/api/routes", tags=["routes"])
 def _load_route_privacy_zone(
     fallback_lon_lat: list[tuple[float, float]] | None = None,
 ) -> tuple[list[tuple[float, float]], float]:
-    with get_conn() as conn:
-        cfg = load_privacy_settings(conn)
-        if not cfg.get("enabled"):
-            return [], 0.0
-        radius_m = float(cfg["radius_m"])
-        if radius_m <= 0:
-            return [], 0.0
-        salt = get_or_create_privacy_salt(conn)
+    cfg, salt = load_privacy_context()
+    if not cfg.get("enabled") or not salt:
+        return [], 0.0
+    radius_m = float(cfg["radius_m"])
+    if radius_m <= 0:
+        return [], 0.0
     home_lat = cfg.get("home_lat")
     home_lon = cfg.get("home_lon")
     if home_lat is not None and home_lon is not None:

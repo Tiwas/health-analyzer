@@ -14,7 +14,7 @@ from .. import config
 from ..config import settings
 from ..db import get_conn, replace_own_activity_tracks, upsert_activity
 from ..errors import DomainError, structured_msg
-from .geo import optional_float
+from .numbers import optional_float
 from .parsers import parse_fit_bytes
 from .priority import detect_and_resolve_overlaps, normalize_utc_iso
 from .sample_data import auto_switch_personal_notice, ensure_personal_mode_on_write

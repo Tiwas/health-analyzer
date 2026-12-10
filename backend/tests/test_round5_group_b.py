@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -60,7 +59,7 @@ def test_b2_token_refresh_without_access_token_or_status_omits_status_param(make
                 INSERT INTO provider_tokens (provider, auth_type, client_id, client_secret, access_token, refresh_token, expires_at)
                 VALUES ('oura', 'oauth2', 'cid', 'csec', 'tok', 'rtok', ?)
                 """,
-                ((datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(),),
+                ("2000-01-01T00:00:00+00:00",),
             )
 
         def missing_token_handler(request: httpx.Request) -> httpx.Response:
@@ -158,7 +157,7 @@ def test_b4_salt_never_leaks_across_api_and_snap_segment_excludes_effective_zone
             sent_to_valhalla.extend(points)
             return [[lon, lat] for lon, lat in points], 100.0, True, {"code": "SEGMENT_SNAPPED", "message": "ok", "params": {"mode": mode}}
 
-        # Points at 305 m from home (outside base r=300, inside effective zone >= r + 0.35*r = 405 m)
+        # Points at 305 m from home: excluded under the locked fixed_salt effective zone (radius + center shift)
         dlat_305 = 305.0 / 111320.0
         dlon_305 = 305.0 / (111320.0 * 0.5)
         snap_points = [
@@ -179,7 +178,9 @@ def test_b4_salt_never_leaks_across_api_and_snap_segment_excludes_effective_zone
 def test_b5_readme_documents_fixed_limits_and_salted_shifted_privacy_zone():
     repo_root = Path(__file__).resolve().parents[2]
     readme = (repo_root / "README.md").read_text(encoding="utf-8")
-    assert "MAX_XML_DEPTH" in readme or "64" in readme
-    assert "MAX_KMZ_KML_FILES" in readme or "50" in readme
+    assert "MAX_XML_DEPTH" in readme
+    assert "MAX_KMZ_KML_FILES" in readme
+    assert "MAX_ZIP_ENTRIES" in readme
+    assert "OAUTH_STATE_TTL_S" in readme
     assert "salt" in readme.lower()
     assert "shift" in readme.lower()

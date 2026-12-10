@@ -72,7 +72,7 @@ def update_credentials(provider: str, body: ProviderCredentialsIn) -> dict[str, 
     )
 
 
-@router.get("/{provider}/authorize")
+@router.post("/{provider}/authorize")
 def get_authorize_url(
     provider: str,
     request: Request,
@@ -98,6 +98,10 @@ def get_authorize_url(
     return {"authorize_url": url, "redirect_uri": redirect_uri}
 
 
+def _oauth_signin_error_html(provider: str) -> HTMLResponse:
+    return HTMLResponse(f"<h3>Could not complete sign-in for {escape(provider)}.</h3>", status_code=400)
+
+
 def _oauth_error_response(origin: str, provider: str, code: str, fallback_text: str):
     cleaned_origin = (origin or "").strip().rstrip("/")
     if cleaned_origin and config.settings.is_allowed_origin(cleaned_origin):
@@ -120,7 +124,7 @@ async def oauth_callback(
     if error:
         saved_origin = pop_oauth_state_frontend(provider, state)
         if saved_origin is None:
-            return HTMLResponse(f"<h3>Could not complete sign-in for {safe_provider}.</h3>", status_code=400)
+            return _oauth_signin_error_html(provider)
         return _oauth_error_response(
             saved_origin,
             provider,
@@ -130,7 +134,7 @@ async def oauth_callback(
     if not code:
         saved_origin = pop_oauth_state_frontend(provider, state)
         if saved_origin is None:
-            return HTMLResponse(f"<h3>Could not complete sign-in for {safe_provider}.</h3>", status_code=400)
+            return _oauth_signin_error_html(provider)
         return _oauth_error_response(
             saved_origin,
             provider,
@@ -151,10 +155,7 @@ async def oauth_callback(
             logger.warning("OAuth callback domain error for %s (%s): %s", provider, exc.code, exc.message)
         else:
             logger.warning("OAuth callback unexpected error for %s (%s): %s", provider, type(exc).__name__, str(exc)[:250])
-        return HTMLResponse(
-            f"<h3>Could not complete sign-in for {safe_provider}.</h3>",
-            status_code=400,
-        )
+        return _oauth_signin_error_html(provider)
 
     cleaned_origin = (frontend_origin or "").strip().rstrip("/")
     if cleaned_origin and not config.settings.is_allowed_origin(cleaned_origin):

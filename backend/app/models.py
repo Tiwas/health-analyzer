@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from typing import Any, Literal
-from pydantic import BaseModel, Field, conlist
+from pydantic import BaseModel, Field, conlist, model_validator
 
-from .services.privacy import DEFAULT_PRIVACY_RADIUS_M
+from .services.privacy import DEFAULT_PRIVACY_RADIUS_M, MAX_PRIVACY_RADIUS_M
 
 SourceId = Literal[
     "oura",
@@ -161,9 +161,15 @@ class SyncRequest(BaseModel):
 
 class PrivacySettingsIn(BaseModel):
     enabled: bool = False
-    home_lat: float | None = None
-    home_lon: float | None = None
-    radius_m: float = DEFAULT_PRIVACY_RADIUS_M
+    home_lat: float | None = Field(default=None, ge=-90.0, le=90.0, allow_inf_nan=False)
+    home_lon: float | None = Field(default=None, ge=-180.0, le=180.0, allow_inf_nan=False)
+    radius_m: float = Field(default=DEFAULT_PRIVACY_RADIUS_M, gt=0.0, le=MAX_PRIVACY_RADIUS_M, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _validate_home_pair(self) -> PrivacySettingsIn:
+        if (self.home_lat is None) != (self.home_lon is None):
+            raise ValueError("Both home_lat and home_lon must be provided together, or both omitted.")
+        return self
 
 
 class ApiKeyUpdateIn(BaseModel):

@@ -19,7 +19,7 @@ import {
   Unlink,
 } from 'lucide-react';
 import { api } from '../api/client';
-import { formatStructuredMessage, useI18n, type StructuredMessage } from '../i18n';
+import { formatStructuredMessage, hasOwnKey, useI18n, type StructuredMessage } from '../i18n';
 import type { ProviderStatus, SourcePriorities, SystemStatus } from '../types/garmin';
 import {
   formatGeolocationError,
@@ -36,11 +36,12 @@ interface SettingsSyncTabProps {
 // Any web page can send the browser to the OAuth return address (?oauth_connected=<provider>),
 // so the automatic sync after OAuth only runs when this tab started the flow for that provider.
 const OAUTH_PENDING_KEY = 'oauth_pending_provider';
+const OAUTH2_PROVIDERS = new Set(['oura', 'withings', 'strava']);
 
 export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) {
   const { t, fmt, locale } = useI18n();
   const sourceLabel = (src: string) =>
-    Object.hasOwn(t.sources, src) ? (t.sources as Record<string, string>)[src] : src;
+    hasOwnKey(t.sources, src) ? (t.sources as Record<string, string>)[src] : src;
   const [apiKey, setApiKey] = useState('');
   const [clearDemoOnSave, setClearDemoOnSave] = useState(true);
   const [daysBack, setDaysBack] = useState(90);
@@ -58,6 +59,7 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
   const [homeLat, setHomeLat] = useState(status?.privacy_settings.home_lat?.toString() ?? '');
   const [homeLon, setHomeLon] = useState(status?.privacy_settings.home_lon?.toString() ?? '');
   const [radiusM, setRadiusM] = useState(status?.privacy_settings.radius_m?.toString() ?? '300');
+  const [privacyError, setPrivacyError] = useState<string | null>(null);
   const privDirtyRef = useRef({ enabled: false, homeLat: false, homeLon: false, radiusM: false });
 
   useEffect(() => {
@@ -170,21 +172,23 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
     }
     if (oauthError) {
       const errMap = t.errors as Record<string, string>;
-      const safeCode =
-        oauthError.startsWith('OAUTH_') && Object.hasOwn(errMap, oauthError)
-          ? oauthError
-          : 'OAUTH_PROVIDER_ERROR';
-      const safeProvider =
-        oauthProvider && Object.hasOwn(t.sources, oauthProvider) ? sourceLabel(oauthProvider) : '';
-      setError(
-        formatStructuredMessage(
-          {
-            code: safeCode,
-            params: { provider: safeProvider },
-          },
-          locale,
-        ),
-      );
+      if (!oauthProvider || !OAUTH2_PROVIDERS.has(oauthProvider)) {
+        setError(formatStructuredMessage({ code: 'OAUTH_SIGNIN_FAILED' }, locale));
+      } else {
+        const safeCode =
+          oauthError.startsWith('OAUTH_') && hasOwnKey(errMap, oauthError)
+            ? oauthError
+            : 'OAUTH_PROVIDER_ERROR';
+        setError(
+          formatStructuredMessage(
+            {
+              code: safeCode,
+              params: { provider: sourceLabel(oauthProvider) },
+            },
+            locale,
+          ),
+        );
+      }
     }
     loadProvidersAndPriorities()
       .then((provList) => {
@@ -338,14 +342,52 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
       );
     });
 
-  const handleSavePrivacy = () =>
-    runAction(
+  const handleSavePrivacy = () => {
+    setPrivacyError(null);
+    const parseDecimal = (raw: string) => Number(raw.trim().replace(',', '.'));
+
+    const latRaw = homeLat.trim();
+    const lonRaw = homeLon.trim();
+    let parsedLat: number | null = null;
+    let parsedLon: number | null = null;
+
+    if ((latRaw !== '') !== (lonRaw !== '')) {
+      setPrivacyError(t.settings.privacyCoordsPairInvalid);
+      setError(t.settings.privacyCoordsPairInvalid);
+      return;
+    }
+    if (latRaw !== '' && lonRaw !== '') {
+      parsedLat = parseDecimal(latRaw);
+      parsedLon = parseDecimal(lonRaw);
+      if (
+        !Number.isFinite(parsedLat) ||
+        !Number.isFinite(parsedLon) ||
+        parsedLat < -90 ||
+        parsedLat > 90 ||
+        parsedLon < -180 ||
+        parsedLon > 180
+      ) {
+        setPrivacyError(t.settings.privacyCoordsRangeInvalid);
+        setError(t.settings.privacyCoordsRangeInvalid);
+        return;
+      }
+    }
+
+    const radRaw = radiusM.trim();
+    const parsedRadius = parseDecimal(radRaw);
+    if (radRaw === '' || !Number.isFinite(parsedRadius) || parsedRadius <= 0 || parsedRadius > 10000) {
+      setPrivacyError(t.settings.privacyRadiusInvalid);
+      setError(t.settings.privacyRadiusInvalid);
+      return;
+    }
+
+    return runAction(
       async () => {
         await api.savePrivacy({
           enabled: privEnabled,
-          home_lat: homeLat ? Number(homeLat) : null,
-          home_lon: homeLon ? Number(homeLon) : null,
-          radius_m: Number(radiusM) || 300,
+          home_lat: parsedLat,
+          home_lon: parsedLon,
+          radius_m: parsedRadius,
         });
         privDirtyRef.current = { enabled: false, homeLat: false, homeLon: false, radiusM: false };
         await onRefreshAll();
@@ -353,6 +395,7 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
       },
       { clearMessage: false },
     );
+  };
 
   const handleUseBrowserHomeCoords = async () => {
     setGeoBusy(true);
@@ -902,6 +945,11 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
             {t.settings.savePrivacy}
           </button>
         </div>
+        {privacyError && (
+          <div className="alert alert-error" style={{ padding: '8px 12px', fontSize: 12.5 }}>
+            {privacyError}
+          </div>
+        )}
 
         <div style={{ borderTop: '1px solid var(--border)', paddingTop: 10 }}>
           <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 500 }}>

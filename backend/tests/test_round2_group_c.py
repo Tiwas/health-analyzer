@@ -115,7 +115,7 @@ def test_c2_parser_and_oauth_errors_use_dedicated_codes_without_norwegian(make_a
             "/api/providers/oura/credentials",
             json={"client_id": "cid", "client_secret": "csec"},
         )
-        r_auth = client.get("/api/providers/oura/authorize?frontend_origin=http://localhost:5173")
+        r_auth = client.post("/api/providers/oura/authorize?frontend_origin=http://localhost:5173")
         state = parse_qs(urlparse(r_auth.json()["authorize_url"]).query)["state"][0]
         r_cb = client.get(
             f"/api/providers/oura/callback?error=access_denied&state={state}",
