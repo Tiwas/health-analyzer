@@ -124,10 +124,9 @@ def is_point_in_privacy_zone(
 
 
 def _hmac_unit_float(salt: str, label: str) -> float:
-    if salt:
-        digest = hmac.new(salt.encode("utf-8"), label.encode("utf-8"), hashlib.sha256).digest()
-    else:
-        digest = hashlib.sha256(label.encode("utf-8")).digest()
+    if not salt:
+        raise ValueError("Privacy zone salt must not be empty.")
+    digest = hmac.new(salt.encode("utf-8"), label.encode("utf-8"), hashlib.sha256).digest()
     return int.from_bytes(digest[:8], "big") / float(1 << 64)
 
 
@@ -143,7 +142,9 @@ def shift_privacy_anchor(
     salt: str,
 ) -> tuple[tuple[float, float], float]:
     """Deterministically shift an anchor by secret d in [0.15*r, 0.35*r] (<= r/2) in a secret direction."""
-    if radius_m <= 0 or not salt:
+    if not salt:
+        raise ValueError("Privacy zone salt must not be empty.")
+    if radius_m <= 0:
         return (lat, lon), 0.0
     # The radius is part of the key: with a direction shared across radii, the centres for two
     # radii would lie on one line through home, and home could be solved from them.
@@ -163,15 +164,15 @@ def shift_privacy_anchor(
 
 def effective_privacy_radius(
     radius_m: float,
-    seed_id: int | str | None = None,
-    salt: str = "",
+    seed_id: int | str,
+    salt: str,
     min_offset_m: float = 0.0,
 ) -> float:
     """Return a deterministic HMAC-salted radius >= radius_m + min_offset_m so cutoffs cannot be predicted."""
+    if not salt:
+        raise ValueError("Privacy zone salt must not be empty.")
     if radius_m <= 0:
         return radius_m
-    if seed_id is None and not salt:
-        return round(radius_m + min_offset_m, 2)
     frac = _hmac_unit_float(salt, f"privacy_zone:{seed_id}")
     return round(radius_m + min_offset_m + frac * (radius_m * 0.35), 2)
 
@@ -184,6 +185,8 @@ def resolve_privacy_zone(
     salt: str,
 ) -> tuple[list[tuple[float, float]], float]:
     """Shift privacy anchors secretly and return an effective radius guaranteeing full base-radius coverage."""
+    if not salt:
+        raise ValueError("Privacy zone salt must not be empty.")
     if radius_m <= 0 or not anchors:
         return anchors, 0.0
     shifted: list[tuple[float, float]] = []

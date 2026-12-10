@@ -88,7 +88,13 @@ def get_authorize_url(
     except DomainError as exc:
         raise api_error(exc.status_code, exc.code, exc.message, **exc.params) from exc
     except Exception as exc:
-        raise api_error(400, "OAUTH_AUTHORIZE_FAILED", str(exc), reason=str(exc)) from exc
+        logger.warning("OAuth authorize failed for %s (%s): %s", provider, type(exc).__name__, str(exc)[:250])
+        raise api_error(
+            400,
+            "OAUTH_AUTHORIZE_FAILED",
+            "Could not start authorization.",
+            reason=type(exc).__name__,
+        ) from exc
     return {"authorize_url": url, "redirect_uri": redirect_uri}
 
 

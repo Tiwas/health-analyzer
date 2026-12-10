@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 from fastapi import APIRouter
@@ -26,6 +27,7 @@ from ..uploads import parse_activity_path_async
 from .providers import _get_sync_lock
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
+logger = logging.getLogger(__name__)
 
 
 def _mask_key(key: str) -> str:
@@ -99,7 +101,13 @@ async def trigger_garmin_sync(req: SyncRequest) -> dict[str, Any]:
         except DomainError as exc:
             raise api_error(exc.status_code, exc.code, exc.message, **exc.params) from exc
         except Exception as exc:
-            raise api_error(502, "GARMIN_SYNC_FAILED", f"Garmin sync failed: {exc}", reason=str(exc)) from exc
+            logger.warning("Garmin sync failed (%s): %s", type(exc).__name__, str(exc)[:250])
+            raise api_error(
+                502,
+                "GARMIN_SYNC_FAILED",
+                "Garmin sync failed.",
+                reason=type(exc).__name__,
+            ) from exc
     return result
 
 

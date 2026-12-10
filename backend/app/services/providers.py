@@ -411,7 +411,6 @@ async def _ensure_valid_access_token(provider: str, client: httpx.AsyncClient) -
                 f"{meta['label']} token refresh failed.",
                 status_code=502,
                 provider=meta["label"],
-                status=status_val if status_val is not None else "",
             )
         payload = payload.get("body") or {}
 
@@ -424,7 +423,6 @@ async def _ensure_valid_access_token(provider: str, client: httpx.AsyncClient) -
             f"Could not refresh token for {meta['label']}.",
             status_code=502,
             provider=meta["label"],
-            status="",
         )
 
     exp_dt = _resolve_token_expiry(payload, provider)
@@ -523,12 +521,13 @@ async def _sync_oura(client: httpx.AsyncClient, token: str, start_s: str, end_s:
             r.raise_for_status()
             return r.json().get("data") or []
         except Exception as exc:
+            logger.warning("Oura %s failed (%s): %s", ep, type(exc).__name__, str(exc)[:250])
             summary["errors"].append(
                 structured_msg(
                     "OURA_ENDPOINT_ERROR",
-                    f"Oura {ep}: {exc}",
+                    f"Oura {ep} failed.",
                     endpoint=ep,
-                    reason=str(exc),
+                    reason=type(exc).__name__,
                 )
             )
             return []
@@ -736,9 +735,8 @@ async def _sync_withings(client: httpx.AsyncClient, token: str, start_d: date, e
         logger.warning("Withings API error (status=%s): %s", status_val, str(payload)[:250])
         raise DomainError(
             "WITHINGS_API_ERROR",
-            f"Withings API error (status {status_val}).",
+            "Withings API error.",
             status_code=502,
-            status=status_val if status_val is not None else "",
         )
 
     by_day: dict[str, dict[str, Any]] = {}
@@ -875,13 +873,13 @@ async def _sync_strava(client: httpx.AsyncClient, token: str, start_d: date) -> 
                         )
                     )
             except Exception as exc:
-                logger.warning("Strava streams skipped for %s: %s", sid, exc)
+                logger.warning("Strava streams skipped for %s (%s): %s", sid, type(exc).__name__, str(exc)[:250])
                 warnings.append(
                     structured_msg(
                         "STRAVA_STREAMS_SKIPPED",
-                        f"Strava streams skipped for {sid}: {exc}",
+                        f"Strava streams skipped for {sid}.",
                         activity_id=str(sid),
-                        reason=str(exc),
+                        reason=type(exc).__name__,
                     )
                 )
 
@@ -957,11 +955,12 @@ async def _fetch_intervals_streams(
             )
         raw = sr.json() or []
     except Exception as exc:
+        logger.warning("Intervals streams skipped for %s (%s): %s", activity_id, type(exc).__name__, str(exc)[:250])
         return [], structured_msg(
             "INTERVALS_STREAMS_SKIPPED",
-            f"Intervals streams skipped for {activity_id}: {exc}",
+            f"Intervals streams skipped for {activity_id}.",
             activity_id=str(activity_id),
-            reason=str(exc),
+            reason=type(exc).__name__,
         )
 
     if isinstance(raw, list):

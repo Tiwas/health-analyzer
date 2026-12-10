@@ -240,12 +240,18 @@ class GarminPersonalApiService:
                                 summary["warnings"].extend(act_warnings)
                             summary["activities_synced"] += 1
                         except Exception as exc:
+                            logger.warning(
+                                "Garmin activity %s sync error (%s): %s",
+                                item.get("activityId"),
+                                type(exc).__name__,
+                                str(exc)[:250],
+                            )
                             summary["errors"].append(
                                 structured_msg(
                                     "GARMIN_ACTIVITY_SYNC_ERROR",
-                                    f"Activity {item.get('activityId')}: {exc}",
+                                    f"Activity {item.get('activityId')} sync failed.",
                                     activity_id=str(item.get("activityId") or ""),
-                                    reason=str(exc),
+                                    reason=type(exc).__name__,
                                 )
                             )
                     if len(acts) < page_size:
@@ -261,11 +267,12 @@ class GarminPersonalApiService:
                         )
                     )
             except Exception as exc:
+                logger.warning("Garmin activity list error (%s): %s", type(exc).__name__, str(exc)[:250])
                 summary["errors"].append(
                     structured_msg(
                         "GARMIN_ACTIVITY_LIST_ERROR",
-                        f"Activity list: {exc}",
-                        reason=str(exc),
+                        "Activity list sync failed.",
+                        reason=type(exc).__name__,
                     )
                 )
 
@@ -294,12 +301,20 @@ class GarminPersonalApiService:
                         data = await self._get_json(client, ep, params=params)
                         self._merge_range_health(data, handler, ensure_day)
                     except Exception as exc:
+                        logger.warning(
+                            "Garmin health %s (%s..%s) error (%s): %s",
+                            handler,
+                            cs,
+                            ce,
+                            type(exc).__name__,
+                            str(exc)[:250],
+                        )
                         summary["errors"].append(
                             structured_msg(
                                 "GARMIN_HEALTH_RANGE_ERROR",
-                                f"Health {handler} ({cs}..{ce}): {exc}",
+                                f"Health {handler} ({cs}..{ce}) sync failed.",
                                 endpoint=handler,
-                                reason=str(exc),
+                                reason=type(exc).__name__,
                             )
                         )
 
@@ -325,13 +340,13 @@ class GarminPersonalApiService:
                                 self._upsert_sleep(sleep_d, dto)
                                 synced_sleep_dates.add(sleep_d)
                 except Exception as exc:
-                    logger.warning("Sleep summary %s..%s skipped: %s", cs, ce, exc)
+                    logger.warning("Sleep summary %s..%s skipped (%s): %s", cs, ce, type(exc).__name__, str(exc)[:250])
                     summary["warnings"].append(
                         structured_msg(
                             "GARMIN_SLEEP_ERROR",
-                            f"Sleep summary {cs}..{ce} skipped: {exc}",
+                            f"Sleep summary {cs}..{ce} skipped.",
                             date=f"{cs}..{ce}",
-                            reason=str(exc),
+                            reason=type(exc).__name__,
                         )
                     )
 
@@ -343,12 +358,12 @@ class GarminPersonalApiService:
                 if isinstance(fa, dict) and fa.get("fitnessAge") is not None:
                     ensure_day(end_s)["fitness_age"] = int(round(float(fa["fitnessAge"])))
             except Exception as exc:
-                logger.warning("Fitness age skipped: %s", exc)
+                logger.warning("Fitness age skipped (%s): %s", type(exc).__name__, str(exc)[:250])
                 summary["warnings"].append(
                     structured_msg(
                         "GARMIN_FITNESS_AGE_SKIPPED",
-                        f"Fitness age skipped: {exc}",
-                        reason=str(exc),
+                        "Fitness age skipped.",
+                        reason=type(exc).__name__,
                     )
                 )
 
@@ -364,13 +379,13 @@ class GarminPersonalApiService:
                             self._upsert_sleep(d_str, sl)
                             synced_sleep_dates.add(d_str)
                 except Exception as exc:
-                    logger.warning("Sleep details %s skipped: %s", d_str, exc)
+                    logger.warning("Sleep details %s skipped (%s): %s", d_str, type(exc).__name__, str(exc)[:250])
                     summary["warnings"].append(
                         structured_msg(
                             "GARMIN_SLEEP_ERROR",
-                            f"Sleep details {d_str} skipped: {exc}",
+                            f"Sleep details {d_str} skipped.",
                             date=d_str,
-                            reason=str(exc),
+                            reason=type(exc).__name__,
                         )
                     )
                 cur += timedelta(days=1)
@@ -638,13 +653,13 @@ class GarminPersonalApiService:
                 raw_fit = await self._get_bytes(client, f"/download-service/files/activity/{item['activityId']}")
                 parsed_fit = parse_fit_bytes(raw_fit, filename=f"{name}.fit")
             except Exception as exc:
-                logger.warning("FIT download skipped for %s: %s", ext_id, exc)
+                logger.warning("FIT download skipped for %s (%s): %s", ext_id, type(exc).__name__, str(exc)[:250])
                 warnings.append(
                     structured_msg(
                         "FIT_DOWNLOAD_SKIPPED",
-                        f"FIT download skipped for {ext_id}: {exc}",
+                        f"FIT download skipped for {ext_id}.",
                         activity_id=ext_id,
-                        reason=str(exc),
+                        reason=type(exc).__name__,
                     )
                 )
 

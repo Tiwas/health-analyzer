@@ -47,13 +47,16 @@ def _mask_track_payload(
     wpts: list[dict[str, Any]],
     privacy_cfg: dict[str, Any],
     apply_privacy: bool | None,
+    *,
     activity_id: int | None = None,
-    privacy_salt: str = "",
+    privacy_salt: str | None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]] | None, list[dict[str, Any]]]:
     """Apply consistent privacy-zone masking shared by activity detail and segment stats."""
     privacy_enabled = bool(privacy_cfg.get("enabled"))
     if not (privacy_enabled and (apply_privacy is not False)):
         return pts, snapped, wpts
+    if not privacy_salt:
+        raise ValueError("Privacy zone salt is required when privacy masking is enabled.")
     base_r_m = float(privacy_cfg.get("radius_m", DEFAULT_PRIVACY_RADIUS_M))
     home_lat = privacy_cfg.get("home_lat")
     home_lon = privacy_cfg.get("home_lon")
