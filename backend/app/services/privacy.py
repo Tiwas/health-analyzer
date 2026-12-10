@@ -108,10 +108,9 @@ def load_privacy_settings(conn: Any | None = None) -> dict[str, Any]:
             home_lat = lat_val
             home_lon = lon_val
         else:
+            # Never log the values: they may be the user's real home location.
             logger.warning(
-                "Invalid stored privacy home coordinates (lat=%r, lon=%r); falling back to track start/end masking.",
-                raw_lat,
-                raw_lon,
+                "Invalid stored privacy home coordinates; falling back to track start/end masking."
             )
 
     return {

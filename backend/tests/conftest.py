@@ -46,6 +46,8 @@ def _restore_environment_after_test(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
     snapshot = dict(os.environ)
     monkeypatch.setattr(db_mod, "BASE_DIR", tmp_path)
+    # Patch the source module too: test helpers that importlib.reload(app.main) re-import auto_sync_loop from it.
+    monkeypatch.setattr(auto_sync_mod, "auto_sync_loop", _noop_auto_sync_loop)
     monkeypatch.setattr(main_mod, "auto_sync_loop", _noop_auto_sync_loop)
     auto_sync_mod.reset_auto_sync_loop_state()
     monkeypatch.setenv("FRONTEND_PORT_FILE_PATH", str(tmp_path / ".frontend_port"))

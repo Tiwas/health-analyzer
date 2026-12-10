@@ -14,7 +14,16 @@ from .. import config
 from ..config import settings
 from ..db import get_conn, replace_own_activity_tracks, upsert_activity
 from ..errors import DomainError, structured_msg
-from .numbers import optional_float, parse_iso_date_prefix, strict_finite_number, validate_blood_pressure
+from .numbers import (
+    BP_DIASTOLIC_MAX,
+    BP_DIASTOLIC_MIN,
+    BP_SYSTOLIC_MAX,
+    BP_SYSTOLIC_MIN,
+    optional_float,
+    parse_iso_date_prefix,
+    strict_finite_number,
+    validate_blood_pressure,
+)
 from .parsers import parse_fit_bytes
 from .priority import detect_and_resolve_overlaps, normalize_utc_iso
 from .sample_data import auto_switch_personal_notice, ensure_personal_mode_on_write
@@ -536,8 +545,16 @@ class GarminPersonalApiService:
                     ):
                         local_invalid += 1
                         continue
-                    avg_sys = sum(v for v in sys_nums if v is not None) / len(sys_nums)
-                    avg_dia = sum(v for v in dia_nums if v is not None) / len(dia_nums)
+                    sys_ok = [v for v in sys_nums if v is not None]
+                    dia_ok = [v for v in dia_nums if v is not None]
+                    # Check every component, not only the mean: -400, 600 and 100 average to an in-range 100.
+                    if not all(BP_SYSTOLIC_MIN <= v <= BP_SYSTOLIC_MAX for v in sys_ok) or not all(
+                        BP_DIASTOLIC_MIN <= v <= BP_DIASTOLIC_MAX for v in dia_ok
+                    ):
+                        local_invalid += 1
+                        continue
+                    avg_sys = sum(sys_ok) / len(sys_ok)
+                    avg_dia = sum(dia_ok) / len(dia_ok)
                     validated = validate_blood_pressure(avg_sys, avg_dia)
                     if validated is None:
                         local_invalid += 1

@@ -16,7 +16,13 @@ from .. import config
 from ..db import get_conn, replace_own_activity_tracks, upsert_activity
 from ..errors import DomainError, OAuthCallbackError, structured_msg
 from .geo import haversine_m
-from .numbers import optional_float, parse_iso_date_prefix, validate_blood_pressure
+from .numbers import (
+    optional_float,
+    parse_iso_date_prefix,
+    sqlite_safe_int,
+    sqlite_safe_number,
+    validate_blood_pressure,
+)
 from .priority import detect_and_resolve_overlaps, normalize_utc_iso
 from .sample_data import auto_switch_personal_notice, ensure_personal_mode_on_write
 
@@ -1113,17 +1119,20 @@ async def _sync_intervals(client: httpx.AsyncClient, api_key: str, start_s: str,
                 """,
                 (
                     d_str,
-                    w.get("steps"),
-                    w.get("restingHR"),
-                    w.get("hrv"),
-                    w.get("weight"),
-                    w.get("spO2"),
+                    sqlite_safe_number(w.get("steps")),
+                    sqlite_safe_number(w.get("restingHR")),
+                    sqlite_safe_number(w.get("hrv")),
+                    sqlite_safe_number(w.get("weight")),
+                    sqlite_safe_number(w.get("spO2")),
                     bp_sys,
                     bp_dia,
-                    w.get("vo2max"),
+                    sqlite_safe_number(w.get("vo2max")),
                 ),
             )
-            if w.get("sleepSecs"):
+            # Unusable values (huge ints, inf, nested objects, strings) become NULL instead of raising inside
+            # the shared transaction, which would roll back every other day and activity in this sync.
+            sleep_secs = sqlite_safe_int(w.get("sleepSecs"))
+            if sleep_secs:
                 conn.execute(
                     """
                     INSERT INTO sleep_records (date, source, duration_sec, sleep_score, avg_hr, avg_hrv)
@@ -1136,10 +1145,10 @@ async def _sync_intervals(client: httpx.AsyncClient, api_key: str, start_s: str,
                     """,
                     (
                         d_str,
-                        int(w["sleepSecs"]),
-                        int(w["sleepScore"]) if w.get("sleepScore") else None,
-                        w.get("restingHR"),
-                        w.get("hrv"),
+                        sleep_secs,
+                        sqlite_safe_int(w.get("sleepScore")) or None,
+                        sqlite_safe_number(w.get("restingHR")),
+                        sqlite_safe_number(w.get("hrv")),
                     ),
                 )
 

@@ -68,6 +68,18 @@ def _parse_iso_utc(raw: str | None) -> datetime | None:
         return None
 
 
+def _interval_elapsed(last: datetime | None, current: datetime, interval_hours: int) -> bool:
+    """True when no earlier run is known, the interval has passed, or the earlier run lies in the future.
+
+    A run in the future means the clock was wrong or has been set back; treating it as elapsed keeps
+    auto-sync from stalling until the wall clock catches up (at most one extra sync per clock jump).
+    """
+    if last is None:
+        return True
+    elapsed = current - last
+    return elapsed < timedelta(0) or elapsed >= timedelta(hours=interval_hours)
+
+
 def load_auto_sync_settings(conn: Any | None = None, *, now: datetime | None = None) -> dict[str, Any]:
     """Load scheduled auto-sync interval and timestamps from app_settings (falling back to env default)."""
     if conn is None:
@@ -93,11 +105,10 @@ def load_auto_sync_settings(conn: Any | None = None, *, now: datetime | None = N
     next_auto_sync_at: str | None = None
     if interval_hours > 0:
         ref = _parse_iso_utc(last_auto_sync_at) or _parse_iso_utc(last_sync_at)
-        if ref is None:
+        if _interval_elapsed(ref, current, interval_hours):
             next_auto_sync_at = current.isoformat()
         else:
-            candidate = ref + timedelta(hours=interval_hours)
-            next_auto_sync_at = (candidate if candidate > current else current).isoformat()
+            next_auto_sync_at = (ref + timedelta(hours=interval_hours)).isoformat()
 
     return {
         "interval_hours": interval_hours,
@@ -138,9 +149,7 @@ def is_auto_sync_due(*, now: datetime | None = None) -> bool:
         if last_dt is None:
             last_row = conn.execute("SELECT value FROM app_settings WHERE key = 'last_sync_at'").fetchone()
             last_dt = _parse_iso_utc(str(last_row["value"]) if last_row and last_row["value"] else None)
-    if last_dt is None:
-        return True
-    return (current - last_dt) >= timedelta(hours=interval_hours)
+    return _interval_elapsed(last_dt, current, interval_hours)
 
 
 async def sync_all_connected(
@@ -248,7 +257,7 @@ async def run_auto_sync_tick(now: datetime | None = None) -> bool:
     interval_hours = cfg["interval_hours"]
     if interval_hours <= 0:
         return False
-    if _last_loop_start_at is not None and (current - _last_loop_start_at) < timedelta(hours=interval_hours):
+    if not _interval_elapsed(_last_loop_start_at, current, interval_hours):
         return False
     if not (is_auto_sync_due(now=current) and has_any_connected_source()):
         return False
