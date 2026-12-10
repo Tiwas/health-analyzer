@@ -44,21 +44,20 @@ def _load_route_privacy_zone(
     fallback_lon_lat: list[tuple[float, float]] | None = None,
 ) -> tuple[list[tuple[float, float]], float]:
     cfg, salt = load_privacy_context()
-    if not cfg.get("enabled") or not salt:
+    if not cfg.get("enabled"):
         return [], 0.0
     radius_m = float(cfg["radius_m"])
-    if radius_m <= 0:
-        return [], 0.0
+    salt_str = salt or ""
     home_lat = cfg.get("home_lat")
     home_lon = cfg.get("home_lon")
     if home_lat is not None and home_lon is not None:
         raw_anchors = privacy_anchors([], home_lat, home_lon)
-        return resolve_privacy_zone(raw_anchors, radius_m, seed_id="route_planner:home", salt=salt)
+        return resolve_privacy_zone(raw_anchors, radius_m, seed_id="route_planner:home", salt=salt_str)
     if fallback_lon_lat:
         pts = [{"lat": float(lat), "lon": float(lon)} for lon, lat in fallback_lon_lat]
         raw_anchors = privacy_anchors(pts, None, None)
         seed = f"route_planner:{raw_anchors[0][0]:.4f},{raw_anchors[0][1]:.4f}:{raw_anchors[-1][0]:.4f},{raw_anchors[-1][1]:.4f}"
-        return resolve_privacy_zone(raw_anchors, radius_m, seed_id=seed, salt=salt)
+        return resolve_privacy_zone(raw_anchors, radius_m, seed_id=seed, salt=salt_str)
     return [], 0.0
 
 
