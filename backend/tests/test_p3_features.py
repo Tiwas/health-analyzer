@@ -115,14 +115,20 @@ def test_run_writes_backend_port_file(tmp_path: Path):
     import app.run as run_mod
 
     port_file = tmp_path / "data" / ".backend_port"
+    observed: list[str] = []
+
+    def fake_uv_run(*args, **kwargs):
+        observed.append(port_file.read_text(encoding="utf-8").strip())
+
     with (
         patch.object(run_mod, "BACKEND_PORT_FILE", port_file),
         patch.object(run_mod, "find_free_port", return_value=8007),
-        patch.object(run_mod.uvicorn, "run") as mock_uv,
+        patch.object(run_mod.uvicorn, "run", side_effect=fake_uv_run) as mock_uv,
     ):
         run_mod.main()
 
-    assert port_file.read_text(encoding="utf-8").strip() == "8007"
+    assert observed == ["8007"]
+    assert not port_file.exists()
     mock_uv.assert_called_once()
 
 

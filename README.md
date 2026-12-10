@@ -130,6 +130,7 @@ All configuration options in [`.env.example`](.env.example):
 | `SEED_DEMO_DATA` | `true` | Seed anonymized demo data on startup when the database is empty |
 | `BACKEND_HOST` | `127.0.0.1` | Host interface bound by the FastAPI server |
 | `BACKEND_PORT` | `8000` | Default backend port (auto-increments if busy when launched via `app.run`) |
+| `PUBLIC_API_BASE_URL` | *(auto)* | Optional browser-reachable API base URL for OAuth callbacks (e.g. `http://localhost:8000` in Docker) |
 | `DEV_RELOAD` | `false` | Enable Uvicorn auto-reload during local backend development |
 | `FRONTEND_URL` | `http://localhost:5173` | Primary frontend URL displayed on backend root page |
 | `VITE_PORT` | `5173` | Preferred Vite dev server port (auto-increments if busy) |
@@ -149,6 +150,7 @@ All configuration options in [`.env.example`](.env.example):
 **Backend tests:**
 ```bash
 cd backend
+pip install -r requirements-dev.txt
 pytest
 ```
 

@@ -40,6 +40,9 @@ class ProviderCredentialsIn(BaseModel):
 
 
 def _callback_url(request: Request, provider: str) -> str:
+    public_base = (config.settings.public_api_base_url or "").strip().rstrip("/")
+    if public_base:
+        return f"{public_base}/api/providers/{provider}/callback"
     base = str(request.base_url).rstrip("/").replace("://127.0.0.1", "://localhost")
     return f"{base}/api/providers/{provider}/callback"
 

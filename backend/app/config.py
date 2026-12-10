@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     seed_demo_data: bool = True
     backend_host: str = "127.0.0.1"
     backend_port: int = 8000
+    public_api_base_url: str = ""
     dev_reload: bool = False
     frontend_url: str = "http://localhost:5173"
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
