@@ -17,7 +17,8 @@ import gpxpy
 
 from .. import config
 from ..errors import DomainError
-from .geo import haversine_m, compute_elevation_stats, optional_float, smooth_speeds
+from .geo import haversine_m, compute_elevation_stats, smooth_speeds
+from .numbers import optional_float
 
 logger = logging.getLogger(__name__)
 

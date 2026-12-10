@@ -101,3 +101,13 @@ def get_or_create_privacy_salt(conn: Any | None = None) -> str:
     )
     row = conn.execute("SELECT value FROM app_settings WHERE key = 'privacy_salt'").fetchone()
     return str(row["value"]) if row and row["value"] else salt
+
+
+def load_privacy_context(conn: Any | None = None) -> tuple[dict[str, Any], str | None]:
+    """Load validated privacy settings together with the secret salt when privacy masking is enabled."""
+    if conn is None:
+        with get_conn() as c:
+            return load_privacy_context(c)
+    cfg = load_privacy_settings(conn)
+    salt = get_or_create_privacy_salt(conn) if cfg.get("enabled") else None
+    return cfg, salt

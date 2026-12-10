@@ -15,7 +15,8 @@ import httpx
 from .. import config
 from ..db import get_conn, replace_own_activity_tracks, upsert_activity
 from ..errors import DomainError, OAuthCallbackError, structured_msg
-from .geo import haversine_m, optional_float
+from .geo import haversine_m
+from .numbers import optional_float
 from .priority import detect_and_resolve_overlaps, normalize_utc_iso
 from .sample_data import auto_switch_personal_notice, ensure_personal_mode_on_write
 

@@ -10,11 +10,6 @@ from typing import Any
 EARTH_RADIUS_M = 6_371_000.0
 
 
-def optional_float(val: Any) -> float | None:
-    """Convert non-None values to float while preserving None as missing data."""
-    return float(val) if val is not None else None
-
-
 def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     phi1, phi2 = math.radians(lat1), math.radians(lat2)
     dphi = math.radians(lat2 - lat1)
@@ -128,9 +123,13 @@ def is_point_in_privacy_zone(
     return any(haversine_m(lat, lon, a_lat, a_lon) <= radius_m for a_lat, a_lon in anchors)
 
 
-def _hmac_unit_float(salt: str, label: str) -> float:
+def _require_salt(salt: str) -> None:
     if not salt:
         raise ValueError("Privacy zone salt must not be empty.")
+
+
+def _hmac_unit_float(salt: str, label: str) -> float:
+    _require_salt(salt)
     digest = hmac.new(salt.encode("utf-8"), label.encode("utf-8"), hashlib.sha256).digest()
     return int.from_bytes(digest[:8], "big") / float(1 << 64)
 
@@ -147,8 +146,7 @@ def shift_privacy_anchor(
     salt: str,
 ) -> tuple[tuple[float, float], float]:
     """Deterministically shift an anchor by secret d in [0.15*r, 0.35*r] (<= r/2) in a secret direction."""
-    if not salt:
-        raise ValueError("Privacy zone salt must not be empty.")
+    _require_salt(salt)
     if radius_m <= 0:
         return (lat, lon), 0.0
     # The radius is part of the key: with a direction shared across radii, the centres for two
@@ -174,8 +172,7 @@ def effective_privacy_radius(
     min_offset_m: float = 0.0,
 ) -> float:
     """Return a deterministic HMAC-salted radius >= radius_m + min_offset_m so cutoffs cannot be predicted."""
-    if not salt:
-        raise ValueError("Privacy zone salt must not be empty.")
+    _require_salt(salt)
     if radius_m <= 0:
         return radius_m
     frac = _hmac_unit_float(salt, f"privacy_zone:{seed_id}")
@@ -190,8 +187,7 @@ def resolve_privacy_zone(
     salt: str,
 ) -> tuple[list[tuple[float, float]], float]:
     """Shift privacy anchors secretly and return an effective radius guaranteeing full base-radius coverage."""
-    if not salt:
-        raise ValueError("Privacy zone salt must not be empty.")
+    _require_salt(salt)
     if radius_m <= 0 or not anchors:
         return anchors, 0.0
     shifted: list[tuple[float, float]] = []

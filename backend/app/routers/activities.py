@@ -23,7 +23,7 @@ from ..services.geo import (
     resolve_privacy_zone,
     rezero_track_distances,
 )
-from ..services.privacy import DEFAULT_PRIVACY_RADIUS_M, get_or_create_privacy_salt, load_privacy_settings
+from ..services.privacy import DEFAULT_PRIVACY_RADIUS_M, load_privacy_context
 from ..services.priority import detect_and_resolve_overlaps, merge_activities_tracks
 from ..services.routing import snap_gps_track_valhalla
 from ..services.sample_data import auto_switch_personal_notice, ensure_personal_mode_on_write, get_data_mode
@@ -39,13 +39,6 @@ def _row_to_summary(r: Any) -> dict[str, Any]:
     d["start_time_estimated"] = bool(d.get("start_time_estimated"))
     d["is_duplicate_hidden"] = bool(d.get("is_duplicate_hidden"))
     return d
-
-
-def _load_privacy_context(conn: Any) -> tuple[dict[str, Any], str | None]:
-    """Load privacy settings together with the secret salt when privacy masking is enabled."""
-    cfg = load_privacy_settings(conn)
-    salt = get_or_create_privacy_salt(conn) if cfg.get("enabled") else None
-    return cfg, salt
 
 
 def _mask_track_payload(
@@ -148,7 +141,7 @@ def get_activity_detail(
             "SELECT * FROM activity_tracks WHERE activity_id = ? ORDER BY (merged_from_activity_id IS NOT NULL) ASC, id ASC",
             (activity_id,),
         ).fetchall()
-        privacy_cfg, privacy_salt = _load_privacy_context(conn)
+        privacy_cfg, privacy_salt = load_privacy_context(conn)
 
     summary = _row_to_summary(act)
     summary.pop("raw_metadata_json", None)
@@ -312,7 +305,7 @@ async def correct_activity(activity_id: int, req: CorrectionRequest) -> dict[str
             "SELECT * FROM activity_tracks WHERE activity_id = ? ORDER BY (merged_from_activity_id IS NOT NULL) ASC, id ASC",
             (activity_id,),
         ).fetchall()
-        privacy_cfg, privacy_salt = _load_privacy_context(conn)
+        privacy_cfg, privacy_salt = load_privacy_context(conn)
 
     privacy_enabled = bool(privacy_cfg.get("enabled"))
     base_priv_radius_m = float(privacy_cfg.get("radius_m", DEFAULT_PRIVACY_RADIUS_M))
@@ -493,7 +486,7 @@ def compute_segment_stats(
             "SELECT points_json, snapped_points_json FROM activity_tracks WHERE activity_id = ? ORDER BY (merged_from_activity_id IS NOT NULL) ASC, id ASC",
             (activity_id,),
         ).fetchall()
-        privacy_cfg, privacy_salt = _load_privacy_context(conn)
+        privacy_cfg, privacy_salt = load_privacy_context(conn)
     if not tracks or req.track_index >= len(tracks):
         raise api_error(404, "TRACK_NOT_FOUND", "Track not found.")
 
