@@ -2,7 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
 import {
   Activity,
+  Crosshair,
   Eye,
+  GitCompare,
   LocateFixed,
   Mountain,
   Pause,
@@ -10,6 +12,7 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
+  X,
 } from 'lucide-react';
 import {
   Area,
@@ -23,12 +26,27 @@ import {
   YAxis,
 } from 'recharts';
 import { api } from '../api/client';
-import { useTerrainFollowCamera, type AvoidOffset } from '../hooks/useTerrainFollowCamera';
+import {
+  useTerrainFollowCamera,
+  type ActiveUnitPosition,
+  type AvoidOffset,
+} from '../hooks/useTerrainFollowCamera';
 import { useTrackReplay } from '../hooks/useTrackReplay';
-import { formatStructuredMessage, LOCALES, useI18n } from '../i18n';
-import type { ActivityDetail, ActivitySummary, TrackPoint } from '../types/garmin';
+import { formatStructuredMessage, hasOwnKey, LOCALES, useI18n } from '../i18n';
+import type { ActivityDetail, ActivitySummary, PlannedRoute, TrackPoint } from '../types/garmin';
 import { formatDateTime, formatDistance, formatDuration, formatPace, formatSpeedKmh } from '../utils/format';
 import { buildMapStyle, MAP_LAYERS, type MapLayerKey } from '../utils/mapStyles';
+import {
+  buildElapsedTimeline,
+  computeCrossTrackDeviations,
+  computeInitialTrackOffsetSec,
+  coordsToTrackPoints,
+  findNearestPointOnTrack,
+  formatSignedOffset,
+  interpolateTrackAtTime,
+  OVERLAY_PALETTE,
+  type ComparableTrack,
+} from '../utils/trackComparison';
 
 interface RouteViewer3DProps {
   activities: ActivitySummary[];
@@ -37,7 +55,7 @@ interface RouteViewer3DProps {
   privacyMode: boolean | null;
 }
 
-type ColorBy = 'speed' | 'hr' | 'elevation' | 'grade' | 'track';
+type ColorBy = 'speed' | 'hr' | 'elevation' | 'grade' | 'track' | 'deviation';
 type PositionMode = 'none' | 'filter' | 'snap_trail' | 'snap_bicycle' | 'snap_road';
 type WaypointCategory = 'start' | 'end' | 'named' | 'dog' | 'point';
 
@@ -131,11 +149,64 @@ function computeMinMax(values: number[]): { min: number; max: number } {
   return { min, max };
 }
 
-function buildColoredSegmentsGeoJson(points: TrackPoint[], colorBy: ColorBy, fixedColor: string) {
+function buildColoredSegmentsGeoJson(
+  points: TrackPoint[],
+  colorBy: ColorBy,
+  fixedColor: string,
+  deviationValues?: number[] | null,
+  corridorM = 15,
+) {
   if (points.length < 2) return { type: 'FeatureCollection' as const, features: [] };
 
+  if (colorBy === 'deviation' && deviationValues && deviationValues.length === points.length) {
+    const step = points.length > 1800 ? Math.ceil(points.length / 1800) : 1;
+    const sampledPts: TrackPoint[] = [];
+    const sampledDevs: number[] = [];
+    for (let i = 0; i < points.length; i += step) {
+      sampledPts.push(points[i]);
+      sampledDevs.push(deviationValues[i]);
+    }
+    if (sampledPts[sampledPts.length - 1] !== points[points.length - 1]) {
+      sampledPts.push(points[points.length - 1]);
+      sampledDevs.push(deviationValues[points.length - 1]);
+    }
+    const devBucket = (d: number) => (d <= corridorM ? 0 : d <= corridorM * 2 ? 1 : 2);
+    const devColor = (b: number) => (b === 0 ? '#22c55e' : b === 1 ? '#facc15' : '#ef4444');
+    const features: {
+      type: 'Feature';
+      properties: { color: string };
+      geometry: { type: 'LineString'; coordinates: [number, number][] };
+    }[] = [];
+    let curBucket = devBucket(sampledDevs[0]);
+    let curCoords: [number, number][] = [
+      [sampledPts[0].lon, sampledPts[0].lat],
+      [sampledPts[1].lon, sampledPts[1].lat],
+    ];
+    for (let i = 1; i < sampledPts.length - 1; i++) {
+      const b = devBucket(sampledDevs[i]);
+      const nextCoord: [number, number] = [sampledPts[i + 1].lon, sampledPts[i + 1].lat];
+      if (b === curBucket) {
+        curCoords.push(nextCoord);
+      } else {
+        features.push({
+          type: 'Feature',
+          properties: { color: devColor(curBucket) },
+          geometry: { type: 'LineString', coordinates: curCoords },
+        });
+        curBucket = b;
+        curCoords = [[sampledPts[i].lon, sampledPts[i].lat], nextCoord];
+      }
+    }
+    features.push({
+      type: 'Feature',
+      properties: { color: devColor(curBucket) },
+      geometry: { type: 'LineString', coordinates: curCoords },
+    });
+    return { type: 'FeatureCollection' as const, features };
+  }
+
   const simplified = simplifyTrackPoints(points, 1800);
-  if (colorBy === 'track') {
+  if (colorBy === 'track' || colorBy === 'deviation') {
     return {
       type: 'FeatureCollection' as const,
       features: [
@@ -235,6 +306,19 @@ export function RouteViewer3D({
   const [hiddenTracks, setHiddenTracks] = useState<Record<number, boolean>>({});
   const [hiddenWptCats, setHiddenWptCats] = useState<Partial<Record<WaypointCategory, boolean>>>({});
 
+  // Track comparison, reference overlay, deviation & time-offset state
+  const [plannedRoutes, setPlannedRoutes] = useState<PlannedRoute[]>([]);
+  const [referenceSpec, setReferenceSpec] = useState<string>('');
+  const [overlayActivityIds, setOverlayActivityIds] = useState<number[]>([]);
+  const [overlayDetails, setOverlayDetails] = useState<Record<string, ActivityDetail>>({});
+  const [hiddenOverlayKeys, setHiddenOverlayKeys] = useState<Record<string, boolean>>({});
+  const [corridorM, setCorridorM] = useState<number>(15);
+  const [manualOffsets, setManualOffsets] = useState<Record<string, number>>({});
+  const [selectedAlignKey, setSelectedAlignKey] = useState<string | null>(null);
+  const prevOffsetAnchorKeyRef = useRef<string | null>(null);
+  const baseOffsetsRef = useRef<Record<string, number>>({});
+  const privacyCacheKey = privacyMode === null ? 'default' : privacyMode ? '1' : '0';
+
   // Correction controls
   const [correctEle, setCorrectEle] = useState(true);
   const [posMode, setPosMode] = useState<PositionMode>('filter');
@@ -278,7 +362,25 @@ export function RouteViewer3D({
   const smoothBearingRef = useRef<number | null>(null);
   const smoothPitchRef = useRef<number | null>(null);
   const smoothZoomRef = useRef<number | null>(null);
+  const smoothCenterRef = useRef<[number, number] | null>(null);
   const replayBaseZoomRef = useRef<number | null>(null);
+  const parallelMarkersRef = useRef<
+    Map<
+      string,
+      {
+        marker: maplibregl.Marker;
+        el: HTMLDivElement;
+        dotEl: HTMLSpanElement;
+        labelEl: HTMLSpanElement;
+      }
+    >
+  >(new Map());
+  const comparableTracksRef = useRef<ComparableTrack[]>([]);
+  const refTimeSecRef = useRef<number>(0);
+  const primaryTrackKeyRef = useRef<string | null>(null);
+  const offsetAnchorKeyRef = useRef<string | null>(null);
+  const selectedAlignKeyRef = useRef<string | null>(null);
+  selectedAlignKeyRef.current = selectedAlignKey;
   const autoCameraMoveRef = useRef(false);
   const scrubFollowRef = useRef(false);
   const prevAvoidOffsetRef = useRef<AvoidOffset>({ bearingOffset: 0, zoomDelta: 0, pitch: 52 });
@@ -305,6 +407,74 @@ export function RouteViewer3D({
     }
   }, [activeId, privacyMode]);
 
+  // Load saved planned routes once for reference-track dropdown
+  useEffect(() => {
+    let alive = true;
+    api
+      .listPlannedRoutes()
+      .then((list) => {
+        if (alive) setPlannedRoutes(list);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // Reset per-activity reference selection if it pointed to an internal track or matches the newly selected primary activity
+  useEffect(() => {
+    setReferenceSpec((prev) =>
+      prev.startsWith('track:') || (activeId != null && prev === `act:${activeId}`) ? '' : prev,
+    );
+    setSelectedAlignKey(null);
+  }, [activeId]);
+
+  // Load overlay & reference activities (always honoring privacyMode)
+  const neededExternalActivityIds = useMemo(() => {
+    const ids = new Set<number>(overlayActivityIds);
+    if (referenceSpec.startsWith('act:')) {
+      const refActId = Number(referenceSpec.slice(4));
+      if (Number.isFinite(refActId) && refActId > 0) ids.add(refActId);
+    }
+    if (activeId) ids.delete(activeId);
+    return Array.from(ids);
+  }, [overlayActivityIds, referenceSpec, activeId]);
+
+  // Clear cached overlay details immediately when privacyMode changes so unmasked coords can never linger
+  useEffect(() => {
+    setOverlayDetails({});
+  }, [privacyCacheKey]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (neededExternalActivityIds.length === 0) return;
+    Promise.allSettled(
+      neededExternalActivityIds.map(async (id) => {
+        const d = await api.getActivity(id, privacyMode);
+        return [id, d] as const;
+      }),
+    ).then((results) => {
+      if (cancelled) return;
+      setOverlayDetails((prev) => {
+        const next: Record<string, ActivityDetail> = {};
+        const prefix = `${privacyCacheKey}:`;
+        for (const k of Object.keys(prev)) {
+          if (k.startsWith(prefix)) next[k] = prev[k];
+        }
+        for (const r of results) {
+          if (r.status === 'fulfilled') {
+            const [id, d] = r.value;
+            next[`${prefix}${id}`] = d;
+          }
+        }
+        return next;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [neededExternalActivityIds, privacyMode, privacyCacheKey]);
+
   const primaryTrack = detail?.tracks.find((trk) => !hiddenTracks[trk.id]) ?? detail?.tracks[0];
   const primaryTrackIdx = Math.max(
     0,
@@ -316,6 +486,275 @@ export function RouteViewer3D({
       ? primaryTrack.snapped_points
       : primaryTrack.points;
   }, [primaryTrack, useSnapped]);
+
+  // Unified list of comparable tracks (current activity tracks + external reference + added overlays)
+  const { comparableTracks, referenceTrack, primaryTrackKey } = useMemo(() => {
+    const list: ComparableTrack[] = [];
+    let refTrack: ComparableTrack | null = null;
+    let primKey: string | null = null;
+
+    if (detail) {
+      for (const trk of detail.tracks) {
+        if (hiddenTracks[trk.id]) continue;
+        const pts = (useSnapped && trk.snapped_points ? trk.snapped_points : trk.points).filter(
+          (p) => Number.isFinite(p.lon) && Number.isFinite(p.lat),
+        );
+        if (pts.length === 0) continue;
+        const timeline = buildElapsedTimeline(pts);
+        const key = `act-${detail.id}-trk-${trk.id}`;
+        const item: ComparableTrack = {
+          key,
+          label: trk.track_name,
+          color: trk.color,
+          role: trk.track_role,
+          points: pts,
+          elapsedSec: timeline.elapsedSec,
+          startEpochMs: timeline.startEpochMs,
+          durationSec: timeline.durationSec,
+          sourceKind: 'primary',
+          activityId: detail.id,
+        };
+        if (primaryTrack && trk.id === primaryTrack.id) primKey = key;
+        if (referenceSpec === `track:${trk.id}`) refTrack = item;
+        list.push(item);
+      }
+    }
+
+    // External reference track (another logged activity or saved planned route)
+    let refExternalActId: number | null = null;
+    let refExternalTrkId: number | null = null;
+    if (referenceSpec.startsWith('act:')) {
+      const refActId = Number(referenceSpec.slice(4));
+      const refCacheKey = `${privacyCacheKey}:${refActId}`;
+      const refAct =
+        refActId !== detail?.id && hasOwnKey(overlayDetails, refCacheKey)
+          ? overlayDetails[refCacheKey]
+          : undefined;
+      if (refAct && refAct.tracks.length > 0) {
+        const refTrk = refAct.tracks[0];
+        const pts = (useSnapped && refTrk.snapped_points ? refTrk.snapped_points : refTrk.points).filter(
+          (p) => Number.isFinite(p.lon) && Number.isFinite(p.lat),
+        );
+        if (pts.length > 0) {
+          const timeline = buildElapsedTimeline(pts);
+          const item: ComparableTrack = {
+            key: `act-${refAct.id}-trk-${refTrk.id}`,
+            label: refAct.tracks.length > 1 ? `${refAct.name} · ${refTrk.track_name}` : `${refAct.name}`,
+            color: '#facc15',
+            role: 'reference',
+            points: pts,
+            elapsedSec: timeline.elapsedSec,
+            startEpochMs: timeline.startEpochMs,
+            durationSec: timeline.durationSec,
+            sourceKind: 'overlay_activity',
+            activityId: refAct.id,
+          };
+          refTrack = item;
+          refExternalActId = refAct.id;
+          refExternalTrkId = refTrk.id;
+          list.push(item);
+        }
+      }
+    } else if (referenceSpec.startsWith('plan:')) {
+      const planId = Number(referenceSpec.slice(5));
+      const plan = plannedRoutes.find((r) => r.id === planId);
+      if (plan && plan.coordinates.length >= 2) {
+        const pts = coordsToTrackPoints(plan.coordinates);
+        if (pts.length >= 2) {
+          const timeline = buildElapsedTimeline(pts);
+          const item: ComparableTrack = {
+            key: `ref-plan-${plan.id}`,
+            label: plan.name,
+            color: '#facc15',
+            role: 'reference',
+            points: pts,
+            elapsedSec: timeline.elapsedSec,
+            startEpochMs: null,
+            durationSec: timeline.durationSec,
+            sourceKind: 'planned_route',
+          };
+          refTrack = item;
+          list.push(item);
+        }
+      }
+    }
+
+    // Additional comparison overlay activities (skip only the specific track already shown as reference)
+    let colorIdx = 0;
+    for (const ovId of overlayActivityIds) {
+      if (ovId === detail?.id) continue;
+      const ovCacheKey = `${privacyCacheKey}:${ovId}`;
+      const ovAct = hasOwnKey(overlayDetails, ovCacheKey) ? overlayDetails[ovCacheKey] : undefined;
+      if (!ovAct) continue;
+      for (const trk of ovAct.tracks) {
+        if (ovId === refExternalActId && trk.id === refExternalTrkId) continue;
+        const key = `act-${ovAct.id}-trk-${trk.id}`;
+        if (hiddenOverlayKeys[key]) continue;
+        const pts = (useSnapped && trk.snapped_points ? trk.snapped_points : trk.points).filter(
+          (p) => Number.isFinite(p.lon) && Number.isFinite(p.lat),
+        );
+        if (pts.length === 0) continue;
+        const timeline = buildElapsedTimeline(pts);
+        const label = ovAct.tracks.length > 1 ? `${ovAct.name} · ${trk.track_name}` : ovAct.name;
+        list.push({
+          key,
+          label,
+          color: OVERLAY_PALETTE[colorIdx % OVERLAY_PALETTE.length],
+          role: 'overlay',
+          points: pts,
+          elapsedSec: timeline.elapsedSec,
+          startEpochMs: timeline.startEpochMs,
+          durationSec: timeline.durationSec,
+          sourceKind: 'overlay_activity',
+          activityId: ovAct.id,
+        });
+        colorIdx += 1;
+      }
+    }
+
+    return { comparableTracks: list, referenceTrack: refTrack, primaryTrackKey: primKey };
+  }, [
+    detail,
+    hiddenTracks,
+    useSnapped,
+    primaryTrack,
+    referenceSpec,
+    overlayDetails,
+    privacyCacheKey,
+    plannedRoutes,
+    overlayActivityIds,
+    hiddenOverlayKeys,
+  ]);
+
+  // Anchor track for relative time offsets (explicit reference track if set, otherwise primary track)
+  const offsetAnchorTrack = useMemo(
+    () => referenceTrack ?? comparableTracks.find((trk) => trk.key === primaryTrackKey) ?? comparableTracks[0] ?? null,
+    [referenceTrack, comparableTracks, primaryTrackKey],
+  );
+
+  // Automatic UTC/session base offsets derived live from current track start timestamps (auto-updates on privacy toggles)
+  const baseOffsets = useMemo(() => {
+    const map: Record<string, number> = {};
+    if (!offsetAnchorTrack) return map;
+    for (const trk of comparableTracks) {
+      map[trk.key] = trk.key === offsetAnchorTrack.key ? 0 : computeInitialTrackOffsetSec(trk, offsetAnchorTrack);
+    }
+    return map;
+  }, [comparableTracks, offsetAnchorTrack]);
+  baseOffsetsRef.current = baseOffsets;
+
+  // Rebase manual user adjustments cleanly when the anchor track changes
+  useEffect(() => {
+    if (!offsetAnchorTrack) return;
+    const prevAnchorKey = prevOffsetAnchorKeyRef.current;
+    const anchorChanged = prevAnchorKey !== null && prevAnchorKey !== offsetAnchorTrack.key;
+    prevOffsetAnchorKeyRef.current = offsetAnchorTrack.key;
+
+    if (!anchorChanged) return;
+    setManualOffsets((prev) => {
+      const shift = hasOwnKey(prev, offsetAnchorTrack.key) ? prev[offsetAnchorTrack.key] : 0;
+      if (shift === 0) return prev;
+      const allKeys = new Set<string>([
+        ...Object.keys(prev),
+        ...comparableTracks.map((trk) => trk.key),
+      ]);
+      const next: Record<string, number> = {};
+      for (const k of allKeys) {
+        const cur = hasOwnKey(prev, k) ? prev[k] : 0;
+        const val = cur - shift;
+        if (val !== 0) next[k] = val;
+      }
+      return next;
+    });
+  }, [offsetAnchorTrack, comparableTracks]);
+
+  // Effective per-track offsets = automatic base offset + manual visual alignment adjustment
+  const trackOffsets = useMemo(() => {
+    const out: Record<string, number> = {};
+    for (const trk of comparableTracks) {
+      if (offsetAnchorTrack && trk.key === offsetAnchorTrack.key) {
+        out[trk.key] = 0;
+      } else {
+        const base = hasOwnKey(baseOffsets, trk.key) ? baseOffsets[trk.key] : 0;
+        const manual = hasOwnKey(manualOffsets, trk.key) ? manualOffsets[trk.key] : 0;
+        out[trk.key] = base + manual;
+      }
+    }
+    return out;
+  }, [comparableTracks, offsetAnchorTrack, baseOffsets, manualOffsets]);
+
+  // Deviation analysis of the subject track against the selected reference track
+  const deviationSubjectTrack = useMemo(() => {
+    if (!referenceTrack) return null;
+    if (referenceTrack.key !== primaryTrackKey) {
+      return comparableTracks.find((trk) => trk.key === primaryTrackKey) ?? null;
+    }
+    return comparableTracks.find((trk) => trk.key !== referenceTrack.key) ?? null;
+  }, [referenceTrack, comparableTracks, primaryTrackKey]);
+
+  const deviationSummary = useMemo(() => {
+    if (!referenceTrack || !deviationSubjectTrack) return null;
+    return computeCrossTrackDeviations(deviationSubjectTrack.points, referenceTrack.points, corridorM);
+  }, [referenceTrack, deviationSubjectTrack, corridorM]);
+
+  const isReferenceLoading =
+    referenceSpec.startsWith('act:') &&
+    Number(referenceSpec.slice(4)) !== detail?.id &&
+    !hasOwnKey(overlayDetails, `${privacyCacheKey}:${Number(referenceSpec.slice(4))}`);
+
+  // Reset colorBy away from 'deviation' only when reference is cleared or finished loading without a valid deviation
+  useEffect(() => {
+    if ((!referenceSpec || (!isReferenceLoading && !deviationSummary)) && colorBy === 'deviation') {
+      setColorBy('speed');
+    }
+  }, [referenceSpec, isReferenceLoading, deviationSummary, colorBy]);
+
+  // Current global reference timeline time (in seconds) derived from primary track hoverIdx + offset
+  const primaryComparable = useMemo(
+    () => comparableTracks.find((trk) => trk.key === primaryTrackKey) ?? null,
+    [comparableTracks, primaryTrackKey],
+  );
+
+  const refTimeSec = useMemo(() => {
+    if (!primaryComparable || primaryComparable.elapsedSec.length === 0) return 0;
+    const clampedIdx = Math.min(hoverIdx, primaryComparable.elapsedSec.length - 1);
+    const tPrimary = primaryComparable.elapsedSec[clampedIdx] ?? 0;
+    const primaryOffset = hasOwnKey(trackOffsets, primaryComparable.key) ? trackOffsets[primaryComparable.key] : 0;
+    return tPrimary - primaryOffset;
+  }, [primaryComparable, hoverIdx, trackOffsets]);
+
+  // Compute live synchronized positions for all visible tracks at current refTimeSec
+  const activeTrackStates = useMemo(() => {
+    return comparableTracks
+      .map((trk) => {
+        const offset = hasOwnKey(trackOffsets, trk.key) ? trackOffsets[trk.key] : 0;
+        const targetSec = refTimeSec + offset;
+        const pos = interpolateTrackAtTime(trk, targetSec);
+        if (!pos) return null;
+        return {
+          track: trk,
+          offsetSec: offset,
+          pos,
+        };
+      })
+      .filter((x): x is { track: ComparableTrack; offsetSec: number; pos: NonNullable<ReturnType<typeof interpolateTrackAtTime>> } => x !== null);
+  }, [comparableTracks, trackOffsets, refTimeSec]);
+
+  const activeUnits: ActiveUnitPosition[] = useMemo(
+    () =>
+      activeTrackStates.map((s) => ({
+        key: s.track.key,
+        lon: s.pos.lon,
+        lat: s.pos.lat,
+        ele: s.pos.ele,
+      })),
+    [activeTrackStates],
+  );
+
+  comparableTracksRef.current = comparableTracks;
+  refTimeSecRef.current = refTimeSec;
+  primaryTrackKeyRef.current = primaryTrackKey;
+  offsetAnchorKeyRef.current = offsetAnchorTrack?.key ?? null;
 
   useEffect(() => {
     setSegStart(0);
@@ -453,6 +892,8 @@ export function RouteViewer3D({
       labelMarkersRef.current.forEach((m) => m.remove());
       labelMarkersRef.current = [];
       cursorMarkerRef.current?.remove();
+      parallelMarkersRef.current.forEach((entry) => entry.marker.remove());
+      parallelMarkersRef.current.clear();
       map.remove();
       mapRef.current = null;
     };
@@ -614,11 +1055,23 @@ export function RouteViewer3D({
         });
 
         const srcId = `track-src-${trk.id}`;
+        const trkKey = `act-${detail.id}-trk-${trk.id}`;
+        const isDevSubject = Boolean(deviationSummary && deviationSubjectTrack?.key === trkKey);
         const effectiveColorMode: ColorBy =
-          detail.tracks.length > 1 && idx > 0 ? 'track' : colorBy;
+          colorBy === 'deviation' && isDevSubject
+            ? 'deviation'
+            : detail.tracks.length > 1 && idx > 0
+              ? 'track'
+              : colorBy;
         map.addSource(srcId, {
           type: 'geojson',
-          data: buildColoredSegmentsGeoJson(pts, effectiveColorMode, trk.color),
+          data: buildColoredSegmentsGeoJson(
+            pts,
+            effectiveColorMode,
+            trk.color,
+            isDevSubject ? deviationSummary?.perPointDeviationM : null,
+            corridorM,
+          ),
         });
         map.addLayer({
           id: `track-line-${trk.id}`,
@@ -691,6 +1144,55 @@ export function RouteViewer3D({
       });
     });
 
+    // Draw external reference track (dashed gold/white) and comparison overlay tracks
+    for (const trk of comparableTracks) {
+      if (trk.sourceKind === 'primary') continue;
+      const pts = trk.points.filter((p) => isValidCoord(p.lon, p.lat));
+      if (pts.length < 2) continue;
+      pts.forEach((p) => {
+        bounds.extend([p.lon, p.lat]);
+        hasCoord = true;
+      });
+      const simplified = simplifyTrackPoints(pts, 1800);
+      const isRef = referenceTrack?.key === trk.key;
+      const safeId = trk.key.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const srcId = `track-cmp-src-${safeId}`;
+      map.addSource(srcId, {
+        type: 'geojson',
+        data: {
+          type: 'Feature',
+          properties: {},
+          geometry: {
+            type: 'LineString',
+            coordinates: simplified.map((p) => [p.lon, p.lat]),
+          },
+        },
+      });
+      map.addLayer({
+        id: `track-cmp-casing-${safeId}`,
+        type: 'line',
+        source: srcId,
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': '#0a0f14',
+          'line-width': isRef ? 7 : 6,
+          'line-opacity': 0.72,
+        },
+      });
+      map.addLayer({
+        id: `track-cmp-line-${safeId}`,
+        type: 'line',
+        source: srcId,
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': trk.color,
+          'line-width': isRef ? 3.8 : 3.5,
+          'line-opacity': 0.94,
+          ...(isRef ? { 'line-dasharray': [2.5, 1.8] } : {}),
+        },
+      });
+    }
+
     if (wptFeatures.length > 0) {
       map.addSource('track-wpts-src', {
         type: 'geojson',
@@ -748,7 +1250,12 @@ export function RouteViewer3D({
         .filter((k) => hiddenTracks[Number(k)])
         .sort()
         .join(',');
-      const fitKey = `${detail.id}:${privacyMode ? 1 : 0}:${useSnapped ? 1 : 0}:${hiddenKey}`;
+      const cmpKeys = comparableTracks
+        .filter((trk) => trk.sourceKind !== 'primary')
+        .map((trk) => trk.key)
+        .sort()
+        .join(',');
+      const fitKey = `${detail.id}:${privacyMode ? 1 : 0}:${useSnapped ? 1 : 0}:${hiddenKey}:${cmpKeys}`;
       if (lastFittedKeyRef.current !== fitKey) {
         const immediate = !hasFittedOnceRef.current;
         hasFittedOnceRef.current = true;
@@ -756,7 +1263,133 @@ export function RouteViewer3D({
         fitToBounds(targetBounds, immediate);
       }
     }
-  }, [detail, colorBy, useSnapped, showRawGhost, hiddenTracks, hiddenWptCats, styleTick, privacyMode, is3D]);
+  }, [
+    detail,
+    colorBy,
+    useSnapped,
+    showRawGhost,
+    hiddenTracks,
+    hiddenWptCats,
+    styleTick,
+    privacyMode,
+    is3D,
+    comparableTracks,
+    referenceTrack,
+    deviationSummary,
+    deviationSubjectTrack,
+    corridorM,
+  ]);
+
+  // Synchronize live per-track markers (parallel replay + draggable visual offset alignment)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const showParallelMarkers = activeTrackStates.length > 1;
+    if (!showParallelMarkers) {
+      parallelMarkersRef.current.forEach((entry) => entry.marker.remove());
+      parallelMarkersRef.current.clear();
+      return;
+    }
+
+    const activeKeys = new Set(activeTrackStates.map((s) => s.track.key));
+    for (const [key, entry] of parallelMarkersRef.current.entries()) {
+      if (!activeKeys.has(key)) {
+        entry.marker.remove();
+        parallelMarkersRef.current.delete(key);
+      }
+    }
+
+    for (const state of activeTrackStates) {
+      const { track, offsetSec, pos } = state;
+      const isAnchor = offsetAnchorTrack?.key === track.key;
+      const isSelectedForAlign = selectedAlignKey === track.key && !isAnchor;
+
+      let entry = parallelMarkersRef.current.get(track.key);
+      if (!entry) {
+        const el = document.createElement('div');
+        el.style.display = 'flex';
+        el.style.flexDirection = 'column';
+        el.style.alignItems = 'center';
+        el.style.gap = '3px';
+        el.style.userSelect = 'none';
+
+        const labelEl = document.createElement('span');
+        labelEl.style.padding = '2px 7px';
+        labelEl.style.borderRadius = '999px';
+        labelEl.style.background = 'rgba(10, 15, 20, 0.9)';
+        labelEl.style.color = '#f8fafc';
+        labelEl.style.fontSize = '10.5px';
+        labelEl.style.fontWeight = '700';
+        labelEl.style.whiteSpace = 'nowrap';
+        labelEl.style.pointerEvents = 'none';
+        labelEl.style.boxShadow = '0 2px 8px rgba(0,0,0,0.45)';
+
+        const dotEl = document.createElement('span');
+        dotEl.style.width = '15px';
+        dotEl.style.height = '15px';
+        dotEl.style.borderRadius = '50%';
+        dotEl.style.background = '#ffffff';
+        dotEl.style.display = 'inline-block';
+
+        el.appendChild(labelEl);
+        el.appendChild(dotEl);
+
+        const marker = new maplibregl.Marker({
+          element: el,
+          anchor: 'bottom',
+          draggable: false,
+          opacityWhenCovered: 0.85,
+        });
+
+        const handleDragUpdate = () => {
+          const curTrack = comparableTracksRef.current.find((c) => c.key === track.key);
+          if (!curTrack) return;
+          const ll = marker.getLngLat();
+          const hit = findNearestPointOnTrack(curTrack, ll.lng, ll.lat);
+          if (!hit) return;
+          marker.setLngLat([hit.lon, hit.lat]);
+          const nextOffset = Math.round(hit.elapsedSec - refTimeSecRef.current);
+          const base = hasOwnKey(baseOffsetsRef.current, track.key) ? baseOffsetsRef.current[track.key] : 0;
+          const nextManual = nextOffset - base;
+          setManualOffsets((prev) => (prev[track.key] === nextManual ? prev : { ...prev, [track.key]: nextManual }));
+          if (track.key === primaryTrackKeyRef.current) {
+            setHoverIdx(hit.idx);
+          }
+        };
+
+        marker.on('dragstart', () => {
+          setPlaying(false);
+        });
+        marker.on('drag', handleDragUpdate);
+        marker.on('dragend', handleDragUpdate);
+
+        el.addEventListener('click', (ev) => {
+          if (offsetAnchorKeyRef.current === track.key) return;
+          ev.stopPropagation();
+          setSelectedAlignKey((cur) => (cur === track.key ? null : track.key));
+        });
+
+        entry = { marker, el, dotEl, labelEl };
+        parallelMarkersRef.current.set(track.key, entry);
+      }
+
+      const shortName = track.label.length > 22 ? `${track.label.slice(0, 21)}…` : track.label;
+      const offsetStr = isAnchor
+        ? t.route3d.referenceBadge
+        : formatSignedOffset(offsetSec, t.common.minShort, t.common.secShort);
+      entry.labelEl.textContent = `${shortName} (${offsetStr})`;
+      entry.labelEl.style.border = `1.5px solid ${isSelectedForAlign ? '#facc15' : track.color}`;
+      entry.dotEl.style.border = `3px solid ${track.color}`;
+      entry.dotEl.style.boxShadow = isSelectedForAlign
+        ? `0 0 0 4px rgba(250, 204, 21, 0.45), 0 0 14px ${track.color}`
+        : `0 0 10px ${track.color}`;
+      entry.el.style.cursor = isSelectedForAlign ? 'grab' : isAnchor ? 'default' : 'pointer';
+      entry.el.title = isSelectedForAlign ? t.route3d.dragMarkerHint : track.label;
+      entry.marker.setDraggable(isSelectedForAlign);
+      entry.marker.setLngLat([pos.lon, pos.lat]).addTo(map);
+    }
+  }, [activeTrackStates, offsetAnchorTrack, selectedAlignKey, t]);
 
   useTerrainFollowCamera({
     mapRef,
@@ -769,11 +1402,13 @@ export function RouteViewer3D({
     smoothBearingRef,
     smoothPitchRef,
     smoothZoomRef,
+    smoothCenterRef,
     replayBaseZoomRef,
     prevAvoidOffsetRef,
     autoCameraMoveRef,
     hoverIdx,
     primaryPoints,
+    activeUnits,
     followCamera,
     playing,
     is3D,
@@ -824,6 +1459,10 @@ export function RouteViewer3D({
     const maxChartPts = 450;
     const total = primaryPoints.length;
     if (total === 0) return [];
+    const devArr =
+      deviationSummary && deviationSubjectTrack?.key === primaryTrackKey
+        ? deviationSummary.perPointDeviationM
+        : null;
     const count = total > maxChartPts ? maxChartPts : total;
     const step = total > maxChartPts ? (total - 1) / (count - 1) : 1;
     const out: {
@@ -833,6 +1472,7 @@ export function RouteViewer3D({
       eleCorr: number | null;
       speedKmh: number | null;
       hr: number | null;
+      deviationM: number | null;
     }[] = [];
     let lastIdx = -1;
     for (let i = 0; i < count; i++) {
@@ -847,12 +1487,52 @@ export function RouteViewer3D({
         eleCorr: p.ele_corrected,
         speedKmh: p.speed_mps != null ? Number((p.speed_mps * 3.6).toFixed(1)) : null,
         hr: p.hr,
+        deviationM: devArr && idx < devArr.length ? devArr[idx] : null,
       });
     }
     return out;
-  }, [primaryPoints]);
+  }, [primaryPoints, deviationSummary, deviationSubjectTrack, primaryTrackKey]);
 
   const activePoint = primaryPoints[hoverIdx];
+
+  const selectedAlignTrack = useMemo(
+    () =>
+      selectedAlignKey && selectedAlignKey !== offsetAnchorTrack?.key
+        ? comparableTracks.find((trk) => trk.key === selectedAlignKey) ?? null
+        : null,
+    [selectedAlignKey, offsetAnchorTrack, comparableTracks],
+  );
+
+  const selectedAlignOffset =
+    selectedAlignTrack && hasOwnKey(trackOffsets, selectedAlignTrack.key)
+      ? trackOffsets[selectedAlignTrack.key]
+      : 0;
+
+  const updateSelectedOffset = (nextOffsetSec: number) => {
+    if (!selectedAlignTrack) return;
+    const rounded = Math.round(nextOffsetSec);
+    const base = hasOwnKey(baseOffsets, selectedAlignTrack.key) ? baseOffsets[selectedAlignTrack.key] : 0;
+    const nextManual = rounded - base;
+    setManualOffsets((prev) => ({ ...prev, [selectedAlignTrack.key]: nextManual }));
+    if (selectedAlignTrack.key === primaryTrackKey && primaryComparable) {
+      const hit = interpolateTrackAtTime(primaryComparable, refTimeSec + rounded);
+      if (hit) setHoverIdx(hit.pointIdx);
+    }
+  };
+
+  const handleSnapSelectedToReferencePos = () => {
+    if (!selectedAlignTrack || !offsetAnchorTrack) return;
+    const anchorPos = interpolateTrackAtTime(offsetAnchorTrack, refTimeSec);
+    if (!anchorPos) return;
+    const hit = findNearestPointOnTrack(selectedAlignTrack, anchorPos.lon, anchorPos.lat);
+    if (!hit) return;
+    const nextOffset = Math.round(hit.elapsedSec - refTimeSec);
+    const base = hasOwnKey(baseOffsets, selectedAlignTrack.key) ? baseOffsets[selectedAlignTrack.key] : 0;
+    setManualOffsets((prev) => ({ ...prev, [selectedAlignTrack.key]: nextOffset - base }));
+    if (selectedAlignTrack.key === primaryTrackKey) {
+      setHoverIdx(hit.idx);
+    }
+  };
 
   const legendSummary = useMemo(() => {
     const counts: Record<WaypointCategory, number> = {
@@ -877,7 +1557,9 @@ export function RouteViewer3D({
     }
 
     let scaleLabel: string | null = null;
-    if (primaryPoints.length >= 2 && colorBy !== 'track') {
+    if (colorBy === 'deviation' && deviationSummary) {
+      scaleLabel = `≤ ${corridorM} ${t.common.meterUnit} / ${corridorM * 2}+ ${t.common.meterUnit}`;
+    } else if (primaryPoints.length >= 2 && colorBy !== 'track') {
       const vals = primaryPoints
         .map((p) => metricForColorBy(p, colorBy))
         .filter((v): v is number => v !== null && Number.isFinite(v));
@@ -896,7 +1578,7 @@ export function RouteViewer3D({
     }
 
     return { counts, scaleLabel };
-  }, [detail, hiddenTracks, useSnapped, primaryPoints, colorBy, locale, t]);
+  }, [detail, hiddenTracks, useSnapped, primaryPoints, colorBy, deviationSummary, corridorM, locale, t]);
 
   return (
     <>
@@ -1006,6 +1688,7 @@ export function RouteViewer3D({
             <option value="hr">{t.route3d.colorHr}</option>
             <option value="grade">{t.route3d.colorGrade}</option>
             <option value="track">{t.route3d.colorTrack}</option>
+            {(deviationSummary || isReferenceLoading) && <option value="deviation">{t.route3d.colorDeviation}</option>}
           </select>
 
           {primaryTrack?.snapped_points && (
@@ -1022,6 +1705,344 @@ export function RouteViewer3D({
       </div>
 
       {corrStatus && <div className="alert alert-info">{corrStatus}</div>}
+
+      {/* Track Comparison, Reference Overlay, Deviation & Time Offsets */}
+      {detail && (
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 13 }}>
+              <GitCompare size={15} color="#facc15" />
+              <span>{t.route3d.compareTitle}</span>
+            </div>
+
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5 }}>
+              <span style={{ color: 'var(--muted)' }}>{t.route3d.referenceTrackLabel}</span>
+              <select
+                className="select"
+                style={{ fontSize: 12, padding: '5px 8px' }}
+                value={referenceSpec}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setReferenceSpec(val);
+                  if (val && colorBy !== 'deviation') {
+                    setColorBy('deviation');
+                  }
+                }}
+              >
+                <option value="">{t.route3d.referenceNone}</option>
+                {detail.tracks.length > 1 && (
+                  <optgroup label={t.route3d.referenceGroupCurrent}>
+                    {detail.tracks.map((trk) => (
+                      <option key={`track:${trk.id}`} value={`track:${trk.id}`}>
+                        {trk.track_name}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {gpsActivities.filter((a) => a.id !== detail.id).length > 0 && (
+                  <optgroup label={t.route3d.referenceGroupActivities}>
+                    {gpsActivities
+                      .filter((a) => a.id !== detail.id)
+                      .map((a) => (
+                        <option key={`act:${a.id}`} value={`act:${a.id}`}>
+                          {a.name} ({formatDistance(a.distance_m, locale)})
+                        </option>
+                      ))}
+                  </optgroup>
+                )}
+                {plannedRoutes.filter((r) => r.id != null && r.coordinates.length >= 2).length > 0 && (
+                  <optgroup label={t.route3d.referenceGroupPlanned}>
+                    {plannedRoutes
+                      .filter((r) => r.id != null && r.coordinates.length >= 2)
+                      .map((r) => (
+                        <option key={`plan:${r.id}`} value={`plan:${r.id}`}>
+                          {r.name} ({formatDistance(r.distance_m, locale)})
+                        </option>
+                      ))}
+                  </optgroup>
+                )}
+              </select>
+            </label>
+
+            {gpsActivities.filter((a) => a.id !== detail.id && !overlayActivityIds.includes(a.id)).length > 0 && (
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5 }}>
+                <span style={{ color: 'var(--muted)' }}>{t.route3d.addOverlayLabel}</span>
+                <select
+                  className="select"
+                  style={{ fontSize: 12, padding: '5px 8px' }}
+                  value=""
+                  onChange={(e) => {
+                    const id = Number(e.target.value);
+                    if (Number.isFinite(id) && id > 0) {
+                      setOverlayActivityIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+                    }
+                  }}
+                >
+                  <option value="">{t.route3d.addOverlayPlaceholder}</option>
+                  {gpsActivities
+                    .filter((a) => a.id !== detail.id && !overlayActivityIds.includes(a.id))
+                    .map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name} ({formatDistance(a.distance_m, locale)})
+                      </option>
+                    ))}
+                </select>
+              </label>
+            )}
+
+            {referenceTrack && (
+              <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12.5 }}>
+                <span style={{ color: 'var(--muted)' }}>{t.route3d.corridorTolerance}</span>
+                <select
+                  className="select"
+                  style={{ fontSize: 12, padding: '4px 8px' }}
+                  value={corridorM}
+                  onChange={(e) => setCorridorM(Number(e.target.value))}
+                >
+                  {[5, 10, 15, 25, 50].map((m) => (
+                    <option key={m} value={m}>
+                      {m} {t.common.meterUnit}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
+
+          {/* Deviation summary KPIs when a reference track is active */}
+          {deviationSummary && (
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: 16,
+                alignItems: 'center',
+                padding: '8px 12px',
+                borderRadius: 10,
+                background: 'var(--surface-2)',
+                border: '1px solid var(--border)',
+                fontSize: 12.5,
+              }}
+            >
+              <div>
+                <span style={{ color: 'var(--muted)', fontSize: 11.5 }}>
+                  {fmt(t.route3d.withinCorridor, { tol: corridorM })}
+                </span>
+                <div
+                  className="mono"
+                  style={{
+                    fontWeight: 700,
+                    color:
+                      deviationSummary.withinCorridorPct >= 80
+                        ? '#86efac'
+                        : deviationSummary.withinCorridorPct >= 55
+                          ? '#fde047'
+                          : '#fca5a5',
+                  }}
+                >
+                  {fmt(t.common.percentValue, { val: deviationSummary.withinCorridorPct })}
+                </div>
+              </div>
+              <div>
+                <span style={{ color: 'var(--muted)', fontSize: 11.5 }}>{t.route3d.avgMaxDeviation}</span>
+                <div className="mono" style={{ fontWeight: 700 }}>
+                  {deviationSummary.avgDeviationM} {t.common.meterUnit} / {deviationSummary.maxDeviationM}{' '}
+                  {t.common.meterUnit}
+                </div>
+              </div>
+              <div>
+                <span style={{ color: 'var(--muted)', fontSize: 11.5 }}>{t.route3d.distVsRef}</span>
+                <div className="mono" style={{ fontWeight: 700 }}>
+                  {formatDistance(deviationSummary.primaryDistM, locale)} /{' '}
+                  {formatDistance(deviationSummary.referenceDistM, locale)}
+                </div>
+              </div>
+              {deviationSubjectTrack && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ marginLeft: 'auto' }}
+                  onClick={() => {
+                    scrubFollowRef.current = true;
+                    setPlaying(false);
+                    if (deviationSubjectTrack.key === primaryTrackKey) {
+                      setHoverIdx(deviationSummary.maxDeviationIdx);
+                    } else if (primaryComparable && primaryComparable.elapsedSec.length > 0) {
+                      const subjT = deviationSubjectTrack.elapsedSec[deviationSummary.maxDeviationIdx] ?? 0;
+                      const subjOff = hasOwnKey(trackOffsets, deviationSubjectTrack.key)
+                        ? trackOffsets[deviationSubjectTrack.key]
+                        : 0;
+                      const primOff = hasOwnKey(trackOffsets, primaryComparable.key)
+                        ? trackOffsets[primaryComparable.key]
+                        : 0;
+                      const hit = interpolateTrackAtTime(primaryComparable, subjT - subjOff + primOff);
+                      if (hit) setHoverIdx(hit.pointIdx);
+                    }
+                  }}
+                >
+                  <Crosshair size={13} /> {t.route3d.jumpToMaxDev}
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Parallel tracks & interactive time-offset alignment */}
+          {comparableTracks.length >= 2 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                {comparableTracks.map((trk) => {
+                  const isAnchor = offsetAnchorTrack?.key === trk.key;
+                  const offsetVal = hasOwnKey(trackOffsets, trk.key) ? trackOffsets[trk.key] : 0;
+                  const isSel = selectedAlignKey === trk.key && !isAnchor;
+                  const offsetLabel = isAnchor
+                    ? t.route3d.referenceBadge
+                    : formatSignedOffset(offsetVal, t.common.minShort, t.common.secShort);
+                  return (
+                    <div
+                      key={trk.key}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        padding: '4px 9px',
+                        borderRadius: 999,
+                        fontSize: 12,
+                        cursor: isAnchor ? 'default' : 'pointer',
+                        background: isSel ? 'rgba(250, 204, 21, 0.16)' : 'var(--surface-2)',
+                        border: `1.5px solid ${isSel ? '#facc15' : isAnchor ? trk.color : 'var(--border)'}`,
+                      }}
+                      onClick={() => {
+                        if (!isAnchor) setSelectedAlignKey((cur) => (cur === trk.key ? null : trk.key));
+                      }}
+                    >
+                      <span
+                        style={{
+                          width: 9,
+                          height: 9,
+                          borderRadius: '50%',
+                          background: trk.color,
+                          display: 'inline-block',
+                        }}
+                      />
+                      <span style={{ fontWeight: isSel || isAnchor ? 600 : 400 }}>{trk.label}</span>
+                      <span
+                        className="mono"
+                        style={{
+                          fontSize: 11,
+                          padding: '1px 5px',
+                          borderRadius: 6,
+                          background: isAnchor ? 'rgba(250,204,21,0.18)' : 'rgba(56,189,248,0.14)',
+                          color: isAnchor ? '#fde047' : '#bae6fd',
+                        }}
+                      >
+                        {offsetLabel}
+                      </span>
+                      {trk.sourceKind === 'overlay_activity' &&
+                        trk.activityId != null &&
+                        trk.key !== referenceTrack?.key && (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            style={{ padding: '1px 3px', border: 'none', background: 'transparent' }}
+                            title={t.route3d.removeOverlay}
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              const rmId = trk.activityId!;
+                              setOverlayActivityIds((prev) => prev.filter((x) => x !== rmId));
+                              setHiddenOverlayKeys((prev) => {
+                                const next = { ...prev };
+                                delete next[trk.key];
+                                return next;
+                              });
+                              if (selectedAlignKey === trk.key) setSelectedAlignKey(null);
+                            }}
+                          >
+                            <X size={12} />
+                          </button>
+                        )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div style={{ fontSize: 11.5, color: 'var(--muted)', display: 'flex', flexWrap: 'wrap', gap: 12 }}>
+                <span>{t.route3d.offsetControlHint}</span>
+                {followCamera && activeUnits.length >= 2 && (
+                  <span style={{ color: '#86efac' }}>
+                    {fmt(t.route3d.parallelAutoZoomHint, { count: activeUnits.length })}
+                  </span>
+                )}
+              </div>
+
+              {selectedAlignTrack && (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    gap: 8,
+                    alignItems: 'center',
+                    padding: '8px 12px',
+                    borderRadius: 10,
+                    background: 'rgba(250, 204, 21, 0.08)',
+                    border: '1px solid rgba(250, 204, 21, 0.35)',
+                    fontSize: 12,
+                  }}
+                >
+                  <strong style={{ color: '#fde047' }}>
+                    {fmt(t.route3d.selectedForAlign, {
+                      track: selectedAlignTrack.label,
+                      offset: formatSignedOffset(selectedAlignOffset, t.common.minShort, t.common.secShort),
+                    })}
+                  </strong>
+
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, flex: '1 1 200px', minWidth: 160 }}>
+                    <span style={{ color: 'var(--muted)' }}>{t.route3d.offsetLabel}</span>
+                    <input
+                      type="range"
+                      min={Math.min(-300, selectedAlignOffset - 120)}
+                      max={Math.max(300, selectedAlignOffset + 120)}
+                      step={1}
+                      value={selectedAlignOffset}
+                      onChange={(e) => updateSelectedOffset(Number(e.target.value))}
+                      style={{ flex: 1 }}
+                    />
+                  </label>
+
+                  {[-10, -1, 1, 10].map((delta) => (
+                    <button
+                      key={delta}
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ padding: '3px 7px', fontSize: 11.5 }}
+                      onClick={() => updateSelectedOffset(selectedAlignOffset + delta)}
+                    >
+                      {delta > 0 ? `+${delta}${t.common.secShort}` : `${delta}${t.common.secShort}`}
+                    </button>
+                  ))}
+
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => updateSelectedOffset(0)}
+                  >
+                    {t.route3d.autoAlignStart}
+                  </button>
+
+                  {offsetAnchorTrack && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={handleSnapSelectedToReferencePos}
+                    >
+                      <Crosshair size={12} /> {t.route3d.snapToRefPos}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 3D Map */}
       <div className="map-container">
@@ -1232,7 +2253,10 @@ export function RouteViewer3D({
                         width: 68,
                         height: 8,
                         borderRadius: 999,
-                        background: 'linear-gradient(90deg, #38bdf8 0%, #22c55e 33%, #facc15 66%, #ef4444 100%)',
+                        background:
+                          colorBy === 'deviation'
+                            ? 'linear-gradient(90deg, #22c55e 0%, #facc15 50%, #ef4444 100%)'
+                            : 'linear-gradient(90deg, #38bdf8 0%, #22c55e 33%, #facc15 66%, #ef4444 100%)',
                         display: 'inline-block',
                       }}
                     />
@@ -1411,6 +2435,9 @@ export function RouteViewer3D({
               <XAxis dataKey="distKm" stroke="#8b9bb0" fontSize={11} unit={` ${t.common.kmUnit}`} />
               <YAxis yAxisId="ele" stroke="#8b9bb0" fontSize={11} unit={` ${t.common.meterUnit}`} domain={['auto', 'auto']} />
               <YAxis yAxisId="spd" orientation="right" stroke="#38bdf8" fontSize={11} unit={` ${t.common.speedUnit}`} />
+              {deviationSummary && deviationSubjectTrack?.key === primaryTrackKey && (
+                <YAxis yAxisId="dev" orientation="right" stroke="#f97316" fontSize={11} unit={` ${t.common.meterUnit}`} />
+              )}
               <Tooltip
                 contentStyle={{ background: '#111921', border: '1px solid #233140', borderRadius: 10 }}
               />
@@ -1452,6 +2479,18 @@ export function RouteViewer3D({
                 strokeWidth={2}
                 dot={false}
               />
+              {deviationSummary && deviationSubjectTrack?.key === primaryTrackKey && (
+                <Line
+                  yAxisId="dev"
+                  type="monotone"
+                  dataKey="deviationM"
+                  name={t.route3d.deviationM}
+                  stroke="#f97316"
+                  isAnimationActive={false}
+                  strokeWidth={2}
+                  dot={false}
+                />
+              )}
             </ComposedChart>
           </ResponsiveContainer>
         </div>
