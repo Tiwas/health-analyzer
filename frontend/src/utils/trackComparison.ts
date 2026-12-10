@@ -553,8 +553,8 @@ export function formatSignedOffset(offsetSec: number, minShort: string, secShort
 }
 
 /**
- * Compute center and Web Mercator zoom level that keeps every active unit marker comfortably
- * visible inside the map viewport during parallel multi-track replay.
+ * Compute center and Web Mercator zoom level (accounting for camera bearing and 3D pitch)
+ * that keeps every active unit marker comfortably visible inside the map viewport during parallel replay.
  */
 export function computeMultiMarkerViewport(
   positions: { lon: number; lat: number }[],
@@ -562,40 +562,73 @@ export function computeMultiMarkerViewport(
   containerHeight: number,
   maxZoom: number,
   pitchDeg: number,
+  bearingDeg = 0,
 ): { center: [number, number]; zoom: number } | null {
-  if (positions.length === 0) return null;
-  let minLon = Infinity;
-  let maxLon = -Infinity;
-  let minLat = Infinity;
-  let maxLat = -Infinity;
+  const valid = positions.filter((p) => isValidCoord(p.lon, p.lat));
+  if (valid.length === 0) return null;
 
-  for (const p of positions) {
-    if (!isValidCoord(p.lon, p.lat)) continue;
-    if (p.lon < minLon) minLon = p.lon;
-    if (p.lon > maxLon) maxLon = p.lon;
-    if (p.lat < minLat) minLat = p.lat;
-    if (p.lat > maxLat) maxLat = p.lat;
+  const toMercator = (lon: number, lat: number): [number, number] => {
+    const clampedLat = Math.max(-85.051129, Math.min(85.051129, lat));
+    const rad = (clampedLat * Math.PI) / 180;
+    const x = (lon + 180) / 360;
+    const y = (1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2;
+    return [x, y];
+  };
+
+  const fromMercator = (x: number, y: number): [number, number] => {
+    const lon = x * 360 - 180;
+    const n = Math.PI - 2 * Math.PI * y;
+    const lat = (180 / Math.PI) * Math.atan(Math.sinh(n));
+    return [lon, lat];
+  };
+
+  const mercPts = valid.map((p) => toMercator(p.lon, p.lat));
+  if (mercPts.length === 1 || containerWidth <= 0 || containerHeight <= 0) {
+    return { center: [valid[0].lon, valid[0].lat], zoom: maxZoom };
   }
-  if (!Number.isFinite(minLon)) return null;
 
-  const center: [number, number] = [(minLon + maxLon) * 0.5, (minLat + maxLat) * 0.5];
-  if (positions.length === 1 || containerWidth <= 0 || containerHeight <= 0) {
-    return { center, zoom: maxZoom };
+  // Rotate Mercator offsets by -bearing so X aligns with screen horizontal and Y with screen vertical
+  const bRad = (bearingDeg * Math.PI) / 180;
+  const cosB = Math.cos(bRad);
+  const sinB = Math.sin(bRad);
+
+  let minRx = Infinity;
+  let maxRx = -Infinity;
+  let minRy = Infinity;
+  let maxRy = -Infinity;
+  const originX = mercPts[0][0];
+  const originY = mercPts[0][1];
+
+  for (const [mx, my] of mercPts) {
+    const dx = mx - originX;
+    const dy = my - originY;
+    const rx = dx * cosB + dy * sinB;
+    const ry = -dx * sinB + dy * cosB;
+    if (rx < minRx) minRx = rx;
+    if (rx > maxRx) maxRx = rx;
+    if (ry < minRy) minRy = ry;
+    if (ry > maxRy) maxRy = ry;
   }
 
-  const latSpanDeg = Math.max(0.00025, maxLat - minLat);
-  const lonSpanDeg = Math.max(0.00025, maxLon - minLon);
-  const cosLat = Math.max(0.05, Math.cos((center[1] * Math.PI) / 180));
+  // Inverse-rotate the rotated bounding box center back to world Mercator coordinates
+  const midRx = (minRx + maxRx) * 0.5;
+  const midRy = (minRy + maxRy) * 0.5;
+  const centerMx = originX + (midRx * cosB - midRy * sinB);
+  const centerMy = originY + (midRx * sinB + midRy * cosB);
+  const center = fromMercator(centerMx, centerMy);
 
-  // Leave generous margin (26% horizontal, extra vertical margin when tilted in 3D)
+  const spanX = Math.max(1e-7, maxRx - minRx);
+  const spanY = Math.max(1e-7, maxRy - minRy);
+
+  // Leave generous margin (horizontal + extra vertical margin when tilted in 3D)
   const usableW = Math.max(120, containerWidth * 0.58);
   const pitchScale = Math.max(0.38, Math.cos((Math.min(72, Math.max(0, pitchDeg)) * Math.PI) / 180));
   const usableH = Math.max(100, containerHeight * 0.54 * pitchScale);
 
-  // At zoom z, 512 * 2^z pixels span 360 deg longitude (MapLibre 512px tile scale)
-  const zoomLon = Math.log2((usableW * 360) / (lonSpanDeg * 512));
-  const zoomLat = Math.log2((usableH * 360 * cosLat) / (latSpanDeg * 512));
-  const fitZoom = Math.min(maxZoom, zoomLon, zoomLat);
+  // MapLibre 512px tile scale: full world [0, 1] spans 512 * 2^z pixels
+  const zoomX = Math.log2(usableW / (spanX * 512));
+  const zoomY = Math.log2(usableH / (spanY * 512));
+  const fitZoom = Math.min(maxZoom, zoomX, zoomY);
 
   return {
     center,

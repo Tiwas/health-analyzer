@@ -317,12 +317,14 @@ export function useTerrainFollowCamera({
       let currentlyBlocked = false;
 
       if (isParallel) {
+        const currentBearing = map.getBearing();
         const multiVp = computeMultiMarkerViewport(
           activeUnits,
           cw,
           ch,
           Math.max(baseZoom, 15.2),
           is3D ? desiredPitchRef.current : 0,
+          currentBearing,
         );
         if (multiVp) {
           targetCenter = multiVp.center;
@@ -331,7 +333,7 @@ export function useTerrainFollowCamera({
         const sumEle = activeUnits.reduce((acc, u) => acc + u.ele, 0);
         targetEle = sumEle / activeUnits.length;
         // Keep a calmer heading in parallel multi-unit view so dogs don't spin wildly around the screen
-        targetBearing = map.getBearing();
+        targetBearing = currentBearing;
       }
 
       if (is3D && desiredPitchRef.current > 15) {

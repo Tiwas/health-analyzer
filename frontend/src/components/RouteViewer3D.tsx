@@ -315,7 +315,7 @@ export function RouteViewer3D({
   const [corridorM, setCorridorM] = useState<number>(15);
   const [trackOffsets, setTrackOffsets] = useState<Record<string, number>>({});
   const [selectedAlignKey, setSelectedAlignKey] = useState<string | null>(null);
-  const prevOffsetAnchorKeyRef = useRef<string | null>(null);
+  const prevOffsetAnchorTrackRef = useRef<ComparableTrack | null>(null);
   const privacyCacheKey = privacyMode === null ? 'default' : privacyMode ? '1' : '0';
 
   // Correction controls
@@ -625,16 +625,18 @@ export function RouteViewer3D({
   // Initialize offsets for newly visible tracks and rebase all existing offsets when the anchor track changes
   useEffect(() => {
     if (!offsetAnchorTrack) return;
-    const prevAnchorKey = prevOffsetAnchorKeyRef.current;
-    const anchorChanged = prevAnchorKey !== null && prevAnchorKey !== offsetAnchorTrack.key;
-    prevOffsetAnchorKeyRef.current = offsetAnchorTrack.key;
+    const prevAnchor = prevOffsetAnchorTrackRef.current;
+    const anchorChanged = prevAnchor !== null && prevAnchor.key !== offsetAnchorTrack.key;
+    prevOffsetAnchorTrackRef.current = offsetAnchorTrack;
 
     setTrackOffsets((prev) => {
       let changed = false;
       const next = { ...prev };
 
-      if (anchorChanged && hasOwnKey(prev, offsetAnchorTrack.key)) {
-        const shift = prev[offsetAnchorTrack.key];
+      if (anchorChanged && prevAnchor) {
+        const shift = hasOwnKey(prev, offsetAnchorTrack.key)
+          ? prev[offsetAnchorTrack.key]
+          : computeInitialTrackOffsetSec(offsetAnchorTrack, prevAnchor);
         if (shift !== 0) {
           for (const k of Object.keys(next)) {
             next[k] = next[k] - shift;
