@@ -76,7 +76,7 @@ export const api = {
     const pageSize = 500;
     const all: ActivitySummary[] = [];
     let offset = 0;
-    for (let page = 0; page < 40; page++) {
+    while (true) {
       const resp = await fetch(buildUrl(pageSize, offset), {
         headers: { 'Content-Type': 'application/json' },
       });
@@ -87,7 +87,7 @@ export const api = {
       all.push(...batch);
       const totalHeader = Number(resp.headers.get('X-Total-Count') || '0');
       offset += batch.length;
-      if (batch.length < pageSize || (totalHeader > 0 && all.length >= totalHeader)) {
+      if (batch.length === 0 || batch.length < pageSize || (totalHeader > 0 && all.length >= totalHeader)) {
         break;
       }
     }

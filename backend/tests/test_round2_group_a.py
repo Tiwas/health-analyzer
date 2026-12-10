@@ -3,28 +3,11 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
-import os
 from pathlib import Path
 from unittest.mock import patch
 
 import httpx
-from fastapi.testclient import TestClient
-
-
-def _make_client(tmp_path: Path) -> tuple[TestClient, object]:
-    db_file = tmp_path / "test_r2_a.db"
-    os.environ["DATABASE_URL"] = f"sqlite:///{db_file}"
-    os.environ["SEED_DEMO_DATA"] = "false"
-    os.environ["ALPHA_IMPORT_DIR"] = str(tmp_path / "alpha")
-
-    import app.config as cfg_mod
-    import app.db as db_mod
-    import app.main as main_mod
-
-    importlib.reload(cfg_mod)
-    importlib.reload(db_mod)
-    importlib.reload(main_mod)
-    return TestClient(main_mod.app, base_url="http://localhost"), db_mod
+import pytest
 
 
 def test_a1_kartverket_elevation_uses_get_not_post() -> None:
@@ -59,9 +42,9 @@ def test_a1_kartverket_elevation_uses_get_not_post() -> None:
     assert elevs == [312.5, 312.5]
 
 
-def test_a2_mutual_merge_cycle_rejected_with_400(tmp_path: Path) -> None:
+def test_a2_mutual_merge_cycle_rejected_with_400(make_app_client) -> None:
     """A2: Merging B into A, promoting B, then merging A into B must fail with 400 MERGE_CYCLE."""
-    client, db_mod = _make_client(tmp_path)
+    client, db_mod = make_app_client()
     with client:
         with db_mod.get_conn() as conn:
             id_a = db_mod.upsert_activity(
@@ -108,12 +91,13 @@ def test_a2_mutual_merge_cycle_rejected_with_400(tmp_path: Path) -> None:
         assert r3.json()["detail"]["code"] == "MERGE_CYCLE"
 
         vis = client.get("/api/activities").json()
-        assert len(vis) >= 1
+        vis_ids = {a["id"] for a in vis}
+        assert vis_ids == {id_a, id_b}
 
 
-def test_a3_strava_and_intervals_resync_preserve_corrections_and_skip_streams(tmp_path: Path) -> None:
+def test_a3_strava_and_intervals_resync_preserve_corrections_and_skip_streams(make_app_client) -> None:
     """A3: Re-syncing Strava/Intervals activities that already have tracks must skip stream fetches and keep corrections."""
-    client, db_mod = _make_client(tmp_path)
+    client, db_mod = make_app_client()
     stream_calls: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -244,18 +228,94 @@ def test_a3_strava_and_intervals_resync_preserve_corrections_and_skip_streams(tm
             assert refreshed["is_snapped"] == 0
 
 
-def test_a5_send_to_garmin_transliterates_and_never_overwrites(tmp_path: Path) -> None:
+def test_a3_strava_resync_with_new_tracks_resets_correction_flags(make_app_client) -> None:
+    """D3/A3: When a previously trackless Strava activity later gets streams on sync, correction flags reset."""
+    client, db_mod = make_app_client()
+    return_streams = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "strava.com/api/v3/athlete/activities" in url:
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": 9090,
+                        "name": "Retry Streams Run",
+                        "sport_type": "Run",
+                        "start_date": "2026-10-02T08:00:00Z",
+                        "elapsed_time": 1200,
+                        "moving_time": 1150,
+                        "distance": 4500.0,
+                        "total_elevation_gain": 60.0,
+                        "average_speed": 3.7,
+                        "max_speed": 4.8,
+                        "start_latlng": [60.0, 10.0],
+                    }
+                ],
+            )
+        if "strava.com/api/v3/activities/9090/streams" in url:
+            if not return_streams:
+                return httpx.Response(503, text="Temporary failure")
+            return httpx.Response(
+                200,
+                json={
+                    "latlng": {"data": [[60.0, 10.0], [60.005, 10.005]]},
+                    "altitude": {"data": [100.0, 120.0]},
+                    "time": {"data": [0, 300]},
+                },
+            )
+        return httpx.Response(404)
+
+    with client:
+        from datetime import date
+        from app.services.providers import _sync_strava
+
+        async def _run_sync():
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as hc:
+                await _sync_strava(hc, "tok", date(2026, 9, 1))
+
+        # First sync fails to fetch streams -> activity saved without tracks
+        asyncio.run(_run_sync())
+        with db_mod.get_conn() as conn:
+            conn.execute(
+                "UPDATE activities SET is_elevation_corrected = 1, is_snapped = 1, corrected_gain_m = 77.0 "
+                "WHERE external_id = 'strava_9090'"
+            )
+
+        # Second sync succeeds with streams -> tracks inserted and stale correction flags reset to 0
+        return_streams = True
+        asyncio.run(_run_sync())
+        with db_mod.get_conn() as conn:
+            row = conn.execute(
+                "SELECT id, has_gps, is_elevation_corrected, is_snapped, corrected_gain_m "
+                "FROM activities WHERE external_id = 'strava_9090'"
+            ).fetchone()
+            assert row["has_gps"] == 1
+            assert row["is_elevation_corrected"] == 0
+            assert row["is_snapped"] == 0
+            assert row["corrected_gain_m"] is None
+            trk_cnt = conn.execute(
+                "SELECT COUNT(*) FROM activity_tracks WHERE activity_id = ?", (row["id"],)
+            ).fetchone()[0]
+            assert trk_cnt == 1
+
+
+def test_a5_send_to_garmin_transliterates_and_never_overwrites(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A5: Nordic chars transliterate cleanly (Åsen -> Asen.gpx) and collisions get _2 suffix."""
     from app.services.garmin_device import write_gpx_to_garmin_device
 
     fake_usb = tmp_path / "USB"
     newfiles = fake_usb / "GARMIN" / "NewFiles"
     newfiles.mkdir(parents=True)
-    os.environ["GARMIN_DEVICE_PATH"] = str(fake_usb)
-    try:
-        import app.config as cfg_mod
-        importlib.reload(cfg_mod)
+    monkeypatch.setenv("GARMIN_DEVICE_PATH", str(fake_usb))
+    import app.config as cfg_mod
 
+    importlib.reload(cfg_mod)
+
+    with patch("app.services.garmin_device._candidate_mount_roots", return_value=[]):
         r1 = write_gpx_to_garmin_device(str(newfiles), "Åsen", "<gpx>1</gpx>")
         assert r1["filename"] == "Asen.gpx"
 
@@ -268,13 +328,11 @@ def test_a5_send_to_garmin_transliterates_and_never_overwrites(tmp_path: Path) -
         assert r4["filename"] == "Asen_2.gpx"
         assert (newfiles / "Asen.gpx").read_text(encoding="utf-8") == "<gpx>1</gpx>"
         assert (newfiles / "Asen_2.gpx").read_text(encoding="utf-8") == "<gpx>4</gpx>"
-    finally:
-        os.environ.pop("GARMIN_DEVICE_PATH", None)
 
 
-def test_a7_activities_pagination_offset_and_total_header(tmp_path: Path) -> None:
+def test_a7_activities_pagination_offset_and_total_header(make_app_client) -> None:
     """A7: /api/activities supports offset pagination and exposes X-Total-Count."""
-    client, db_mod = _make_client(tmp_path)
+    client, db_mod = make_app_client()
     with client:
         with db_mod.get_conn() as conn:
             for i in range(5):
@@ -299,9 +357,9 @@ def test_a7_activities_pagination_offset_and_total_header(tmp_path: Path) -> Non
         assert len(ids) == 4
 
 
-def test_a8_segment_stats_matches_masked_indices_when_privacy_enabled(tmp_path: Path) -> None:
+def test_a8_segment_stats_matches_masked_indices_when_privacy_enabled(make_app_client) -> None:
     """A8: compute_segment_stats applies the same privacy mask as GET /api/activities/{id}."""
-    client, db_mod = _make_client(tmp_path)
+    client, db_mod = make_app_client()
     with client:
         client.post(
             "/api/settings/privacy",
@@ -350,9 +408,9 @@ def test_a8_segment_stats_matches_masked_indices_when_privacy_enabled(tmp_path: 
         assert seg.json()["distance_m"] == expected_dist
 
 
-def test_a9_folder_scan_preserves_tcx_fields_and_derives_source(tmp_path: Path) -> None:
+def test_a9_folder_scan_preserves_tcx_fields_and_derives_source(make_app_client, tmp_path: Path) -> None:
     """A9: Folder scan keeps cadence/calories/metadata and uses manual_upload for non-Alpha files."""
-    client, db_mod = _make_client(tmp_path)
+    client, db_mod = make_app_client()
     alpha_dir = tmp_path / "alpha"
     alpha_dir.mkdir(parents=True, exist_ok=True)
     tcx = b"""<?xml version="1.0" encoding="UTF-8"?>

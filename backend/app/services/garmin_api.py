@@ -20,6 +20,8 @@ from .sample_data import auto_switch_personal_notice, ensure_personal_mode_on_wr
 
 logger = logging.getLogger(__name__)
 
+MAX_ACTIVITY_PAGES = 100
+
 
 def _decode_jwt_exp(jwt_token: str) -> datetime:
     try:
@@ -147,7 +149,8 @@ class GarminPersonalApiService:
         try:
             return resp.json()
         except ValueError as exc:
-            raise RuntimeError(f"Ugyldig JSON fra {path}: {resp.text[:160]}") from exc
+            logger.warning("Invalid JSON from Garmin %s: %s", path, resp.text[:160])
+            raise RuntimeError(f"Invalid JSON from {path}") from exc
 
     async def _get_bytes(self, client: httpx.AsyncClient, path: str) -> bytes:
         token = await self.obtain_bearer_token(client)
@@ -169,13 +172,22 @@ class GarminPersonalApiService:
             async for chunk in resp.aiter_bytes():
                 total += len(chunk)
                 if total > max_bytes:
-                    raise RuntimeError(f"Download from {path} exceeded {max_upload_mb} MB limit")
+                    raise DomainError(
+                        "GARMIN_DOWNLOAD_TOO_LARGE",
+                        f"Download from {path} exceeded {max_upload_mb} MB limit.",
+                        status_code=413,
+                        max_mb=max_upload_mb,
+                    )
                 chunks.append(chunk)
             return b"".join(chunks)
 
     async def sync_recent_data(self, days_back: int = 14, include_fit_files: bool = True) -> dict[str, Any]:
         if not self.is_configured():
-            raise RuntimeError("Ingen Garmin Personal API-nøkkel er satt. Legg inn nøkkel i .env eller under Innstillinger.")
+            raise DomainError(
+                "GARMIN_API_KEY_MISSING",
+                "GARMIN_PERSONAL_API_KEY is not configured.",
+                status_code=400,
+            )
 
         end_d = date.today()
         start_d = end_d - timedelta(days=max(1, days_back))
@@ -204,9 +216,8 @@ class GarminPersonalApiService:
             try:
                 page_start = 0
                 page_size = 100
-                max_pages = 100
                 pages_fetched = 0
-                while pages_fetched < max_pages:
+                while pages_fetched < MAX_ACTIVITY_PAGES:
                     acts = await self._get_json(
                         client,
                         "/activitylist-service/activities/search/activities",
@@ -241,7 +252,14 @@ class GarminPersonalApiService:
                         break
                     page_start += page_size
                 else:
-                    logger.warning("Garmin activity pagination reached safety cap of %d pages.", max_pages)
+                    logger.warning("Garmin activity pagination reached safety cap of %d pages.", MAX_ACTIVITY_PAGES)
+                    summary["warnings"].append(
+                        structured_msg(
+                            "GARMIN_PAGE_CAP_REACHED",
+                            f"Activity sync stopped at the {MAX_ACTIVITY_PAGES}-page safety cap. Narrow the date range to fetch older activities.",
+                            pages=MAX_ACTIVITY_PAGES,
+                        )
+                    )
             except Exception as exc:
                 summary["errors"].append(
                     structured_msg(

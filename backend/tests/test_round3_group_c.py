@@ -1,32 +1,9 @@
-import importlib
 import json
 import os
 import subprocess
 import tracemalloc
 from pathlib import Path
 from unittest.mock import patch
-
-import pytest
-from fastapi.testclient import TestClient
-
-
-def _make_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, object]:
-    db_file = tmp_path / "test_r3_c.db"
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file}")
-    monkeypatch.setenv("SEED_DEMO_DATA", "false")
-    monkeypatch.setenv("ALPHA_IMPORT_DIR", str(tmp_path / "alpha"))
-    monkeypatch.setenv("FRONTEND_PORT_FILE_PATH", str(tmp_path / ".frontend_port"))
-    monkeypatch.delenv("ALLOWED_HOSTS", raising=False)
-    monkeypatch.delenv("CORS_ORIGINS", raising=False)
-
-    import app.config as cfg_mod
-    import app.db as db_mod
-    import app.main as main_mod
-
-    importlib.reload(cfg_mod)
-    importlib.reload(db_mod)
-    importlib.reload(main_mod)
-    return TestClient(main_mod.app, base_url="http://localhost"), db_mod
 
 
 def test_c1_storage_acl_protects_data_dir_and_env_file_on_windows_and_posix(tmp_path: Path):
@@ -77,10 +54,8 @@ def test_c1_storage_acl_protects_data_dir_and_env_file_on_windows_and_posix(tmp_
     assert (str(env_file), 0o600) in chmods
 
 
-def test_c2_activity_detail_omits_raw_metadata_and_location_keys(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    client, db_mod = _make_client(tmp_path, monkeypatch)
+def test_c2_activity_detail_omits_raw_metadata_and_location_keys(make_app_client):
+    client, db_mod = make_app_client()
     with client:
         with db_mod.get_conn() as conn:
             act_id = db_mod.upsert_activity(
@@ -119,10 +94,8 @@ def test_c2_activity_detail_omits_raw_metadata_and_location_keys(
                 assert forbidden not in text
 
 
-def test_c3_framing_protection_headers_on_backend_and_vite(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    client, _ = _make_client(tmp_path, monkeypatch)
+def test_c3_framing_protection_headers_on_backend_and_vite(make_app_client):
+    client, _ = make_app_client()
     with client:
         r = client.get("/api/ping")
         assert r.status_code == 200

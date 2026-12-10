@@ -1,36 +1,15 @@
-import importlib
 import json
-import os
 from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
-
-
-def _make_client(tmp_path: Path, *, seed_demo: bool = False) -> tuple[TestClient, object]:
-    db_file = tmp_path / "test_r2_e.db"
-    os.environ["DATABASE_URL"] = f"sqlite:///{db_file}"
-    os.environ["SEED_DEMO_DATA"] = "true" if seed_demo else "false"
-    os.environ["ALPHA_IMPORT_DIR"] = str(tmp_path / "alpha")
-    os.environ.pop("ALLOWED_HOSTS", None)
-    os.environ.pop("CORS_ORIGINS", None)
-
-    import app.config as cfg_mod
-    import app.db as db_mod
-    import app.main as main_mod
-
-    importlib.reload(cfg_mod)
-    importlib.reload(db_mod)
-    importlib.reload(main_mod)
-    return TestClient(main_mod.app, base_url="http://localhost"), db_mod
 
 
 @pytest.mark.anyio
-async def test_e1_withings_sync_leaves_steps_null_and_migration_clears_existing(tmp_path: Path):
-    client, db_mod = _make_client(tmp_path)
+async def test_e1_withings_sync_leaves_steps_null_and_migration_clears_existing(make_app_client):
+    client, db_mod = make_app_client()
     with client:
         from app.services.providers import _sync_withings
 
@@ -66,12 +45,13 @@ async def test_e1_withings_sync_leaves_steps_null_and_migration_clears_existing(
         assert row["step_goal"] is None
         assert (row.get("sources_used") or {}).get("daily_activity") != "withings"
 
-        # Migration must also clear legacy 0/10000 values on existing withings rows
+        # Migration must also clear legacy 0/10000 values on existing withings rows (when marker not yet set)
         with db_mod.get_conn() as conn:
             conn.execute(
                 "UPDATE daily_health SET steps = 0, step_goal = 10000 WHERE source = 'withings' AND date = ?",
                 (today_s,),
             )
+            conn.execute("DELETE FROM app_settings WHERE key = 'migration_withings_steps_null_v1'")
         db_mod.init_db()
         with db_mod.get_conn() as conn:
             migrated = conn.execute(
@@ -82,8 +62,8 @@ async def test_e1_withings_sync_leaves_steps_null_and_migration_clears_existing(
         assert migrated["step_goal"] is None
 
 
-def test_e2_estimated_start_times_excluded_from_overlap_detection(tmp_path: Path):
-    client, _ = _make_client(tmp_path)
+def test_e2_estimated_start_times_excluded_from_overlap_detection(make_app_client):
+    client, _ = make_app_client()
     gpx_no_time = b"""<?xml version="1.0" encoding="UTF-8"?>
 <gpx version="1.1"><trk><name>NoTime GPX</name><trkseg>
   <trkpt lat="60.1" lon="10.1"><ele>100</ele></trkpt>
@@ -105,8 +85,8 @@ def test_e2_estimated_start_times_excluded_from_overlap_detection(tmp_path: Path
         assert all(a["overlap_group_id"] is None for a in acts)
 
 
-def test_e4_file_timestamps_converted_to_utc_and_migrated(tmp_path: Path):
-    client, db_mod = _make_client(tmp_path)
+def test_e4_file_timestamps_converted_to_utc_and_migrated(make_app_client):
+    client, db_mod = make_app_client()
     gpx_offset = b"""<?xml version="1.0" encoding="UTF-8"?>
 <gpx version="1.1"><trk><name>Oslo Run</name><trkseg>
   <trkpt lat="60.1" lon="10.1"><ele>100</ele><time>2024-06-01T10:00:00+02:00</time></trkpt>
@@ -135,6 +115,7 @@ def test_e4_file_timestamps_converted_to_utc_and_migrated(tmp_path: Path):
                 """,
                 (json.dumps({"startTimeGMT": "2024-07-02 12:00:00"}),),
             )
+            conn.execute("DELETE FROM app_settings WHERE key = 'migration_activity_utc_v1'")
         db_mod.init_db()
         with db_mod.get_conn() as conn:
             off_row = conn.execute("SELECT start_time FROM activities WHERE external_id = 'legacy_off'").fetchone()
@@ -143,8 +124,8 @@ def test_e4_file_timestamps_converted_to_utc_and_migrated(tmp_path: Path):
         assert gmt_row["start_time"] == "2024-07-02T12:00:00+00:00"
 
 
-def test_e5_demo_route_put_clears_is_demo_and_migration_checks_coords(tmp_path: Path):
-    client, db_mod = _make_client(tmp_path, seed_demo=True)
+def test_e5_demo_route_put_clears_is_demo_and_migration_checks_coords(make_app_client):
+    client, db_mod = make_app_client(seed_demo=True)
     with client:
         routes = client.get("/api/routes").json()
         assert len(routes) == 1
@@ -199,8 +180,8 @@ def test_e5_demo_route_put_clears_is_demo_and_migration_checks_coords(tmp_path: 
         assert rows[1]["is_demo"] == 0
 
 
-def test_e6_data_mode_isolates_demo_and_personal_data(tmp_path: Path):
-    client, db_mod = _make_client(tmp_path, seed_demo=False)
+def test_e6_data_mode_isolates_demo_and_personal_data(make_app_client):
+    client, db_mod = make_app_client(seed_demo=False)
     with client:
         with db_mod.get_conn() as conn:
             db_mod.upsert_activity(
@@ -240,8 +221,8 @@ def test_e6_data_mode_isolates_demo_and_personal_data(tmp_path: Path):
         assert [a["name"] for a in acts_p2] == ["Personal Hike"]
 
 
-def test_e7_fixed_drive_requires_device_xml_and_docker_usb_flag(tmp_path: Path):
-    client, _ = _make_client(tmp_path)
+def test_e7_fixed_drive_requires_device_xml_and_docker_usb_flag(make_app_client, tmp_path: Path):
+    client, _ = make_app_client()
     from app.services import garmin_device
 
     # Fixed drive without GarminDevice.xml -> ignored
@@ -271,8 +252,8 @@ def test_e7_fixed_drive_requires_device_xml_and_docker_usb_flag(tmp_path: Path):
             assert data["usb_unavailable_reason"] == "DOCKER_NO_USB"
 
 
-def test_e9_correct_activity_warns_when_track_replaced_concurrently(tmp_path: Path):
-    client, db_mod = _make_client(tmp_path)
+def test_e9_correct_activity_warns_when_track_replaced_concurrently(make_app_client):
+    client, db_mod = make_app_client()
     gpx = b"""<?xml version="1.0" encoding="UTF-8"?>
 <gpx version="1.1"><trk><name>RaceTrack</name><trkseg>
   <trkpt lat="60.1" lon="10.1"><ele>100</ele><time>2026-10-01T10:00:00Z</time></trkpt>

@@ -10,31 +10,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 
-def _make_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, seed_demo: bool = False):
-    db_file = tmp_path / "test_r3_a.db"
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file}")
-    monkeypatch.setenv("SEED_DEMO_DATA", "true" if seed_demo else "false")
-    monkeypatch.setenv("ALPHA_IMPORT_DIR", str(tmp_path / "alpha"))
-    monkeypatch.setenv("FRONTEND_PORT_FILE_PATH", str(tmp_path / ".frontend_port"))
-    monkeypatch.delenv("ALLOWED_HOSTS", raising=False)
-    monkeypatch.delenv("CORS_ORIGINS", raising=False)
-    monkeypatch.delenv("MAX_UPLOAD_MB", raising=False)
-    monkeypatch.delenv("MAX_UNZIPPED_MB", raising=False)
-    monkeypatch.delenv("MAX_XML_MB", raising=False)
-    monkeypatch.delenv("MAX_XML_ELEMENTS", raising=False)
-
-    import app.config as cfg_mod
-    import app.db as db_mod
-    import app.main as main_mod
-
-    importlib.reload(cfg_mod)
-    importlib.reload(db_mod)
-    importlib.reload(main_mod)
-    return TestClient(main_mod.app, base_url="http://localhost"), db_mod
-
-
-def test_a1_auto_switch_data_mode_toggle_and_routes_filter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    client, _ = _make_client(tmp_path, monkeypatch, seed_demo=True)
+def test_a1_auto_switch_data_mode_toggle_and_routes_filter(make_app_client):
+    client, _ = make_app_client(seed_demo=True)
     gpx = b"""<?xml version="1.0" encoding="UTF-8"?>
 <gpx version="1.1"><trk><name>My Personal Run</name><trkseg>
   <trkpt lat="60.1" lon="10.1"><ele>100</ele><time>2026-10-01T08:00:00Z</time></trkpt>
@@ -95,8 +72,8 @@ def test_a1_auto_switch_data_mode_toggle_and_routes_filter(tmp_path: Path, monke
         assert [r["name"] for r in client.get("/api/routes").json()] == ["My Route"]
 
 
-def test_a2_route_planner_privacy_zone_without_home_coords(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    client, _ = _make_client(tmp_path, monkeypatch)
+def test_a2_route_planner_privacy_zone_without_home_coords(make_app_client):
+    client, _ = make_app_client()
     with client:
         # Enable privacy zone WITHOUT home_lat/home_lon
         client.post(
@@ -164,8 +141,8 @@ def test_a2_route_planner_privacy_zone_without_home_coords(tmp_path: Path, monke
             assert len(sent_snap) == 2
 
 
-def test_a3_privacy_zone_jitter_and_rezeroed_dist(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    client, db_mod = _make_client(tmp_path, monkeypatch)
+def test_a3_privacy_zone_jitter_and_rezeroed_dist(make_app_client):
+    client, db_mod = make_app_client()
     from app.services.geo import haversine_m
 
     with client:
@@ -226,8 +203,8 @@ def test_a3_privacy_zone_jitter_and_rezeroed_dist(tmp_path: Path, monkeypatch: p
         assert len(set(first_distances)) > 1
 
 
-def test_a4_rescan_fixes_legacy_file_source_without_touching_api_sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    client, db_mod = _make_client(tmp_path, monkeypatch)
+def test_a4_rescan_fixes_legacy_file_source_without_touching_api_sources(make_app_client, tmp_path: Path):
+    client, db_mod = make_app_client()
     tcx = b"""<?xml version="1.0" encoding="UTF-8"?>
 <TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2">
   <Activities><Activity Sport="Running"><Lap StartTime="2026-10-01T08:00:00Z">
@@ -385,8 +362,8 @@ async def test_a5_legacy_step_goal_default_removed_and_oura_step_goal_null(tmp_p
         assert daily_map[today_s].get("step_goal") is None
 
 
-def test_a6_oauth_token_exchange_failure_redirects_with_code(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    client, _ = _make_client(tmp_path, monkeypatch)
+def test_a6_oauth_token_exchange_failure_redirects_with_code(make_app_client):
+    client, _ = make_app_client()
     with client:
         client.post("/api/providers/oura/credentials", json={"client_id": "cid", "client_secret": "csec"})
         r_auth = client.get("/api/providers/oura/authorize?frontend_origin=http://localhost:5173")
@@ -422,8 +399,8 @@ def test_a8_docker_compose_uses_configurable_uid_gid():
     assert "APP_UID=" in env_ex and "APP_GID=" in env_ex
 
 
-def test_a9_gpx_export_handles_non_latin1_route_names(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    client, _ = _make_client(tmp_path, monkeypatch)
+def test_a9_gpx_export_handles_non_latin1_route_names(make_app_client):
+    client, _ = make_app_client()
     route_payload = {
         "name": "富士山",
         "description": "Mt Fuji",

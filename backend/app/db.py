@@ -375,7 +375,7 @@ def _migrate_existing_tables(conn: sqlite3.Connection) -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sleep_date ON sleep_records(date DESC);")
 
     # 4. E1: Clear fabricated 0/10000 steps on sources that do not supply step counts (Withings)
-    conn.execute("UPDATE daily_health SET steps = NULL, step_goal = NULL WHERE source = 'withings'")
+    _migrate_withings_steps_null(conn)
 
     # 5. E5: Mark legacy unmodified demo routes as is_demo = 1 only when BOTH name and coordinates match
     _migrate_demo_routes(conn)
@@ -385,6 +385,19 @@ def _migrate_existing_tables(conn: sqlite3.Connection) -> None:
 
     # 7. A5: Remove legacy DEFAULT 0 / DEFAULT 10000 on daily_health and clear fabricated step_goal
     _migrate_daily_health_step_goal(conn)
+
+
+def _migrate_withings_steps_null(conn: sqlite3.Connection) -> None:
+    done = conn.execute(
+        "SELECT value FROM app_settings WHERE key = 'migration_withings_steps_null_v1'"
+    ).fetchone()
+    if done and done["value"] == "1":
+        return
+    conn.execute("UPDATE daily_health SET steps = NULL, step_goal = NULL WHERE source = 'withings'")
+    conn.execute(
+        "INSERT INTO app_settings(key, value) VALUES ('migration_withings_steps_null_v1', '1') "
+        "ON CONFLICT(key) DO UPDATE SET value = '1'"
+    )
 
 
 def _migrate_daily_health_step_goal(conn: sqlite3.Connection) -> None:
@@ -492,6 +505,12 @@ def _migrate_demo_routes(conn: sqlite3.Connection) -> None:
 
 
 def _migrate_activity_timestamps_to_utc(conn: sqlite3.Connection) -> None:
+    done = conn.execute(
+        "SELECT value FROM app_settings WHERE key = 'migration_activity_utc_v1'"
+    ).fetchone()
+    if done and done["value"] == "1":
+        return
+
     from datetime import datetime, timezone
 
     rows = conn.execute("SELECT id, start_time, raw_metadata_json FROM activities").fetchall()
@@ -519,6 +538,11 @@ def _migrate_activity_timestamps_to_utc(conn: sqlite3.Connection) -> None:
                 conn.execute("UPDATE activities SET start_time = ? WHERE id = ?", (utc_iso, row["id"]))
         except ValueError:
             continue
+
+    conn.execute(
+        "INSERT INTO app_settings(key, value) VALUES ('migration_activity_utc_v1', '1') "
+        "ON CONFLICT(key) DO UPDATE SET value = '1'"
+    )
 
 
 def init_db(db_path: Path | None = None) -> None:

@@ -1,13 +1,9 @@
-import importlib
 import io
 import json
-import os
 import re
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
-
-from fastapi.testclient import TestClient
 
 NORWEGIAN_LEAK_RE = re.compile(
     r"\b(mangler|overskrider|utpakket|størrelse|fant ingen|ikke støttet|støy|høyde korrigert|ukjent leverandør|ugyldig)\b",
@@ -15,28 +11,8 @@ NORWEGIAN_LEAK_RE = re.compile(
 )
 
 
-def _make_client(tmp_path: Path, *, max_upload_mb: int = 1, max_unzipped_mb: int = 1) -> tuple[TestClient, object]:
-    db_file = tmp_path / "test_r2_c.db"
-    os.environ["DATABASE_URL"] = f"sqlite:///{db_file}"
-    os.environ["SEED_DEMO_DATA"] = "false"
-    os.environ["ALPHA_IMPORT_DIR"] = str(tmp_path / "alpha")
-    os.environ["MAX_UPLOAD_MB"] = str(max_upload_mb)
-    os.environ["MAX_UNZIPPED_MB"] = str(max_unzipped_mb)
-    os.environ.pop("ALLOWED_HOSTS", None)
-    os.environ.pop("CORS_ORIGINS", None)
-
-    import app.config as cfg_mod
-    import app.db as db_mod
-    import app.main as main_mod
-
-    importlib.reload(cfg_mod)
-    importlib.reload(db_mod)
-    importlib.reload(main_mod)
-    return TestClient(main_mod.app, base_url="http://localhost"), db_mod
-
-
-def test_c1_correct_upload_and_folder_scan_return_structured_codes(tmp_path: Path):
-    client, _ = _make_client(tmp_path, max_upload_mb=1)
+def test_c1_correct_upload_and_folder_scan_return_structured_codes(make_app_client, tmp_path: Path):
+    client, _ = make_app_client(max_upload_mb=1, max_unzipped_mb=1)
     gpx_no_time = b"""<?xml version="1.0" encoding="UTF-8"?>
 <gpx version="1.1"><trk><name>Forest</name><trkseg>
   <trkpt lat="60.1" lon="10.1"><ele>100</ele></trkpt>
@@ -88,8 +64,8 @@ def test_c1_correct_upload_and_folder_scan_return_structured_codes(tmp_path: Pat
         assert not NORWEGIAN_LEAK_RE.search(json.dumps(scan_data))
 
 
-def test_c2_parser_and_oauth_errors_use_dedicated_codes_without_norwegian(tmp_path: Path):
-    client, _ = _make_client(tmp_path, max_upload_mb=5, max_unzipped_mb=1)
+def test_c2_parser_and_oauth_errors_use_dedicated_codes_without_norwegian(make_app_client):
+    client, _ = make_app_client(max_upload_mb=5, max_unzipped_mb=1)
     with client:
         # 1) Unsupported file format -> UNSUPPORTED_FILE_FORMAT
         r_ext = client.post(

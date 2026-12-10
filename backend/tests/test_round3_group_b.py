@@ -1,12 +1,9 @@
-import importlib
 import json
 import re
 from pathlib import Path
 from unittest.mock import patch
 
 import httpx
-import pytest
-from fastapi.testclient import TestClient
 
 NORWEGIAN_LEAK_RE = re.compile(
     r"\b(mangler|feilet|tom respons|kunne ikke|ikke konfigurert|bruker estimert)\b",
@@ -14,31 +11,12 @@ NORWEGIAN_LEAK_RE = re.compile(
 )
 
 
-def _make_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, object]:
-    db_file = tmp_path / "test_r3_b.db"
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file}")
-    monkeypatch.setenv("SEED_DEMO_DATA", "false")
-    monkeypatch.setenv("ALPHA_IMPORT_DIR", str(tmp_path / "alpha"))
-    monkeypatch.setenv("FRONTEND_PORT_FILE_PATH", str(tmp_path / ".frontend_port"))
-    monkeypatch.delenv("GARMIN_PERSONAL_API_KEY", raising=False)
-    monkeypatch.delenv("ALLOWED_HOSTS", raising=False)
-    monkeypatch.delenv("CORS_ORIGINS", raising=False)
-
-    import app.config as cfg_mod
-    import app.db as db_mod
-    import app.main as main_mod
-
-    importlib.reload(cfg_mod)
-    importlib.reload(db_mod)
-    importlib.reload(main_mod)
-    return TestClient(main_mod.app, base_url="http://localhost"), db_mod
+import pytest
 
 
 @pytest.mark.anyio
-async def test_b1_oura_warnings_and_errors_are_structured_without_norwegian(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    client, _ = _make_client(tmp_path, monkeypatch)
+async def test_b1_oura_warnings_and_errors_are_structured_without_norwegian(make_app_client):
+    client, _ = make_app_client()
     with client:
         from app.services.providers import _sync_oura
 
@@ -76,10 +54,8 @@ async def test_b1_oura_warnings_and_errors_are_structured_without_norwegian(
 
 
 @pytest.mark.anyio
-async def test_b2_garmin_token_errors_use_structured_domain_codes_without_body_or_norwegian(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    client, _ = _make_client(tmp_path, monkeypatch)
+async def test_b2_garmin_token_errors_use_structured_domain_codes_without_body_or_norwegian(make_app_client):
+    client, _ = make_app_client()
     with client:
         from app.errors import DomainError
         from app.services.garmin_api import GarminPersonalApiService

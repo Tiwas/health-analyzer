@@ -468,6 +468,7 @@ export const en = {
     GARMIN_TOKEN_HTTP_ERROR: 'Garmin token endpoint returned HTTP {{status}}.',
     GARMIN_TOKEN_EMPTY: 'Empty response from Garmin token endpoint.',
     GARMIN_TOKEN_UNREADABLE: 'Could not read Bearer token from Garmin Personal API.',
+    GARMIN_DOWNLOAD_TOO_LARGE: 'Garmin activity file exceeds maximum allowed size ({{max_mb}} MB).',
     GARMIN_SYNC_FAILED: 'Garmin sync failed: {{reason}}',
     SYNC_ALREADY_RUNNING: 'A sync for {{provider}} is already running.',
     UNSUPPORTED_ROUTE_FORMAT: 'Unsupported route file format. Use .gpx, .kml, or .kmz.',
@@ -522,6 +523,7 @@ export const en = {
     TRACK_REPLACED_DURING_CORRECTION: 'Track was replaced by a concurrent sync during correction — please run correction again.',
     AUTO_SWITCHED_TO_PERSONAL_MODE: 'Switched to personal data mode so your imported data is visible. Demo data is hidden and can be re-enabled in Settings.',
     OURA_ENDPOINT_ERROR: 'Oura {{endpoint}} failed: {{reason}}',
+    GARMIN_PAGE_CAP_REACHED: 'Activity sync stopped at the {{pages}}-page safety cap. Narrow the date range to fetch older activities.',
   },
 };
 
