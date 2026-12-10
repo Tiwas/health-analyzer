@@ -143,6 +143,7 @@ All configuration options in [`.env.example`](.env.example):
 | `MAX_XML_MB` | `50` | Maximum XML document size (`.GPX`, `.KML`, `.TCX`) in MB |
 | `MAX_XML_ELEMENTS` | `2000000` | Maximum number of XML elements parsed per file |
 | `ENABLE_API_DOCS` | `false` | Set `true` to enable `/docs`, `/redoc`, and `/openapi.json` |
+| `AUTO_SYNC_INTERVAL_HOURS` | `0` | Optional scheduled background sync interval in hours (`0` = off, or `1`, `3`, `6`, `12`, `24`; can also be changed in Settings) |
 | `APP_UID` / `APP_GID` | `10001` | UID/GID used by Docker Compose (`data-init` and `backend`); on Linux/macOS set to `id -u` / `id -g` if also running locally |
 | `RUNNING_IN_DOCKER` | `false` | Set `true` in container environments without `/.dockerenv` to disable host USB drive scanning for Garmin devices |
 

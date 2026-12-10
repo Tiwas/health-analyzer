@@ -4,6 +4,7 @@ import {
   Globe,
   LayoutDashboard,
   Moon,
+  RefreshCw,
   Route,
   Settings,
   Shield,
@@ -19,6 +20,8 @@ interface LayoutProps {
   status: SystemStatus | null;
   privacyMode: boolean | null;
   onTogglePrivacy: () => void;
+  onSyncAll?: () => void;
+  syncingAll?: boolean;
   children: React.ReactNode;
 }
 
@@ -28,6 +31,8 @@ export function Layout({
   status,
   privacyMode,
   onTogglePrivacy,
+  onSyncAll,
+  syncingAll = false,
   children,
 }: LayoutProps) {
   const { t, locale, setLocale } = useI18n();
@@ -87,6 +92,18 @@ export function Layout({
               ))}
             </select>
           </div>
+
+          {status?.any_source_connected && onSyncAll && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={syncingAll}
+              onClick={onSyncAll}
+            >
+              <RefreshCw size={14} />
+              <span>{syncingAll ? t.nav.syncingAll : t.nav.syncAll}</span>
+            </button>
+          )}
 
           <button
             className={`btn btn-sm ${(privacyMode ?? Boolean(status?.privacy_settings?.enabled)) ? 'btn-active' : ''}`}

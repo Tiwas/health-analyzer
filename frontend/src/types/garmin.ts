@@ -245,4 +245,10 @@ export interface SystemStatus {
     home_lon: number | null;
     radius_m: number;
   };
+  auto_sync: {
+    interval_hours: 0 | 1 | 3 | 6 | 12 | 24;
+    last_auto_sync_at: string | null;
+    next_auto_sync_at: string | null;
+  };
+  any_source_connected: boolean;
 }

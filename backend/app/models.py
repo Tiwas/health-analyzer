@@ -179,3 +179,7 @@ class ApiKeyUpdateIn(BaseModel):
 
 class DataModeUpdateIn(BaseModel):
     mode: Literal["demo", "personal"]
+
+
+class AutoSyncSettingsIn(BaseModel):
+    interval_hours: Literal[0, 1, 3, 6, 12, 24] = 0

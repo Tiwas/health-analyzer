@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api/client';
 import { Layout } from './components/Layout';
 import { useI18n } from './i18n';
@@ -38,9 +38,14 @@ export function App() {
   const [correlations, setCorrelations] = useState<CorrelationRow[]>([]);
   const [selectedActivityId, setSelectedActivityId] = useState<number | null>(null);
   const [privacyMode, setPrivacyMode] = useState<boolean | null>(null);
+  const [syncingAll, setSyncingAll] = useState(false);
+  const lastSyncRef = useRef<string | null>(null);
+  const statusLoadedRef = useRef(false);
 
   const refreshAll = useCallback(async () => {
     const statusPromise = api.getStatus().then((st) => {
+      lastSyncRef.current = st.last_sync_at;
+      statusLoadedRef.current = true;
       setStatus(st);
       setPrivacyMode((prev) => (prev === null ? Boolean(st.privacy_settings?.enabled) : Boolean(st.privacy_settings?.enabled)));
       return st;
@@ -65,6 +70,47 @@ export function App() {
     refreshAll().catch((err) => console.error('Failed to load initial dashboard data:', err));
   }, [refreshAll]);
 
+  // Automatically pick up new data produced by scheduled background syncs
+  useEffect(() => {
+    let checking = false;
+    const checkForUpdates = async () => {
+      if (checking || !statusLoadedRef.current) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      checking = true;
+      try {
+        const nextStatus = await api.getStatus();
+        if (nextStatus.last_sync_at && nextStatus.last_sync_at !== lastSyncRef.current) {
+          await refreshAll();
+        } else {
+          setStatus(nextStatus);
+        }
+      } catch {
+        // Ignore transient polling errors
+      } finally {
+        checking = false;
+      }
+    };
+    const intervalId = window.setInterval(checkForUpdates, 60_000);
+    window.addEventListener('focus', checkForUpdates);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', checkForUpdates);
+    };
+  }, [refreshAll]);
+
+  const handleSyncAll = useCallback(async () => {
+    if (syncingAll) return;
+    setSyncingAll(true);
+    try {
+      await api.syncAll(7);
+      await refreshAll();
+    } catch (err) {
+      console.error('Failed to sync connected sources:', err);
+    } finally {
+      setSyncingAll(false);
+    }
+  }, [syncingAll, refreshAll]);
+
   const handleOpenActivity3D = (id: number) => {
     setSelectedActivityId(id);
     setActiveTab('route3d');
@@ -79,6 +125,8 @@ export function App() {
       onTogglePrivacy={() =>
         setPrivacyMode((p) => !(p ?? Boolean(status?.privacy_settings?.enabled)))
       }
+      onSyncAll={handleSyncAll}
+      syncingAll={syncingAll}
     >
       <Suspense
         fallback={

@@ -28,6 +28,7 @@ _ISOLATED_ENV_KEYS = (
     "FRONTEND_URL",
     "DEV_RELOAD",
     "RUNNING_IN_DOCKER",
+    "AUTO_SYNC_INTERVAL_HOURS",
 )
 
 
@@ -52,6 +53,7 @@ def _restore_environment_after_test(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         "PUBLIC_API_BASE_URL",
         "ALPHA_DOG_NAMES",
         "DEV_RELOAD",
+        "AUTO_SYNC_INTERVAL_HOURS",
     ):
         monkeypatch.delenv(key, raising=False)
     try:

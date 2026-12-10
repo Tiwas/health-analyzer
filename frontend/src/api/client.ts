@@ -303,6 +303,21 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(cfg),
     }),
+  updateAutoSync: (interval_hours: number) =>
+    request<SystemStatus['auto_sync']>('/api/settings/auto-sync', {
+      method: 'PUT',
+      body: JSON.stringify({ interval_hours }),
+    }),
+  syncAll: (days_back = 7) =>
+    request<{
+      synced_sources: string[];
+      skipped_sources: string[];
+      errors: StructuredMessage[];
+      last_sync_at: string | null;
+    }>('/api/settings/sync-all', {
+      method: 'POST',
+      body: JSON.stringify({ days_back, include_fit_files: true }),
+    }),
   setDataMode: (mode: 'demo' | 'personal') =>
     request<{ data_mode: 'demo' | 'personal'; has_demo_data: boolean }>('/api/settings/data-mode', {
       method: 'PUT',
