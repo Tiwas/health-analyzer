@@ -268,7 +268,12 @@ export function useTerrainFollowCamera({
 }: UseTerrainFollowCameraOptions): void {
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !primaryPoints.length) return;
+    if (!map) return;
+    if (!primaryPoints.length) {
+      // Track was cleared (e.g. dropped after a privacy toggle): do not leave the cursor at its old position
+      cursorMarkerRef.current?.remove();
+      return;
+    }
     const clampedIdx = Math.min(hoverIdx, primaryPoints.length - 1);
     const pt = primaryPoints[clampedIdx];
     if (!pt || !Number.isFinite(pt.lon) || !Number.isFinite(pt.lat)) return;

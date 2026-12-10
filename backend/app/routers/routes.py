@@ -32,7 +32,7 @@ from ..services.geo import (
 )
 from ..services.geocoding import geocode_query
 from ..services.gpx_export import export_route_to_gpx
-from ..services.privacy import load_privacy_context
+from ..services.privacy import load_privacy_context, mask_track_payload
 from ..services.routing import route_segment_valhalla
 from ..services.sample_data import auto_switch_personal_notice, ensure_personal_mode_on_write, get_data_mode
 from ..uploads import parse_activity_file_async, read_upload_bytes
@@ -125,6 +125,45 @@ def list_planned_routes() -> list[dict[str, Any]]:
             "updated_at": r["updated_at"],
         })
     return out
+
+
+@router.get("/{route_id}/track")
+def get_planned_route_track(
+    route_id: int,
+    apply_privacy: bool | None = Query(default=None),
+) -> dict[str, Any]:
+    """Return planned route coordinates with optional privacy-zone masking for 3D comparison."""
+    with get_conn() as conn:
+        mode = get_data_mode(conn)
+        where = "COALESCE(is_demo, 0) = 1" if mode == "demo" else "COALESCE(is_demo, 0) = 0"
+        row = conn.execute(
+            f"SELECT id, name, coordinates_json FROM planned_routes WHERE id = ? AND {where}",
+            (route_id,),
+        ).fetchone()
+        if not row:
+            raise api_error(404, "ROUTE_NOT_FOUND", "Planned route not found.")
+        privacy_cfg, privacy_salt = load_privacy_context(conn)
+
+    raw_coords = json.loads(row["coordinates_json"])
+    pts = [
+        {"lat": float(c[1]), "lon": float(c[0]), "_orig": c}
+        for c in raw_coords
+        if isinstance(c, (list, tuple)) and len(c) >= 2
+    ]
+    masked_pts, _, _ = mask_track_payload(
+        pts,
+        None,
+        [],
+        privacy_cfg,
+        apply_privacy,
+        seed_id=f"planned_route:{route_id}",
+        privacy_salt=privacy_salt,
+    )
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "coordinates": [p["_orig"] for p in masked_pts],
+    }
 
 
 @router.post("")

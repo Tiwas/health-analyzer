@@ -174,6 +174,12 @@ export const api = {
   deleteActivity: (id: number) => request<{ deleted: boolean }>(`/api/activities/${id}`, { method: 'DELETE' }),
 
   listPlannedRoutes: () => request<PlannedRoute[]>('/api/routes'),
+  getPlannedRouteTrack: (id: number, applyPrivacy?: boolean | null) =>
+    request<{ id: number; name: string; coordinates: number[][] }>(
+      applyPrivacy === undefined || applyPrivacy === null
+        ? `/api/routes/${id}/track`
+        : `/api/routes/${id}/track?apply_privacy=${applyPrivacy}`,
+    ),
   createPlannedRoute: (route: PlannedRoute) =>
     request<PlannedRoute & { warnings?: StructuredMessage[] }>('/api/routes', {
       method: 'POST',

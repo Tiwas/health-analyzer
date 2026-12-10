@@ -274,6 +274,13 @@ export const en = {
     parallelAutoZoomHint: 'Parallel view active ({{count}} units) — zoom adapts automatically to keep all units visible.',
     referenceBadge: 'Ref',
     dragMarkerHint: 'Drag marker along track to adjust time offset',
+    compareTrackLoadFailed: 'Could not load "{{name}}" ({{error}})',
+    plannedRoutesLoadFailed: 'Could not load planned routes ({{error}})',
+    toggleOverlayTrack: 'Show or hide {{track}}',
+    deviationForTrack: 'Deviation for: {{track}}',
+    offsetApproxEstimatedTime: 'Approximate offset: time is estimated from distance at 1.4 m/s because timestamps are missing.',
+    offsetApproxGapExceeded: 'Approximate offset: tracks started more than 6 hours apart and were not auto-synced.',
+    estimatedTrackTimeHint: 'Timestamps missing — timeline estimated from distance at 1.4 m/s.',
   },
   planner: {
     title: 'Route Planner (Snapping, Arcs & Vector Editing)',

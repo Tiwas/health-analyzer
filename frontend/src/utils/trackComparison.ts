@@ -1,5 +1,15 @@
 import type { TrackPoint } from '../types/garmin';
 
+export type TrackTimeSource = 'recorded' | 'estimated';
+
+export type InitialOffsetReason = 'timestamps' | 'estimated_time' | 'gap_exceeded';
+
+export interface InitialTrackOffset {
+  offsetSec: number;
+  fromTimestamps: boolean;
+  reason: InitialOffsetReason;
+}
+
 export interface ComparableTrack {
   key: string;
   label: string;
@@ -9,6 +19,7 @@ export interface ComparableTrack {
   elapsedSec: number[];
   startEpochMs: number | null;
   durationSec: number;
+  timeSource: TrackTimeSource;
   sourceKind: 'primary' | 'overlay_activity' | 'planned_route';
   activityId?: number;
 }
@@ -74,12 +85,19 @@ export function buildElapsedTimeline(points: TrackPoint[]): {
   elapsedSec: number[];
   startEpochMs: number | null;
   durationSec: number;
+  timeSource: TrackTimeSource;
 } {
   const n = points.length;
-  if (n === 0) return { elapsedSec: [], startEpochMs: null, durationSec: 0 };
+  if (n === 0) return { elapsedSec: [], startEpochMs: null, durationSec: 0, timeSource: 'estimated' };
   if (n === 1) {
     const ms = points[0].time ? Date.parse(points[0].time) : NaN;
-    return { elapsedSec: [0], startEpochMs: Number.isFinite(ms) ? ms : null, durationSec: 0 };
+    const valid = Number.isFinite(ms);
+    return {
+      elapsedSec: [0],
+      startEpochMs: valid ? ms : null,
+      durationSec: 0,
+      timeSource: valid ? 'recorded' : 'estimated',
+    };
   }
 
   const parsedMs: (number | null)[] = points.map((p) => {
@@ -139,6 +157,7 @@ export function buildElapsedTimeline(points: TrackPoint[]): {
         elapsedSec: elapsed,
         startEpochMs: t0,
         durationSec: elapsed[n - 1],
+        timeSource: 'recorded',
       };
     }
   }
@@ -161,6 +180,7 @@ export function buildElapsedTimeline(points: TrackPoint[]): {
     elapsedSec: elapsed,
     startEpochMs: null,
     durationSec: elapsed[n - 1],
+    timeSource: 'estimated',
   };
 }
 
@@ -524,15 +544,23 @@ export function computeCrossTrackDeviations(
 export function computeInitialTrackOffsetSec(
   track: ComparableTrack,
   referenceTrack: ComparableTrack | null,
-): number {
-  if (!referenceTrack || track.key === referenceTrack.key) return 0;
-  if (track.startEpochMs !== null && referenceTrack.startEpochMs !== null) {
+): InitialTrackOffset {
+  if (!referenceTrack || track.key === referenceTrack.key) {
+    return { offsetSec: 0, fromTimestamps: true, reason: 'timestamps' };
+  }
+  if (
+    track.timeSource === 'recorded' &&
+    referenceTrack.timeSource === 'recorded' &&
+    track.startEpochMs !== null &&
+    referenceTrack.startEpochMs !== null
+  ) {
     const diffSec = Math.round((referenceTrack.startEpochMs - track.startEpochMs) / 1000);
     if (Math.abs(diffSec) <= 6 * 3600) {
-      return diffSec;
+      return { offsetSec: diffSec, fromTimestamps: true, reason: 'timestamps' };
     }
+    return { offsetSec: 0, fromTimestamps: false, reason: 'gap_exceeded' };
   }
-  return 0;
+  return { offsetSec: 0, fromTimestamps: false, reason: 'estimated_time' };
 }
 
 /** Format a signed time difference in seconds, e.g. `±0s`, `+26s`, `-19s`, `+2m 05s`. */
