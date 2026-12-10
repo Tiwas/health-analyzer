@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
 import httpx
+import pytest
 
 
 def test_garmin_blood_pressure_range_parsing_and_persistence(make_app_client):
@@ -63,7 +65,8 @@ def test_garmin_blood_pressure_range_parsing_and_persistence(make_app_client):
         assert (r2["bp_systolic"], r2["bp_diastolic"]) == (121, 77)
 
 
-def test_garmin_blood_pressure_403_404_handled_gracefully_without_sync_error(make_app_client):
+@pytest.mark.parametrize("bp_status", [403, 404])
+def test_garmin_blood_pressure_403_404_handled_gracefully_without_sync_error(make_app_client, bp_status):
     client, _ = make_app_client()
     with client:
         client.post("/api/settings/api-key", json={"api_key": "fake-key-1234", "clear_demo": False})
@@ -73,7 +76,7 @@ def test_garmin_blood_pressure_403_404_handled_gracefully_without_sync_error(mak
             if path.endswith("/token"):
                 return httpx.Response(200, text="eyJhbGciOiJub25lIn0.eyJleHAiOjQxMDI0NDQ4MDB9.")
             if "/bloodpressure-service/" in path:
-                return httpx.Response(404, text="Not Found")
+                return httpx.Response(bp_status, text="Unavailable")
             if "/activitylist-service/" in path:
                 return httpx.Response(200, json=[])
             return httpx.Response(200, json=[])
@@ -165,3 +168,23 @@ def test_auto_sync_settings_validation_due_logic_and_sync_all(make_app_client):
         assert res["errors"][0]["params"]["reason"] == "ConnectError"
         assert "secret-internal-token-xyz" not in json.dumps(res)
         assert res["last_sync_at"] is not None
+
+
+def test_sync_all_skips_source_when_lock_is_held(make_app_client):
+    from app.services.auto_sync import get_sync_lock, sync_all_connected
+
+    client, _ = make_app_client()
+    with client:
+        client.post("/api/settings/api-key", json={"api_key": "fake-key-1234", "clear_demo": False})
+        mock_garmin = AsyncMock()
+
+        async def _run_with_held_lock():
+            lock = get_sync_lock("garmin")
+            async with lock:
+                with patch("app.services.auto_sync.GarminPersonalApiService.sync_recent_data", new=mock_garmin):
+                    return await sync_all_connected(days_back=7, include_fit_files=False)
+
+        result = asyncio.run(_run_with_held_lock())
+        assert "garmin_api" in result["skipped_sources"]
+        assert "garmin_api" not in result["synced_sources"]
+        assert mock_garmin.call_count == 0
