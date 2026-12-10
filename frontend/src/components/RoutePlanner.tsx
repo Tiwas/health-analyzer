@@ -32,7 +32,7 @@ import {
 } from 'recharts';
 import { api } from '../api/client';
 import { APP_CONFIG } from '../config/app';
-import { useI18n } from '../i18n';
+import { formatStructuredMessage, useI18n } from '../i18n';
 import type {
   ActivitySummary,
   PlannedRoute,
@@ -114,9 +114,10 @@ function closestPointOnSegment(
 interface RoutePlannerProps {
   status?: SystemStatus | null;
   activities?: ActivitySummary[];
+  onRefreshAll?: () => Promise<void>;
 }
 
-export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
+export function RoutePlanner({ status, activities = [], onRefreshAll }: RoutePlannerProps) {
   const { t, locale, fmt } = useI18n();
   const [savedRoutes, setSavedRoutes] = useState<PlannedRoute[]>([]);
   const [editingId, setEditingId] = useState<number | undefined>(undefined);
@@ -867,15 +868,27 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
         elevation_loss_m: elevStats.loss,
         estimated_duration_sec: estimatedDurationSec,
       };
+      let warnings: import('../i18n').StructuredMessage[] = [];
       if (editingId) {
-        await api.updatePlannedRoute(editingId, payload);
-        setStatusMsg(t.planner.routeUpdated);
+        const updated = await api.updatePlannedRoute(editingId, payload);
+        warnings = updated.warnings || [];
+        const warnSuffix = warnings.length
+          ? ` (${warnings.map((w) => formatStructuredMessage(w, locale)).join('; ')})`
+          : '';
+        setStatusMsg(t.planner.routeUpdated + warnSuffix);
       } else {
         const created = await api.createPlannedRoute(payload);
+        warnings = created.warnings || [];
+        const warnSuffix = warnings.length
+          ? ` (${warnings.map((w) => formatStructuredMessage(w, locale)).join('; ')})`
+          : '';
         setEditingId(created.id);
-        setStatusMsg(t.planner.routeSaved);
+        setStatusMsg(t.planner.routeSaved + warnSuffix);
       }
       await loadSaved();
+      if (warnings.length && onRefreshAll) {
+        await onRefreshAll();
+      }
     } finally {
       setBusy(false);
     }

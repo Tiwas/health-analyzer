@@ -163,9 +163,15 @@ export const api = {
 
   listPlannedRoutes: () => request<PlannedRoute[]>('/api/routes'),
   createPlannedRoute: (route: PlannedRoute) =>
-    request<PlannedRoute>('/api/routes', { method: 'POST', body: JSON.stringify(route) }),
+    request<PlannedRoute & { warnings?: StructuredMessage[] }>('/api/routes', {
+      method: 'POST',
+      body: JSON.stringify(route),
+    }),
   updatePlannedRoute: (id: number, route: PlannedRoute) =>
-    request<PlannedRoute>(`/api/routes/${id}`, { method: 'PUT', body: JSON.stringify(route) }),
+    request<PlannedRoute & { warnings?: StructuredMessage[] }>(`/api/routes/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(route),
+    }),
   deletePlannedRoute: (id: number) => request<{ deleted: boolean }>(`/api/routes/${id}`, { method: 'DELETE' }),
   exportPreviewGpx: async (route: PlannedRoute): Promise<Blob> => {
     const resp = await fetch('/api/routes/export-preview-gpx', {

@@ -33,7 +33,7 @@ from ..services.geocoding import geocode_query
 from ..services.gpx_export import export_route_to_gpx
 from ..services.privacy import load_privacy_settings
 from ..services.routing import route_segment_valhalla
-from ..services.sample_data import get_data_mode
+from ..services.sample_data import auto_switch_personal_notice, ensure_personal_mode_on_write, get_data_mode
 from ..uploads import parse_activity_file_async, read_upload_bytes
 
 router = APIRouter(prefix="/api/routes", tags=["routes"])
@@ -152,7 +152,9 @@ def create_planned_route(route: PlannedRouteIn) -> dict[str, Any]:
             ),
         )
         route_id = cur.lastrowid
-    return {"id": route_id, **route.model_dump(), "created_at": now, "updated_at": now}
+        switched = ensure_personal_mode_on_write(conn)
+    warnings = [auto_switch_personal_notice()] if switched else []
+    return {"id": route_id, **route.model_dump(), "created_at": now, "updated_at": now, "warnings": warnings}
 
 
 @router.put("/{route_id}")
@@ -185,7 +187,9 @@ def update_planned_route(route_id: int, route: PlannedRouteIn) -> dict[str, Any]
         )
         if cur.rowcount == 0:
             raise api_error(404, "ROUTE_NOT_FOUND", "Planned route not found.")
-    return {"id": route_id, **route.model_dump(), "updated_at": now}
+        switched = ensure_personal_mode_on_write(conn)
+    warnings = [auto_switch_personal_notice()] if switched else []
+    return {"id": route_id, **route.model_dump(), "updated_at": now, "warnings": warnings}
 
 
 @router.delete("/{route_id}")
