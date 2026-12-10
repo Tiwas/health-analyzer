@@ -672,12 +672,16 @@ export function RouteViewer3D({
     return computeCrossTrackDeviations(deviationSubjectTrack.points, referenceTrack.points, corridorM);
   }, [referenceTrack, deviationSubjectTrack, corridorM]);
 
-  // Reset colorBy away from 'deviation' if reference track is cleared
+  const isReferenceLoading =
+    referenceSpec.startsWith('act:') &&
+    !hasOwnKey(overlayDetails, `${privacyCacheKey}:${Number(referenceSpec.slice(4))}`);
+
+  // Reset colorBy away from 'deviation' only when reference is cleared or finished loading without a valid deviation
   useEffect(() => {
-    if (!deviationSummary && colorBy === 'deviation') {
+    if ((!referenceSpec || (!isReferenceLoading && !deviationSummary)) && colorBy === 'deviation') {
       setColorBy('speed');
     }
-  }, [deviationSummary, colorBy]);
+  }, [referenceSpec, isReferenceLoading, deviationSummary, colorBy]);
 
   // Current global reference timeline time (in seconds) derived from primary track hoverIdx + offset
   const primaryComparable = useMemo(
@@ -1649,7 +1653,7 @@ export function RouteViewer3D({
             <option value="hr">{t.route3d.colorHr}</option>
             <option value="grade">{t.route3d.colorGrade}</option>
             <option value="track">{t.route3d.colorTrack}</option>
-            {deviationSummary && <option value="deviation">{t.route3d.colorDeviation}</option>}
+            {(deviationSummary || isReferenceLoading) && <option value="deviation">{t.route3d.colorDeviation}</option>}
           </select>
 
           {primaryTrack?.snapped_points && (

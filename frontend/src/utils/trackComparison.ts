@@ -599,6 +599,6 @@ export function computeMultiMarkerViewport(
 
   return {
     center,
-    zoom: Math.max(8.5, Math.min(17.5, fitZoom)),
+    zoom: Math.max(1, Math.min(17.5, fitZoom)),
   };
 }
