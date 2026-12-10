@@ -505,10 +505,18 @@ def upsert_activity(
             conn.execute(
                 """
                 UPDATE activities SET
-                    device_name = ?, device_type = ?, name = ?, activity_type = ?,
+                    device_name = COALESCE(NULLIF(?, ''), device_name),
+                    device_type = ?, name = ?, activity_type = ?,
                     start_time = ?, start_time_estimated = ?, duration_sec = ?, moving_duration_sec = ?,
                     distance_m = ?, elevation_gain_m = ?, elevation_loss_m = ?,
-                    avg_speed_mps = ?, max_speed_mps = ?, has_gps = ?,
+                    avg_speed_mps = ?, max_speed_mps = ?,
+                    avg_hr = COALESCE(?, avg_hr), max_hr = COALESCE(?, max_hr),
+                    calories = COALESCE(?, calories),
+                    avg_cadence = COALESCE(?, avg_cadence),
+                    avg_power = COALESCE(?, avg_power),
+                    training_effect_aerobic = COALESCE(?, training_effect_aerobic),
+                    training_effect_anaerobic = COALESCE(?, training_effect_anaerobic),
+                    has_gps = ?,
                     corrected_gain_m = NULL, corrected_loss_m = NULL,
                     is_elevation_corrected = 0, elevation_provider = NULL, is_snapped = 0,
                     raw_metadata_json = ?
@@ -528,6 +536,13 @@ def upsert_activity(
                     elevation_loss_m,
                     avg_speed_mps,
                     max_speed_mps,
+                    avg_hr,
+                    max_hr,
+                    calories,
+                    avg_cadence,
+                    avg_power,
+                    training_effect_aerobic,
+                    training_effect_anaerobic,
                     gps_int,
                     eff_meta,
                     act_id,
@@ -546,6 +561,8 @@ def upsert_activity(
                     calories = COALESCE(?, calories),
                     avg_cadence = COALESCE(?, avg_cadence),
                     avg_power = COALESCE(?, avg_power),
+                    training_effect_aerobic = COALESCE(?, training_effect_aerobic),
+                    training_effect_anaerobic = COALESCE(?, training_effect_anaerobic),
                     has_gps = ?, raw_metadata_json = ?
                 WHERE id = ?
                 """,
@@ -568,6 +585,8 @@ def upsert_activity(
                     calories,
                     avg_cadence,
                     avg_power,
+                    training_effect_aerobic,
+                    training_effect_anaerobic,
                     gps_int,
                     eff_meta,
                     act_id,

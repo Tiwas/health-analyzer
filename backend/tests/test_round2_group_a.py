@@ -211,6 +211,38 @@ def test_a3_strava_and_intervals_resync_preserve_corrections_and_skip_streams(tm
                 tr = conn.execute("SELECT points_json FROM activity_tracks WHERE activity_id = ?", (row["id"],)).fetchone()
                 assert json.loads(tr["points_json"])[0]["ele_corrected"] == 123.0
 
+            # Resetting corrections on update (e.g. when tracks arrive on retry) must still refresh summary metrics
+            db_mod.upsert_activity(
+                conn,
+                external_id="strava_4242",
+                source="strava",
+                device_name="Strava",
+                device_type="watch",
+                name="Morning Trail",
+                activity_type="run",
+                start_time="2026-10-01T08:00:00+00:00",
+                duration_sec=1800,
+                distance_m=5000,
+                avg_hr=158,
+                max_hr=182,
+                calories=540,
+                avg_cadence=88.5,
+                avg_power=265.0,
+                has_gps=True,
+                reset_corrections_on_update=True,
+            )
+            refreshed = conn.execute(
+                "SELECT avg_hr, max_hr, calories, avg_cadence, avg_power, is_elevation_corrected, is_snapped "
+                "FROM activities WHERE external_id = 'strava_4242'"
+            ).fetchone()
+            assert refreshed["avg_hr"] == 158
+            assert refreshed["max_hr"] == 182
+            assert refreshed["calories"] == 540
+            assert abs(refreshed["avg_cadence"] - 88.5) < 1e-6
+            assert abs(refreshed["avg_power"] - 265.0) < 1e-6
+            assert refreshed["is_elevation_corrected"] == 0
+            assert refreshed["is_snapped"] == 0
+
 
 def test_a5_send_to_garmin_transliterates_and_never_overwrites(tmp_path: Path) -> None:
     """A5: Nordic chars transliterate cleanly (Åsen -> Asen.gpx) and collisions get _2 suffix."""
