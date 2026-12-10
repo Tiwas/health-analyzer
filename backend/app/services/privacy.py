@@ -7,6 +7,12 @@ import secrets
 from typing import Any
 
 from ..db import get_conn
+from .geo import (
+    apply_privacy_mask,
+    privacy_anchors,
+    resolve_privacy_zone,
+    rezero_track_distances,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -149,3 +155,39 @@ def load_privacy_context(conn: Any | None = None) -> tuple[dict[str, Any], str |
     cfg = load_privacy_settings(conn)
     salt = get_or_create_privacy_salt(conn) if cfg.get("enabled") else None
     return cfg, salt
+
+
+def mask_track_payload(
+    pts: list[dict[str, Any]],
+    snapped: list[dict[str, Any]] | None,
+    wpts: list[dict[str, Any]],
+    privacy_cfg: dict[str, Any],
+    apply_privacy: bool | None,
+    *,
+    seed_id: str,
+    privacy_salt: str | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]] | None, list[dict[str, Any]]]:
+    """Apply consistent privacy-zone masking shared by activities, segment stats, and planned route tracks."""
+    privacy_enabled = bool(privacy_cfg.get("enabled"))
+    if not (privacy_enabled and (apply_privacy is not False)):
+        return pts, snapped, wpts
+    if not privacy_salt:
+        raise ValueError("Privacy zone salt is required when privacy masking is enabled.")
+    base_r_m = float(privacy_cfg.get("radius_m", DEFAULT_PRIVACY_RADIUS_M))
+    home_lat = privacy_cfg.get("home_lat")
+    home_lon = privacy_cfg.get("home_lon")
+    raw_anchors = privacy_anchors(pts, home_lat, home_lon)
+    anchors, r_m = resolve_privacy_zone(
+        raw_anchors,
+        base_r_m,
+        seed_id=seed_id,
+        salt=privacy_salt,
+    )
+    masked_pts = rezero_track_distances(apply_privacy_mask(pts, home_lat, home_lon, r_m, anchors=anchors))
+    masked_snapped = (
+        rezero_track_distances(apply_privacy_mask(snapped, home_lat, home_lon, r_m, anchors=anchors))
+        if snapped
+        else None
+    )
+    masked_wpts = apply_privacy_mask(wpts, home_lat, home_lon, r_m, anchors=anchors)
+    return masked_pts, masked_snapped, masked_wpts

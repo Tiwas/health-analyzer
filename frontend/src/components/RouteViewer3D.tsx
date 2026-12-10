@@ -308,6 +308,9 @@ export function RouteViewer3D({
 
   // Track comparison, reference overlay, deviation & time-offset state
   const [plannedRoutes, setPlannedRoutes] = useState<PlannedRoute[]>([]);
+  const [plannedRouteTracks, setPlannedRouteTracks] = useState<
+    Record<string, { id: number; name: string; coordinates: number[][] }>
+  >({});
   const [referenceSpec, setReferenceSpec] = useState<string>('');
   const [overlayActivityIds, setOverlayActivityIds] = useState<number[]>([]);
   const [overlayDetails, setOverlayDetails] = useState<Record<string, ActivityDetail>>({});
@@ -389,8 +392,14 @@ export function RouteViewer3D({
   const is3DRef = useRef(is3D);
   is3DRef.current = is3D;
 
-  const loadDetail = async (id: number) => {
+  const detailReqSeqRef = useRef(0);
+
+  const loadDetail = async (id: number, shouldApply?: () => boolean) => {
+    const reqSeq = ++detailReqSeqRef.current;
     const d = await api.getActivity(id, privacyMode);
+    if (detailReqSeqRef.current !== reqSeq || (shouldApply && !shouldApply())) {
+      return;
+    }
     setDetail(d);
     setHiddenTracks({});
     setHoverIdx(0);
@@ -402,9 +411,13 @@ export function RouteViewer3D({
   };
 
   useEffect(() => {
-    if (activeId) {
-      loadDetail(activeId);
-    }
+    if (!activeId) return;
+    let cancelled = false;
+    loadDetail(activeId, () => !cancelled).catch(() => {});
+    return () => {
+      cancelled = true;
+      detailReqSeqRef.current += 1;
+    };
   }, [activeId, privacyMode]);
 
   // Load saved planned routes once for reference-track dropdown
@@ -440,10 +453,38 @@ export function RouteViewer3D({
     return Array.from(ids);
   }, [overlayActivityIds, referenceSpec, activeId]);
 
-  // Clear cached overlay details immediately when privacyMode changes so unmasked coords can never linger
+  // Clear cached overlay & planned-route details immediately when privacyMode changes so unmasked coords can never linger
   useEffect(() => {
     setOverlayDetails({});
+    setPlannedRouteTracks({});
   }, [privacyCacheKey]);
+
+  // Fetch selected planned route reference track via the privacy-aware /track endpoint
+  const selectedPlanRefId = useMemo(() => {
+    if (!referenceSpec.startsWith('plan:')) return null;
+    const planId = Number(referenceSpec.slice(5));
+    return Number.isFinite(planId) && planId > 0 ? planId : null;
+  }, [referenceSpec]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (selectedPlanRefId === null) {
+      setPlannedRouteTracks({});
+      return;
+    }
+    const cacheKey = `${privacyCacheKey}:plan:${selectedPlanRefId}`;
+    if (hasOwnKey(plannedRouteTracks, cacheKey)) return;
+    api
+      .getPlannedRouteTrack(selectedPlanRefId, privacyMode)
+      .then((track) => {
+        if (cancelled) return;
+        setPlannedRouteTracks({ [cacheKey]: track });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedPlanRefId, privacyMode, privacyCacheKey, plannedRouteTracks]);
 
   useEffect(() => {
     let cancelled = false;
@@ -557,14 +598,15 @@ export function RouteViewer3D({
       }
     } else if (referenceSpec.startsWith('plan:')) {
       const planId = Number(referenceSpec.slice(5));
-      const plan = plannedRoutes.find((r) => r.id === planId);
-      if (plan && plan.coordinates.length >= 2) {
-        const pts = coordsToTrackPoints(plan.coordinates);
+      const planCacheKey = `${privacyCacheKey}:plan:${planId}`;
+      const planTrack = hasOwnKey(plannedRouteTracks, planCacheKey) ? plannedRouteTracks[planCacheKey] : undefined;
+      if (planTrack && planTrack.coordinates.length >= 2) {
+        const pts = coordsToTrackPoints(planTrack.coordinates);
         if (pts.length >= 2) {
           const timeline = buildElapsedTimeline(pts);
           const item: ComparableTrack = {
-            key: `ref-plan-${plan.id}`,
-            label: plan.name,
+            key: `ref-plan-${planTrack.id}`,
+            label: planTrack.name,
             color: '#facc15',
             role: 'reference',
             points: pts,
@@ -621,7 +663,7 @@ export function RouteViewer3D({
     referenceSpec,
     overlayDetails,
     privacyCacheKey,
-    plannedRoutes,
+    plannedRouteTracks,
     overlayActivityIds,
     hiddenOverlayKeys,
   ]);
@@ -698,9 +740,10 @@ export function RouteViewer3D({
   }, [referenceTrack, deviationSubjectTrack, corridorM]);
 
   const isReferenceLoading =
-    referenceSpec.startsWith('act:') &&
-    Number(referenceSpec.slice(4)) !== detail?.id &&
-    !hasOwnKey(overlayDetails, `${privacyCacheKey}:${Number(referenceSpec.slice(4))}`);
+    (referenceSpec.startsWith('act:') &&
+      Number(referenceSpec.slice(4)) !== detail?.id &&
+      !hasOwnKey(overlayDetails, `${privacyCacheKey}:${Number(referenceSpec.slice(4))}`)) ||
+    (selectedPlanRefId !== null && !hasOwnKey(plannedRouteTracks, `${privacyCacheKey}:plan:${selectedPlanRefId}`));
 
   // Reset colorBy away from 'deviation' only when reference is cleared or finished loading without a valid deviation
   useEffect(() => {
@@ -1750,10 +1793,10 @@ export function RouteViewer3D({
                       ))}
                   </optgroup>
                 )}
-                {plannedRoutes.filter((r) => r.id != null && r.coordinates.length >= 2).length > 0 && (
+                {plannedRoutes.filter((r) => r.id != null).length > 0 && (
                   <optgroup label={t.route3d.referenceGroupPlanned}>
                     {plannedRoutes
-                      .filter((r) => r.id != null && r.coordinates.length >= 2)
+                      .filter((r) => r.id != null)
                       .map((r) => (
                         <option key={`plan:${r.id}`} value={`plan:${r.id}`}>
                           {r.name} ({formatDistance(r.distance_m, locale)})
