@@ -6,13 +6,12 @@ import sys
 from contextlib import asynccontextmanager
 from html import escape
 from fastapi import FastAPI, Request
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import config
-from .config import BASE_DIR, LOCAL_ORIGIN_REGEX, settings
+from .config import BASE_DIR, settings
 from .db import init_db
 from .routers import activities, health, providers, routes, settings as settings_router
 from .services.sample_data import seed_demo_data_if_empty
@@ -47,42 +46,92 @@ async def lifespan(_app: FastAPI):
     port = _detect_runtime_port()
     host = settings.backend_host
     frontend_port = os.environ.get("VITE_PORT")
-    print(f"\n[{settings.app_name} Backend] Klar på: http://{host}:{port}", flush=True)
-    print(f"[{settings.app_name} Backend] API-docs: http://{host}:{port}/docs", flush=True)
+    print(f"\n[{settings.app_name} Backend] Ready at: http://{host}:{port}", flush=True)
+    if config.settings.enable_api_docs:
+        print(f"[{settings.app_name} Backend] API docs: http://{host}:{port}/docs", flush=True)
     if frontend_port:
-        print(f"[{settings.app_name} Backend] Konfigurert frontend: http://localhost:{frontend_port}\n", flush=True)
+        print(f"[{settings.app_name} Backend] Configured frontend: http://localhost:{frontend_port}\n", flush=True)
     else:
         print("", flush=True)
     yield
 
 
 app = FastAPI(
-    title=f"{settings.app_name} – Garmin Personal API Dashboard",
+    title=f"{settings.app_name} – Health & GPS Dashboard",
     version="0.1.0",
     description="Open-source dashboard for Garmin Connect Personal API, Garmin Alpha GPS/dog tracks, 3D topographic analysis, and route planning.",
+    docs_url="/docs" if settings.enable_api_docs else None,
+    redoc_url="/redoc" if settings.enable_api_docs else None,
+    openapi_url="/openapi.json" if settings.enable_api_docs else None,
     lifespan=lifespan,
-)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_origin_list,
-    allow_origin_regex=LOCAL_ORIGIN_REGEX.pattern,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
 )
 
 
 @app.middleware("http")
-async def csrf_origin_guard(request: Request, call_next):
+async def dynamic_cors_and_security_middleware(request: Request, call_next):
+    origin = request.headers.get("origin")
+    origin_allowed = bool(origin and config.settings.is_allowed_origin(origin))
+
+    # 1. Handle CORS preflight dynamically against explicit CORS_ORIGINS + active .frontend_port
+    if request.method == "OPTIONS" and origin is not None and request.headers.get("access-control-request-method"):
+        if not origin_allowed:
+            return Response(status_code=403)
+        req_headers = request.headers.get("access-control-request-headers", "*")
+        return Response(
+            status_code=204,
+            headers={
+                "Access-Control-Allow-Origin": origin,
+                "Access-Control-Allow-Credentials": "true",
+                "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+                "Access-Control-Allow-Headers": req_headers,
+                "Access-Control-Expose-Headers": "X-Total-Count",
+                "Vary": "Origin",
+            },
+        )
+
+    # 2. Block mutating requests from disallowed Origins (CSRF protection)
     if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
-        origin = request.headers.get("origin")
-        if origin is not None and not config.settings.is_allowed_origin(origin):
+        if origin is not None and not origin_allowed:
             return JSONResponse(
-                {"detail": "Blocked mutating request from disallowed Origin."},
+                {
+                    "detail": {
+                        "code": "DISALLOWED_ORIGIN",
+                        "message": "Blocked mutating request from disallowed Origin.",
+                    }
+                },
                 status_code=403,
             )
-    return await call_next(request)
+
+        # 3. Early Content-Length guard before buffering large bodies to disk
+        content_len_raw = request.headers.get("content-length")
+        if content_len_raw and content_len_raw.isdigit():
+            max_upload_mb = config.settings.max_upload_mb
+            # Allow 1 MB multipart framing overhead on top of MAX_UPLOAD_MB
+            hard_limit = (max(1, max_upload_mb) + 1) * 1024 * 1024
+            if int(content_len_raw) > hard_limit:
+                return JSONResponse(
+                    {
+                        "detail": {
+                            "code": "FILE_TOO_LARGE",
+                            "message": f"File exceeds maximum allowed size ({max_upload_mb} MB).",
+                            "params": {"max_mb": max_upload_mb},
+                        }
+                    },
+                    status_code=413,
+                )
+
+    response = await call_next(request)
+    if origin_allowed and origin is not None:
+        response.headers["Access-Control-Allow-Origin"] = origin
+        response.headers["Access-Control-Allow-Credentials"] = "true"
+        response.headers["Access-Control-Expose-Headers"] = "X-Total-Count"
+        existing_vary = response.headers.get("Vary")
+        if existing_vary:
+            if "origin" not in existing_vary.lower():
+                response.headers["Vary"] = f"{existing_vary}, Origin"
+        else:
+            response.headers["Vary"] = "Origin"
+    return response
 
 
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_host_list)
@@ -116,15 +165,20 @@ def serve_root():
         return FileResponse(str(index_file))
     safe_app = escape(config.settings.app_name)
     safe_fe_url = escape(config.settings.frontend_url)
+    docs_line = (
+        '<p>API documentation: <a style="color:#38bdf8" href="/docs">/docs</a></p>'
+        if config.settings.enable_api_docs
+        else ""
+    )
     return HTMLResponse(
         content=f"""
         <!doctype html>
-        <html lang="nb">
+        <html lang="en">
           <head><meta charset="utf-8"><title>{safe_app} Backend</title></head>
           <body style="font-family:system-ui;background:#0a0f14;color:#e6edf3;padding:40px;">
             <h2>{safe_app} Backend</h2>
-            <p>Frontend dev-server: <a style="color:#22c55e" href="{safe_fe_url}">{safe_fe_url}</a></p>
-            <p>API-dokumentasjon: <a style="color:#38bdf8" href="/docs">/docs</a></p>
+            <p>Frontend dev server: <a style="color:#22c55e" href="{safe_fe_url}">{safe_fe_url}</a></p>
+            {docs_line}
           </body>
         </html>
         """

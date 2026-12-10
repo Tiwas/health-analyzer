@@ -11,7 +11,7 @@ from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
 from ..db import get_conn
-from ..errors import api_error
+from ..errors import DomainError, api_error
 from ..models import ElevationProfileRequest, PlannedRouteIn, SendToGarminRequest, SnapSegmentRequest
 from ..services.elevation import fetch_elevations_for_coords
 from ..services.garmin_device import (
@@ -20,14 +20,35 @@ from ..services.garmin_device import (
     discover_garmin_usb_devices,
     write_gpx_to_garmin_device,
 )
-from ..services.geo import compute_elevation_stats, haversine_m, simplify_point_indices_rdp
+from ..services.geo import (
+    compute_elevation_stats,
+    haversine_m,
+    is_point_in_privacy_zone,
+    privacy_anchors,
+    simplify_point_indices_rdp,
+)
 from ..services.geocoding import geocode_query
 from ..services.gpx_export import export_route_to_gpx
-from ..services.parsers import parse_activity_file
 from ..services.routing import route_segment_valhalla
-from ..uploads import read_upload_bytes
+from ..uploads import parse_activity_file_async, read_upload_bytes
 
 router = APIRouter(prefix="/api/routes", tags=["routes"])
+
+
+def _load_route_privacy_zone() -> tuple[list[tuple[float, float]], float]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT value FROM app_settings WHERE key = 'privacy_settings'").fetchone()
+    if not row:
+        return [], 0.0
+    cfg = json.loads(row["value"])
+    if not cfg.get("enabled"):
+        return [], 0.0
+    home_lat = cfg.get("home_lat")
+    home_lon = cfg.get("home_lon")
+    radius_m = float(cfg.get("radius_m", 300.0))
+    if home_lat is None or home_lon is None or radius_m <= 0:
+        return [], 0.0
+    return privacy_anchors([], home_lat, home_lon), radius_m
 
 
 @router.get("/geocode")
@@ -165,6 +186,44 @@ def delete_planned_route(route_id: int) -> dict[str, bool]:
 
 @router.post("/snap-segment")
 async def snap_segment(req: SnapSegmentRequest) -> dict[str, Any]:
+    anchors, radius_m = _load_route_privacy_zone()
+    if anchors and radius_m > 0 and req.points:
+        in_flags = [
+            is_point_in_privacy_zone(float(p[1]), float(p[0]), anchors, radius_m)
+            for p in req.points
+        ]
+        if any(in_flags):
+            # Split into contiguous outside-zone runs; keep any run touching/inside the privacy zone unsnapped.
+            runs: list[tuple[bool, list[list[float]]]] = []
+            for pt, inside in zip(req.points, in_flags):
+                if not runs or runs[-1][0] != inside:
+                    runs.append((inside, [pt]))
+                else:
+                    runs[-1][1].append(pt)
+
+            stitched: list[list[float]] = []
+            any_snapped = False
+            last_msg = "Privacy zone active – segment kept unsnapped."
+            for inside, chunk in runs:
+                if inside or len(chunk) < 2:
+                    stitched.extend(chunk)
+                else:
+                    seg_coords, _, seg_snapped, seg_msg = await route_segment_valhalla(chunk, mode=req.mode)
+                    if seg_snapped:
+                        any_snapped = True
+                    last_msg = seg_msg
+                    stitched.extend(seg_coords)
+
+            dist_m = 0.0
+            for i in range(1, len(stitched)):
+                dist_m += haversine_m(stitched[i - 1][1], stitched[i - 1][0], stitched[i][1], stitched[i][0])
+            return {
+                "coordinates": stitched,
+                "distance_m": round(dist_m, 1),
+                "snapped": any_snapped,
+                "message": last_msg,
+            }
+
     coords, dist_m, snapped, message = await route_segment_valhalla(req.points, mode=req.mode)
     return {
         "coordinates": coords,
@@ -180,7 +239,33 @@ async def get_elevation_profile(req: ElevationProfileRequest) -> dict[str, Any]:
         return {"coordinates": req.coordinates, "profile": [], "distance_m": 0.0, "elevation_gain_m": 0.0, "elevation_loss_m": 0.0}
 
     lon_lat = [(float(c[0]), float(c[1])) for c in req.coordinates]
-    elevs, _ = await fetch_elevations_for_coords(lon_lat)
+    anchors, radius_m = _load_route_privacy_zone()
+    skip_indices = (
+        {
+            i
+            for i, (lon, lat) in enumerate(lon_lat)
+            if is_point_in_privacy_zone(lat, lon, anchors, radius_m)
+        }
+        if anchors and radius_m > 0
+        else set()
+    )
+
+    elevs: list[float | None] = [None] * len(lon_lat)
+    public_indices = [i for i in range(len(lon_lat)) if i not in skip_indices]
+    if public_indices:
+        public_coords = [lon_lat[i] for i in public_indices]
+        fetched, _ = await fetch_elevations_for_coords(public_coords)
+        for pos, orig_idx in enumerate(public_indices):
+            elevs[orig_idx] = fetched[pos]
+
+        # Linearly interpolate skipped in-zone points between nearest outside-zone elevations
+        for pos in range(len(public_indices) - 1):
+            i0, i1 = public_indices[pos], public_indices[pos + 1]
+            z0, z1 = elevs[i0], elevs[i1]
+            if z0 is not None and z1 is not None and i1 > i0 + 1:
+                for idx in range(i0 + 1, i1):
+                    t = (idx - i0) / (i1 - i0)
+                    elevs[idx] = round(z0 + t * (z1 - z0), 1)
 
     out_coords: list[list[float]] = []
     profile: list[dict[str, Any]] = []
@@ -221,7 +306,9 @@ async def import_route_file(
 
     raw = await read_upload_bytes(file)
     try:
-        parsed = await run_in_threadpool(parse_activity_file, raw, filename)
+        parsed = await parse_activity_file_async(raw, filename)
+    except DomainError as exc:
+        raise api_error(exc.status_code, exc.code, exc.message, **exc.params) from exc
     except Exception as exc:
         raise api_error(400, "FILE_PARSE_FAILED", f"Could not parse file: {exc}", reason=str(exc)) from exc
 

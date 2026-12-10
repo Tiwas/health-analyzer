@@ -37,24 +37,28 @@ export function App() {
   const [sleep, setSleep] = useState<SleepRecord[]>([]);
   const [correlations, setCorrelations] = useState<CorrelationRow[]>([]);
   const [selectedActivityId, setSelectedActivityId] = useState<number | null>(null);
-  const [privacyMode, setPrivacyMode] = useState(false);
+  const [privacyMode, setPrivacyMode] = useState<boolean | null>(null);
 
   const refreshAll = useCallback(async () => {
-    const [st, ov, acts, dh, sl, corr] = await Promise.all([
-      api.getStatus(),
-      api.getOverview(30),
-      api.listActivities({ include_duplicates: includeDuplicates }),
-      api.getDailyHealth(30),
-      api.getSleep(30),
-      api.getCorrelations(30),
+    const statusPromise = api.getStatus().then((st) => {
+      setStatus(st);
+      setPrivacyMode((prev) => (prev === null ? Boolean(st.privacy_settings?.enabled) : Boolean(st.privacy_settings?.enabled)));
+      return st;
+    });
+
+    const results = await Promise.allSettled([
+      statusPromise,
+      api.getOverview(30).then(setOverview),
+      api.listActivities({ include_duplicates: includeDuplicates }).then(setActivities),
+      api.getDailyHealth(30).then(setDailyHealth),
+      api.getSleep(30).then(setSleep),
+      api.getCorrelations(30).then(setCorrelations),
     ]);
-    setStatus(st);
-    setOverview(ov);
-    setActivities(acts);
-    setDailyHealth(dh);
-    setSleep(sl);
-    setCorrelations(corr);
-    setPrivacyMode(Boolean(st.privacy_settings?.enabled));
+    for (const r of results) {
+      if (r.status === 'rejected') {
+        console.error('Failed to load dashboard section:', r.reason);
+      }
+    }
   }, [includeDuplicates]);
 
   useEffect(() => {
@@ -72,7 +76,9 @@ export function App() {
       onSelectTab={setActiveTab}
       status={status}
       privacyMode={privacyMode}
-      onTogglePrivacy={() => setPrivacyMode((p) => !p)}
+      onTogglePrivacy={() =>
+        setPrivacyMode((p) => !(p ?? Boolean(status?.privacy_settings?.enabled)))
+      }
     >
       <Suspense
         fallback={

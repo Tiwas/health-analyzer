@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 from starlette.concurrency import run_in_threadpool
 
+from .. import config
 from ..config import settings
 from ..db import get_conn, replace_own_activity_tracks, upsert_activity
 from .parsers import parse_fit_bytes
@@ -121,17 +122,27 @@ class GarminPersonalApiService:
 
     async def _get_bytes(self, client: httpx.AsyncClient, path: str) -> bytes:
         token = await self.obtain_bearer_token(client)
-        resp = await client.get(
+        max_upload_mb = config.settings.max_upload_mb
+        max_bytes = max(1, max_upload_mb) * 1024 * 1024
+        async with client.stream(
+            "GET",
             f"{self.base_url}{path}",
             headers={
                 "Authorization": f"Bearer {token}",
                 "Accept": "application/zip, application/x-zip-compressed, application/octet-stream",
             },
             timeout=60.0,
-        )
-        if not resp.is_success:
-            raise RuntimeError(f"HTTP {resp.status_code} ved nedlasting av {path}")
-        return resp.content
+        ) as resp:
+            if not resp.is_success:
+                raise RuntimeError(f"HTTP {resp.status_code} downloading {path}")
+            chunks: list[bytes] = []
+            total = 0
+            async for chunk in resp.aiter_bytes():
+                total += len(chunk)
+                if total > max_bytes:
+                    raise RuntimeError(f"Download from {path} exceeded {max_upload_mb} MB limit")
+                chunks.append(chunk)
+            return b"".join(chunks)
 
     async def sync_recent_data(self, days_back: int = 14, include_fit_files: bool = True) -> dict[str, Any]:
         if not self.is_configured():
@@ -160,11 +171,13 @@ class GarminPersonalApiService:
         async with httpx.AsyncClient() as client:
             await self.obtain_bearer_token(client)
 
-            # 1. Activities (paginated across the full requested date range)
+            # 1. Activities (paginated across the full requested date range, capped at MAX_ACTIVITY_PAGES)
             try:
                 page_start = 0
                 page_size = 100
-                while True:
+                max_pages = 100
+                pages_fetched = 0
+                while pages_fetched < max_pages:
                     acts = await self._get_json(
                         client,
                         "/activitylist-service/activities/search/activities",
@@ -177,6 +190,7 @@ class GarminPersonalApiService:
                     )
                     if not isinstance(acts, list) or not acts:
                         break
+                    pages_fetched += 1
                     for item in acts:
                         try:
                             ext_id = f"garmin_{item.get('activityId')}"
@@ -190,6 +204,8 @@ class GarminPersonalApiService:
                     if len(acts) < page_size:
                         break
                     page_start += page_size
+                else:
+                    logger.warning("Garmin activity pagination reached safety cap of %d pages.", max_pages)
             except Exception as exc:
                 summary["errors"].append(f"Aktivitetsliste: {exc}")
 

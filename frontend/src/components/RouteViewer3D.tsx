@@ -34,7 +34,7 @@ interface RouteViewer3DProps {
   activities: ActivitySummary[];
   selectedActivityId: number | null;
   onSelectActivityId: (id: number) => void;
-  privacyMode: boolean;
+  privacyMode: boolean | null;
 }
 
 type ColorBy = 'speed' | 'hr' | 'elevation' | 'grade' | 'track';
@@ -400,8 +400,15 @@ export function RouteViewer3D({
         details.push(String(props.time));
       }
       const esc = (s: string) =>
-        s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-      const html = `<div style="font-weight:700;color:${esc(String(props.color || '#38bdf8'))}">${esc(title)}</div>${
+        s
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      const rawColor = String(props.color || '#38bdf8');
+      const safeColor = /^#[0-9a-fA-F]{3,8}$/.test(rawColor) ? rawColor : '#38bdf8';
+      const html = `<div style="font-weight:700;color:${safeColor}">${esc(title)}</div>${
         details.length ? `<div style="color:#8b9bb0;margin-top:2px">${esc(details.join(' · '))}</div>` : ''
       }`;
       map.getCanvas().style.cursor = 'pointer';
@@ -799,7 +806,7 @@ export function RouteViewer3D({
       start_idx: segStart,
       end_idx: segEnd,
       use_snapped: useSnapped,
-      apply_privacy: privacyMode,
+      ...(privacyMode !== null ? { apply_privacy: privacyMode } : {}),
     });
     setSegStats(res);
   };

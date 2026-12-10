@@ -1,10 +1,8 @@
-import re
 from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 BASE_DIR = Path(__file__).resolve().parents[2]
-LOCAL_ORIGIN_REGEX = re.compile(r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$")
 
 
 class Settings(BaseSettings):
@@ -39,6 +37,9 @@ class Settings(BaseSettings):
     allowed_hosts: str = "localhost,127.0.0.1"
     max_upload_mb: int = 50
     max_unzipped_mb: int = 150
+    max_xml_mb: int = 50
+    max_xml_elements: int = 2_000_000
+    enable_api_docs: bool = False
 
     model_config = SettingsConfigDict(
         env_file=(str(BASE_DIR / ".env"), ".env"),
@@ -77,14 +78,36 @@ class Settings(BaseSettings):
     def alpha_dog_name_list(self) -> list[str]:
         return [n.strip().lower() for n in self.alpha_dog_names.split(",") if n.strip()]
 
+    @property
+    def frontend_port_file(self) -> Path:
+        return self.sqlite_path.parent / ".frontend_port"
+
+    @property
+    def effective_cors_origins(self) -> list[str]:
+        origins = list(self.cors_origin_list)
+        port_file = self.frontend_port_file
+        try:
+            if port_file.is_file():
+                raw_port = port_file.read_text(encoding="utf-8").strip()
+                if raw_port.isdigit():
+                    port = int(raw_port)
+                    if 1 <= port <= 65535:
+                        for host in ("localhost", "127.0.0.1"):
+                            candidate = f"http://{host}:{port}"
+                            if candidate not in origins:
+                                origins.append(candidate)
+        except OSError:
+            pass
+        return origins
+
     def is_allowed_origin(self, origin: str | None) -> bool:
         if not origin:
             return False
         normalized = origin.strip().rstrip("/")
         if not normalized:
             return False
-        allowed = {o.rstrip("/") for o in self.cors_origin_list}
-        return normalized in allowed or bool(LOCAL_ORIGIN_REGEX.fullmatch(normalized))
+        allowed = {o.rstrip("/") for o in self.effective_cors_origins}
+        return normalized in allowed
 
 
 settings = Settings()

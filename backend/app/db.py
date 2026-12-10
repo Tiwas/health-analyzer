@@ -1,13 +1,18 @@
 from __future__ import annotations
 
+import getpass
 import json
+import logging
 import os
 import sqlite3
+import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
 from .config import settings
+
+logger = logging.getLogger(__name__)
 
 
 SCHEMA_SQL = """
@@ -171,8 +176,33 @@ CREATE TABLE IF NOT EXISTS app_settings (
 
 
 def _restrict_db_permissions(db_path: Path) -> None:
-    if os.name == "posix" and db_path.exists():
+    if not db_path.exists():
+        return
+    if os.name == "posix":
         os.chmod(db_path, 0o600)
+    elif os.name == "nt":
+        try:
+            user = os.environ.get("USERNAME") or getpass.getuser()
+            domain = os.environ.get("USERDOMAIN")
+            principal = f"{domain}\\{user}" if domain and user else user
+            if not principal:
+                return
+            kwargs: dict[str, Any] = {
+                "capture_output": True,
+                "text": True,
+                "timeout": 5,
+                "check": False,
+            }
+            if hasattr(subprocess, "CREATE_NO_WINDOW"):
+                kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+            res = subprocess.run(
+                ["icacls", str(db_path), "/inheritance:r", "/grant:r", f"{principal}:(F)"],
+                **kwargs,
+            )
+            if res.returncode != 0:
+                logger.warning("Could not restrict Windows ACL for %s: %s", db_path, res.stderr.strip())
+        except Exception as exc:
+            logger.warning("Could not restrict Windows ACL for %s: %s", db_path, exc)
 
 
 def _connect(db_path: Path) -> sqlite3.Connection:

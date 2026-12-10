@@ -1,17 +1,17 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, File, HTTPException, Query, Response, UploadFile
-from starlette.concurrency import run_in_threadpool
 
 from .. import config
 from ..db import get_conn, replace_own_activity_tracks, upsert_parsed_activity
 from ..errors import DomainError, api_error
-from ..uploads import read_upload_bytes
+from ..uploads import parse_activity_file_async, read_upload_bytes
 from ..models import CorrectionRequest, SegmentStatsRequest
 from ..services.elevation import correct_track_elevations
 from ..services.geo import (
@@ -22,11 +22,52 @@ from ..services.geo import (
     is_point_in_privacy_zone,
     privacy_anchors,
 )
-from ..services.parsers import parse_activity_file
 from ..services.priority import detect_and_resolve_overlaps, merge_activities_tracks
 from ..services.routing import snap_gps_track_valhalla
 
 router = APIRouter(prefix="/api/activities", tags=["activities"])
+
+_PRIVACY_SENSITIVE_TOKENS = frozenset({
+    "lat",
+    "lon",
+    "lng",
+    "latitude",
+    "longitude",
+    "latlng",
+    "lonlat",
+    "polyline",
+    "coordinates",
+    "coordinate",
+    "coords",
+    "geohash",
+    "bbox",
+    "bounds",
+    "location",
+    "geojson",
+    "geometry",
+})
+_CAMEL_SPLIT_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\d|$)|[A-Z]?[a-z]+|\d+")
+
+
+def _is_sensitive_metadata_key(key: str) -> bool:
+    lowered = key.strip().lower()
+    if lowered == "map":
+        return True
+    tokens = {tok.lower() for tok in _CAMEL_SPLIT_RE.findall(key)}
+    return bool(tokens & _PRIVACY_SENSITIVE_TOKENS)
+
+
+def _sanitize_raw_metadata(value: Any) -> Any:
+    """Recursively strip coordinate, polyline, and location fields from raw_metadata."""
+    if isinstance(value, dict):
+        return {
+            k: _sanitize_raw_metadata(v)
+            for k, v in value.items()
+            if not _is_sensitive_metadata_key(str(k))
+        }
+    if isinstance(value, list):
+        return [_sanitize_raw_metadata(item) for item in value]
+    return value
 
 
 def _row_to_summary(r: Any) -> dict[str, Any]:
@@ -133,6 +174,10 @@ def get_activity_detail(
     except Exception:
         pass
 
+    privacy_active = bool(privacy_cfg.get("enabled")) and (apply_privacy is not False)
+    if privacy_active:
+        raw_meta = _sanitize_raw_metadata(raw_meta)
+
     tracks = []
     for tr in track_rows:
         pts = json.loads(tr["points_json"])
@@ -157,7 +202,9 @@ def get_activity_detail(
 async def upload_activity_file(file: UploadFile = File(...)) -> dict[str, Any]:
     raw = await read_upload_bytes(file)
     try:
-        parsed = await run_in_threadpool(parse_activity_file, raw, file.filename or "upload.gpx")
+        parsed = await parse_activity_file_async(raw, file.filename or "upload.gpx")
+    except DomainError as exc:
+        raise api_error(exc.status_code, exc.code, exc.message, **exc.params) from exc
     except Exception as exc:
         raise api_error(400, "FILE_PARSE_FAILED", f"Could not parse file: {exc}", reason=str(exc)) from exc
 

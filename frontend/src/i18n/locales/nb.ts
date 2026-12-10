@@ -443,5 +443,9 @@ export const nb: TranslationDict = {
     ROUTE_NO_POINTS: 'Fant ingen spor- eller rutepunkter i filen.',
     GARMIN_DEVICE_NOT_FOUND: 'Garmin USB-enhet er ikke tilkoblet eller utilgjengelig.',
     GARMIN_WRITE_FAILED: 'Kunne ikke skrive ruten til Garmin-enheten: {{reason}}',
+    XML_TOO_MANY_ELEMENTS: 'XML-dokumentet overskrider maks tillatt antall elementer ({{max_elements}}).',
+    XML_TOO_LARGE: 'XML-dokumentet overskrider maks tillatt størrelse ({{max_mb}} MB).',
+    XML_FORBIDDEN_CONSTRUCT: 'XML DTD- eller entitetsdeklarasjoner er ikke tillatt.',
+    DISALLOWED_ORIGIN: 'Forespørsel blokkert på grunn av ugyldig Origin-header.',
   },
 };

@@ -3,21 +3,48 @@ import path from 'node:path';
 import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 
-function portLoggerPlugin(appName: string, requestedPort: number, apiTarget: string): Plugin {
+function portLoggerPlugin(rootDir: string, appName: string, requestedPort: number, apiTarget: string): Plugin {
+  const frontendPortFile = path.resolve(rootDir, 'data', '.frontend_port');
+  const removePortFile = () => {
+    try {
+      if (fs.existsSync(frontendPortFile)) {
+        fs.unlinkSync(frontendPortFile);
+      }
+    } catch {
+      // Ignore cleanup errors on shutdown
+    }
+  };
+
   return {
     name: 'health-analyzer-port-logger',
     configureServer(server) {
       server.httpServer?.once('listening', () => {
         const addr = server.httpServer?.address();
         const actualPort = typeof addr === 'object' && addr ? addr.port : requestedPort;
+        try {
+          fs.mkdirSync(path.dirname(frontendPortFile), { recursive: true });
+          fs.writeFileSync(frontendPortFile, String(actualPort), 'utf8');
+        } catch {
+          // Non-fatal if data dir is read-only
+        }
         if (actualPort !== requestedPort) {
           console.log(
-            `\n[${appName} Frontend] Port ${requestedPort} var opptatt – byttet automatisk til port ${actualPort}`,
+            `\n[${appName} Frontend] Port ${requestedPort} was busy – switched automatically to port ${actualPort}`,
           );
         }
         console.log(
-          `[${appName} Frontend] Starter på: http://localhost:${actualPort} (API-proxy -> ${apiTarget})\n`,
+          `[${appName} Frontend] Running on: http://localhost:${actualPort} (API proxy -> ${apiTarget})\n`,
         );
+      });
+      server.httpServer?.once('close', removePortFile);
+      process.once('exit', removePortFile);
+      process.once('SIGINT', () => {
+        removePortFile();
+        process.exit(0);
+      });
+      process.once('SIGTERM', () => {
+        removePortFile();
+        process.exit(0);
       });
     },
   };
@@ -44,7 +71,7 @@ export default defineConfig(({ mode }) => {
   const port = Number(env.VITE_PORT || process.env.VITE_PORT || 5173);
 
   return {
-    plugins: [react(), portLoggerPlugin(appName, port, apiTarget)],
+    plugins: [react(), portLoggerPlugin(rootDir, appName, port, apiTarget)],
     build: {
       rollupOptions: {
         output: {

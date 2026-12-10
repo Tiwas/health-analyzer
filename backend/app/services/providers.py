@@ -140,6 +140,11 @@ def disconnect_provider(provider: str) -> None:
         conn.execute("DELETE FROM provider_tokens WHERE provider = ?", (provider,))
 
 
+def clear_oauth_state(provider: str) -> None:
+    with get_conn() as conn:
+        conn.execute("DELETE FROM app_settings WHERE key = ?", (f"oauth_state_{provider}",))
+
+
 def build_authorize_url(provider: str, redirect_uri: str, frontend_origin: str = "") -> str:
     meta = OAUTH_PROVIDERS.get(provider)
     if not meta or meta["auth_type"] != "oauth2":

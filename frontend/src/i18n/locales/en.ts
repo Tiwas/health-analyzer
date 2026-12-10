@@ -441,6 +441,10 @@ export const en = {
     ROUTE_NO_POINTS: 'No track or route points found in the uploaded file.',
     GARMIN_DEVICE_NOT_FOUND: 'Garmin USB device is not connected or unavailable.',
     GARMIN_WRITE_FAILED: 'Could not write route to Garmin device: {{reason}}',
+    XML_TOO_MANY_ELEMENTS: 'XML document exceeds maximum allowed element count ({{max_elements}}).',
+    XML_TOO_LARGE: 'XML document exceeds maximum allowed size ({{max_mb}} MB).',
+    XML_FORBIDDEN_CONSTRUCT: 'XML DTD or entity declarations are not allowed.',
+    DISALLOWED_ORIGIN: 'Request blocked due to disallowed Origin header.',
   },
 };
 

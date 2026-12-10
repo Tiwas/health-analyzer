@@ -13,6 +13,7 @@ from ..errors import api_error
 from ..services.providers import (
     OAUTH_PROVIDERS,
     build_authorize_url,
+    clear_oauth_state,
     disconnect_provider,
     exchange_oauth_code,
     get_provider_status,
@@ -97,8 +98,10 @@ async def oauth_callback(
     if provider not in OAUTH_PROVIDERS:
         return HTMLResponse(f"<h3>Ukjent leverandør: {safe_provider}.</h3>", status_code=400)
     if error:
+        clear_oauth_state(provider)
         return HTMLResponse(f"<h3>OAuth-feil for {safe_provider}: {escape(error)}</h3>", status_code=400)
     if not code:
+        clear_oauth_state(provider)
         return HTMLResponse(f"<h3>Mangler autorisasjonskode fra {safe_provider}.</h3>", status_code=400)
     try:
         frontend_origin = await exchange_oauth_code(provider, code=code, state=state)

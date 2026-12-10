@@ -100,9 +100,11 @@ export const api = {
   promoteActivity: (id: number) =>
     request<{ promoted: number }>(`/api/activities/${id}/promote`, { method: 'POST' }),
 
-  getActivity: (id: number, applyPrivacy?: boolean) =>
+  getActivity: (id: number, applyPrivacy?: boolean | null) =>
     request<ActivityDetail>(
-      applyPrivacy === undefined ? `/api/activities/${id}` : `/api/activities/${id}?apply_privacy=${applyPrivacy}`,
+      applyPrivacy === undefined || applyPrivacy === null
+        ? `/api/activities/${id}`
+        : `/api/activities/${id}?apply_privacy=${applyPrivacy}`,
     ),
 
   uploadActivity: async (file: File) => {

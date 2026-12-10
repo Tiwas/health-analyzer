@@ -11,9 +11,9 @@ from ..db import get_conn, replace_own_activity_tracks, upsert_parsed_activity
 from ..errors import api_error
 from ..models import ApiKeyUpdateIn, PrivacySettingsIn, SyncRequest
 from ..services.garmin_api import GarminPersonalApiService
-from ..services.parsers import parse_activity_file
 from ..services.priority import detect_and_resolve_overlaps, get_source_priorities, save_source_priorities
 from ..services.sample_data import clear_demo_data, has_demo_data, seed_demo_data_if_empty
+from ..uploads import parse_activity_path_async
 from .providers import _get_sync_lock
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -22,9 +22,9 @@ router = APIRouter(prefix="/api/settings", tags=["settings"])
 def _mask_key(key: str) -> str:
     if not key:
         return ""
-    if len(key) <= 8:
+    if len(key) <= 4:
         return "*" * len(key)
-    return f"{key[:4]}...{key[-4:]}"
+    return f"****{key[-4:]}"
 
 
 @router.get("/status")
@@ -115,7 +115,7 @@ async def scan_alpha_folder(force: bool = False) -> dict[str, Any]:
                 skipped.append(path.name)
                 continue
         try:
-            parsed = await run_in_threadpool(parse_activity_file, path.read_bytes(), path.name)
+            parsed = await parse_activity_path_async(path)
             with get_conn() as conn:
                 if exists:
                     # Re-parse upgrade when forced or previously imported without GPS tracks or timestamps/speeds
