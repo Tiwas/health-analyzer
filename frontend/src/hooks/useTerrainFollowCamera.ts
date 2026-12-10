@@ -1,6 +1,7 @@
 import { useEffect, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import type maplibregl from 'maplibre-gl';
 import type { TrackPoint } from '../types/garmin';
+import { computeMultiMarkerViewport } from '../utils/trackComparison';
 
 export interface AvoidOffset {
   bearingOffset: number;
@@ -206,6 +207,13 @@ function findUnobstructedCamera(
   return { ...bestCand, currentlyBlocked };
 }
 
+export interface ActiveUnitPosition {
+  key: string;
+  lon: number;
+  lat: number;
+  ele: number;
+}
+
 interface UseTerrainFollowCameraOptions {
   mapRef: MutableRefObject<maplibregl.Map | null>;
   cursorMarkerRef: MutableRefObject<maplibregl.Marker | null>;
@@ -217,11 +225,13 @@ interface UseTerrainFollowCameraOptions {
   smoothBearingRef: MutableRefObject<number | null>;
   smoothPitchRef: MutableRefObject<number | null>;
   smoothZoomRef: MutableRefObject<number | null>;
+  smoothCenterRef: MutableRefObject<[number, number] | null>;
   replayBaseZoomRef: MutableRefObject<number | null>;
   prevAvoidOffsetRef: MutableRefObject<AvoidOffset>;
   autoCameraMoveRef: MutableRefObject<boolean>;
   hoverIdx: number;
   primaryPoints: TrackPoint[];
+  activeUnits: ActiveUnitPosition[];
   followCamera: boolean;
   playing: boolean;
   is3D: boolean;
@@ -230,7 +240,7 @@ interface UseTerrainFollowCameraOptions {
   setPitch: Dispatch<SetStateAction<number>>;
 }
 
-/** Updates active cursor marker position and steers camera along track with 3D terrain sightline avoidance. */
+/** Updates active cursor position and steers camera along track (with multi-unit auto-zoom & 3D sightline avoidance). */
 export function useTerrainFollowCamera({
   mapRef,
   cursorMarkerRef,
@@ -242,11 +252,13 @@ export function useTerrainFollowCamera({
   smoothBearingRef,
   smoothPitchRef,
   smoothZoomRef,
+  smoothCenterRef,
   replayBaseZoomRef,
   prevAvoidOffsetRef,
   autoCameraMoveRef,
   hoverIdx,
   primaryPoints,
+  activeUnits,
   followCamera,
   playing,
   is3D,
@@ -256,12 +268,19 @@ export function useTerrainFollowCamera({
 }: UseTerrainFollowCameraOptions): void {
   useEffect(() => {
     const map = mapRef.current;
-    const marker = cursorMarkerRef.current;
-    if (!map || !marker || !primaryPoints.length) return;
+    if (!map || !primaryPoints.length) return;
     const clampedIdx = Math.min(hoverIdx, primaryPoints.length - 1);
     const pt = primaryPoints[clampedIdx];
     if (!pt || !Number.isFinite(pt.lon) || !Number.isFinite(pt.lat)) return;
-    marker.setLngLat([pt.lon, pt.lat]).addTo(map);
+
+    const marker = cursorMarkerRef.current;
+    if (marker) {
+      if (activeUnits.length > 1) {
+        marker.remove();
+      } else {
+        marker.setLngLat([pt.lon, pt.lat]).addTo(map);
+      }
+    }
 
     const isScrubFollow = scrubFollowRef.current;
     scrubFollowRef.current = false;
@@ -270,6 +289,7 @@ export function useTerrainFollowCamera({
       smoothBearingRef.current = null;
       smoothPitchRef.current = null;
       smoothZoomRef.current = null;
+      smoothCenterRef.current = null;
       replayBaseZoomRef.current = null;
       prevAvoidOffsetRef.current = {
         bearingOffset: 0,
@@ -284,27 +304,50 @@ export function useTerrainFollowCamera({
         replayBaseZoomRef.current = map.getZoom();
       }
       const baseZoom = replayBaseZoomRef.current;
+      const cw = map.getContainer().clientWidth;
+      const ch = map.getContainer().clientHeight;
+      const isParallel = activeUnits.length >= 2;
       const nominalHeading = getTrackHeadingAt(primaryPoints, clampedIdx) ?? map.getBearing();
 
-      let targetBearing = nominalHeading;
+      let targetCenter: [number, number] = [pt.lon, pt.lat];
+      let targetEle = pt.ele_corrected ?? pt.ele_raw ?? 0;
       let targetZoom = baseZoom;
+      let targetBearing = nominalHeading;
       let targetPitch = desiredPitchRef.current;
       let currentlyBlocked = false;
+
+      if (isParallel) {
+        const multiVp = computeMultiMarkerViewport(
+          activeUnits,
+          cw,
+          ch,
+          Math.max(baseZoom, 15.2),
+          is3D ? desiredPitchRef.current : 0,
+        );
+        if (multiVp) {
+          targetCenter = multiVp.center;
+          targetZoom = multiVp.zoom;
+        }
+        const sumEle = activeUnits.reduce((acc, u) => acc + u.ele, 0);
+        targetEle = sumEle / activeUnits.length;
+        // Keep a calmer heading in parallel multi-unit view so dogs don't spin wildly around the screen
+        targetBearing = map.getBearing();
+      }
 
       if (is3D && desiredPitchRef.current > 15) {
         const clearCam = findUnobstructedCamera(
           map,
-          pt.lon,
-          pt.lat,
-          pt.ele_corrected ?? pt.ele_raw ?? 0,
-          nominalHeading,
-          baseZoom,
+          targetCenter[0],
+          targetCenter[1],
+          targetEle,
+          targetBearing,
+          targetZoom,
           desiredPitchRef.current,
           exaggeration,
           prevAvoidOffsetRef.current,
         );
         targetBearing = clearCam.bearing;
-        targetZoom = clearCam.zoom;
+        targetZoom = isParallel ? Math.min(clearCam.zoom, targetZoom) : clearCam.zoom;
         targetPitch = clearCam.pitch;
         prevAvoidOffsetRef.current = clearCam.offset;
         currentlyBlocked = clearCam.currentlyBlocked;
@@ -327,11 +370,18 @@ export function useTerrainFollowCamera({
       smoothPitchRef.current = nextPitch;
       pitchRef.current = Math.round(nextPitch);
 
-      // Always keep active point centered in 3D tilted view or when track exceeds viewport
-      let shouldFollowCenter = isScrubFollow || (is3D && desiredPitchRef.current > 20);
+      const curCenter = smoothCenterRef.current ?? [map.getCenter().lng, map.getCenter().lat];
+      const nextCenter: [number, number] = isParallel
+        ? [
+            curCenter[0] + (targetCenter[0] - curCenter[0]) * blend,
+            curCenter[1] + (targetCenter[1] - curCenter[1]) * blend,
+          ]
+        : targetCenter;
+      smoothCenterRef.current = nextCenter;
+
+      // Always keep active point(s) centered in parallel view, 3D tilted view, or when track exceeds viewport
+      let shouldFollowCenter = isParallel || isScrubFollow || (is3D && desiredPitchRef.current > 20);
       const trackBounds = latestBoundsRef.current;
-      const cw = map.getContainer().clientWidth;
-      const ch = map.getContainer().clientHeight;
       if (!shouldFollowCenter && cw > 0 && ch > 0) {
         let trackLargerThanView = false;
         if (trackBounds && !trackBounds.isEmpty()) {
@@ -352,9 +402,10 @@ export function useTerrainFollowCamera({
       autoCameraMoveRef.current = true;
       try {
         map.jumpTo({
-          ...(shouldFollowCenter ? { center: [pt.lon, pt.lat] } : {}),
+          ...(shouldFollowCenter ? { center: nextCenter } : {}),
           bearing: nextBearing,
-          ...(is3D ? { zoom: nextZoom, pitch: nextPitch } : {}),
+          ...(is3D || isParallel ? { zoom: nextZoom } : {}),
+          ...(is3D ? { pitch: nextPitch } : {}),
         });
         setBearing(Math.round(nextBearing));
         if (is3D) {
@@ -367,6 +418,7 @@ export function useTerrainFollowCamera({
   }, [
     hoverIdx,
     primaryPoints,
+    activeUnits,
     followCamera,
     playing,
     is3D,
@@ -381,6 +433,7 @@ export function useTerrainFollowCamera({
     smoothBearingRef,
     smoothPitchRef,
     smoothZoomRef,
+    smoothCenterRef,
     replayBaseZoomRef,
     prevAvoidOffsetRef,
     autoCameraMoveRef,
