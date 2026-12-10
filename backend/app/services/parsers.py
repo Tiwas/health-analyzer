@@ -676,6 +676,16 @@ def _extract_kml_track_placemark(pm: Any) -> dict[str, Any] | None:
     return {"name": pm_name, "linestrings": linestrings, "gx_tracks": gx_tracks}
 
 
+def _release_xml_elem(el: Any, elem_stack: list[Any]) -> None:
+    """Clear an XML element and detach it from its parent to keep streaming memory bounded."""
+    el.clear()
+    if elem_stack:
+        try:
+            elem_stack[-1].remove(el)
+        except ValueError:
+            pass
+
+
 def _stream_kml_placemark_groups(raw: bytes) -> list[dict[str, list[dict[str, Any]]]]:
     """Stream KML via defusedxml iterparse, grouping extracted Placemark data by enclosing Folder."""
     groups: list[dict[str, list[dict[str, Any]]]] = []
@@ -692,14 +702,6 @@ def _stream_kml_placemark_groups(raw: bytes) -> list[dict[str, list[dict[str, An
             })
             pending_non_folder["tracks"].clear()
             pending_non_folder["points"].clear()
-
-    def _release(el: Any) -> None:
-        el.clear()
-        if elem_stack:
-            try:
-                elem_stack[-1].remove(el)
-            except ValueError:
-                pass
 
     for event, elem in _iterparse_xml_events(raw):
         tag = _local_tag(elem)
@@ -725,13 +727,13 @@ def _stream_kml_placemark_groups(raw: bytes) -> list[dict[str, list[dict[str, An
                     pt_item = _parse_kml_point_placemark(elem)
                     if pt_item is not None:
                         target["points"].append(pt_item)
-                    _release(elem)
+                    _release_xml_elem(elem, elem_stack)
             elif tag == "folder" and in_placemark_depth == 0:
                 if folder_stack:
                     folder_stack.pop()
-                _release(elem)
+                _release_xml_elem(elem, elem_stack)
             elif in_placemark_depth == 0:
-                _release(elem)
+                _release_xml_elem(elem, elem_stack)
 
     flush_pending()
     return [g for g in groups if g["tracks"] or g["points"]]
@@ -946,14 +948,6 @@ def parse_tcx_bytes(raw: bytes, filename: str = "upload.tcx") -> dict[str, Any]:
     elem_stack: list[Any] = []
     in_trackpoint_depth = 0
 
-    def _release(el: Any) -> None:
-        el.clear()
-        if elem_stack:
-            try:
-                elem_stack[-1].remove(el)
-            except ValueError:
-                pass
-
     for event, elem in _iterparse_xml_events(raw):
         tag = _local_tag(elem)
         if event == "start":
@@ -973,7 +967,7 @@ def parse_tcx_bytes(raw: bytes, filename: str = "upload.tcx") -> dict[str, Any]:
                     total_calories = (total_calories or 0) + int(float(elem.text.strip()))
                 except ValueError:
                     pass
-            _release(elem)
+            _release_xml_elem(elem, elem_stack)
         elif tag == "trackpoint":
             in_trackpoint_depth = max(0, in_trackpoint_depth - 1)
             if in_trackpoint_depth == 0:
@@ -1007,9 +1001,9 @@ def parse_tcx_bytes(raw: bytes, filename: str = "upload.tcx") -> dict[str, Any]:
                             "cadence": float(cad_el.text) if cad_el is not None and cad_el.text else None,
                             "power": None,
                         })
-                _release(elem)
+                _release_xml_elem(elem, elem_stack)
         elif in_trackpoint_depth == 0:
-            _release(elem)
+            _release_xml_elem(elem, elem_stack)
 
     enriched, stats = _enrich_points(points)
     act_name = Path(filename).stem.replace("_", " ")

@@ -421,24 +421,30 @@ def _migrate_existing_tables(conn: sqlite3.Connection) -> None:
     _migrate_daily_health_step_goal(conn)
 
 
-def _migrate_withings_steps_null(conn: sqlite3.Connection) -> None:
-    done = conn.execute(
-        "SELECT value FROM app_settings WHERE key = 'migration_withings_steps_null_v1'"
-    ).fetchone()
-    if done and done["value"] == "1":
-        return
-    conn.execute("UPDATE daily_health SET steps = NULL, step_goal = NULL WHERE source = 'withings'")
+def _migration_done(conn: sqlite3.Connection, key: str) -> bool:
+    row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
+    return bool(row and row["value"] == "1")
+
+
+def _mark_migration(conn: sqlite3.Connection, key: str) -> None:
     conn.execute(
-        "INSERT INTO app_settings(key, value) VALUES ('migration_withings_steps_null_v1', '1') "
-        "ON CONFLICT(key) DO UPDATE SET value = '1'"
+        "INSERT INTO app_settings(key, value) VALUES (?, '1') "
+        "ON CONFLICT(key) DO UPDATE SET value = '1'",
+        (key,),
     )
 
 
+def _migrate_withings_steps_null(conn: sqlite3.Connection) -> None:
+    key = "migration_withings_steps_null_v1"
+    if _migration_done(conn, key):
+        return
+    conn.execute("UPDATE daily_health SET steps = NULL, step_goal = NULL WHERE source = 'withings'")
+    _mark_migration(conn, key)
+
+
 def _migrate_daily_health_step_goal(conn: sqlite3.Connection) -> None:
-    done = conn.execute(
-        "SELECT value FROM app_settings WHERE key = 'migration_step_goal_null_v1'"
-    ).fetchone()
-    if done and done["value"] == "1":
+    key = "migration_step_goal_null_v1"
+    if _migration_done(conn, key):
         return
 
     info = conn.execute("PRAGMA table_info(daily_health)").fetchall()
@@ -507,17 +513,12 @@ def _migrate_daily_health_step_goal(conn: sqlite3.Connection) -> None:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_daily_health_date ON daily_health(date DESC);")
 
     conn.execute("UPDATE daily_health SET step_goal = NULL WHERE source IN ('oura', 'intervals', 'withings')")
-    conn.execute(
-        "INSERT INTO app_settings(key, value) VALUES ('migration_step_goal_null_v1', '1') "
-        "ON CONFLICT(key) DO UPDATE SET value = '1'"
-    )
+    _mark_migration(conn, key)
 
 
 def _migrate_demo_routes(conn: sqlite3.Connection) -> None:
-    done = conn.execute(
-        "SELECT value FROM app_settings WHERE key = 'migration_demo_routes_v1'"
-    ).fetchone()
-    if done and done["value"] == "1":
+    key = "migration_demo_routes_v1"
+    if _migration_done(conn, key):
         return
 
     from .services.sample_data import DEMO_ROUTE_COORDS, DEMO_ROUTE_NAME
@@ -534,17 +535,12 @@ def _migrate_demo_routes(conn: sqlite3.Connection) -> None:
         if coords == DEMO_ROUTE_COORDS:
             conn.execute("UPDATE planned_routes SET is_demo = 1 WHERE id = ?", (row["id"],))
 
-    conn.execute(
-        "INSERT INTO app_settings(key, value) VALUES ('migration_demo_routes_v1', '1') "
-        "ON CONFLICT(key) DO UPDATE SET value = '1'"
-    )
+    _mark_migration(conn, key)
 
 
 def _migrate_activity_timestamps_to_utc(conn: sqlite3.Connection) -> None:
-    done = conn.execute(
-        "SELECT value FROM app_settings WHERE key = 'migration_activity_utc_v1'"
-    ).fetchone()
-    if done and done["value"] == "1":
+    key = "migration_activity_utc_v1"
+    if _migration_done(conn, key):
         return
 
     from datetime import datetime, timezone
@@ -575,10 +571,7 @@ def _migrate_activity_timestamps_to_utc(conn: sqlite3.Connection) -> None:
         except ValueError:
             continue
 
-    conn.execute(
-        "INSERT INTO app_settings(key, value) VALUES ('migration_activity_utc_v1', '1') "
-        "ON CONFLICT(key) DO UPDATE SET value = '1'"
-    )
+    _mark_migration(conn, key)
 
 
 def init_db(db_path: Path | None = None) -> None:

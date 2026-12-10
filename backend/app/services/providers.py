@@ -653,6 +653,7 @@ async def _sync_oura(client: httpx.AsyncClient, token: str, start_s: str, end_s:
                     pass
             raw_dist = w.get("distance")
             dist: float | None = float(raw_dist) if raw_dist is not None else None
+            # Oura workouts omit average speed; derive it from distance/duration when both are present.
             avg_spd: float | None = round(dist / dur, 3) if (dist is not None and dur is not None and dur > 0) else None
             upsert_activity(
                 conn,

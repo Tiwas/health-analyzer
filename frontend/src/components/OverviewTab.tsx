@@ -11,6 +11,7 @@ import {
   YAxis,
 } from 'recharts';
 import { useI18n } from '../i18n';
+import { ElevationGainValue } from './ElevationGainValue';
 import type { OverviewResponse } from '../types/garmin';
 import {
   formatDateShort,
@@ -247,18 +248,10 @@ export function OverviewTab({ data, onOpenActivity3D, onGoToTab }: OverviewTabPr
                   <td className="mono">{formatDistance(act.distance_m, locale)}</td>
                   <td className="mono">{formatDuration(act.duration_sec, locale)}</td>
                   <td className="mono">
-                    {act.corrected_gain_m != null ? (
-                      <>+{Math.round(act.corrected_gain_m)} {t.common.meterUnit}</>
-                    ) : act.elevation_gain_m != null ? (
-                      <>
-                        +{Math.round(act.elevation_gain_m)} {t.common.meterUnit}
-                        <span style={{ fontSize: 10.5, color: 'var(--muted)', marginLeft: 4 }}>
-                          ({t.route3d.rawPrefix})
-                        </span>
-                      </>
-                    ) : (
-                      '–'
-                    )}
+                    <ElevationGainValue
+                      correctedGainM={act.corrected_gain_m}
+                      rawGainM={act.elevation_gain_m}
+                    />
                   </td>
                   <td className="mono">{formatSpeedKmh(act.avg_speed_mps, locale)}</td>
                   <td className="mono">{act.avg_hr ? `${act.avg_hr} ${t.common.bpmUnit}` : '–'}</td>

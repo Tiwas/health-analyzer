@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpDown, Compass, Dog, GitMerge, Search, Trash2, Upload, Watch } from 'lucide-react';
 import { api } from '../api/client';
 import { formatStructuredMessage, useI18n } from '../i18n';
+import { ElevationGainValue } from './ElevationGainValue';
 import type { ActivityDetail, ActivitySummary } from '../types/garmin';
 import {
   formatDateTime,
@@ -337,18 +338,10 @@ export function TrainingTab({
                     <td className="mono">{formatDistance(act.distance_m, locale)}</td>
                     <td className="mono">{formatDuration(act.duration_sec, locale)}</td>
                     <td className="mono">
-                      {act.corrected_gain_m != null ? (
-                        <>+{Math.round(act.corrected_gain_m)} {t.common.meterUnit}</>
-                      ) : act.elevation_gain_m != null ? (
-                        <>
-                          +{Math.round(act.elevation_gain_m)} {t.common.meterUnit}
-                          <span style={{ fontSize: 10.5, color: 'var(--muted)', marginLeft: 4 }}>
-                            ({t.route3d.rawPrefix})
-                          </span>
-                        </>
-                      ) : (
-                        '–'
-                      )}
+                      <ElevationGainValue
+                        correctedGainM={act.corrected_gain_m}
+                        rawGainM={act.elevation_gain_m}
+                      />
                     </td>
                     <td className="mono">
                       {formatSpeedKmh(act.avg_speed_mps, locale)}
@@ -426,18 +419,13 @@ export function TrainingTab({
               <div className="kpi-card" style={{ padding: 11 }}>
                 <div className="kpi-label">{t.training.elevationRawVsCorr}</div>
                 <div className="kpi-value" style={{ fontSize: 18 }}>
-                  {selectedDetail.corrected_gain_m != null ? (
-                    <>+{Math.round(selectedDetail.corrected_gain_m)} {t.common.meterUnit}</>
-                  ) : selectedDetail.elevation_gain_m != null ? (
-                    <>
-                      +{Math.round(selectedDetail.elevation_gain_m)} {t.common.meterUnit}
-                      <span style={{ fontSize: 11.5, color: 'var(--muted)', fontWeight: 400, marginLeft: 5 }}>
-                        ({t.route3d.rawPrefix})
-                      </span>
-                    </>
-                  ) : (
-                    '–'
-                  )}
+                  <ElevationGainValue
+                    correctedGainM={selectedDetail.corrected_gain_m}
+                    rawGainM={selectedDetail.elevation_gain_m}
+                    rawTagFontSize={11.5}
+                    rawTagMarginLeft={5}
+                    rawTagFontWeight={400}
+                  />
                 </div>
                 <div className="kpi-sub">
                   {t.training.rawGps}:{' '}
