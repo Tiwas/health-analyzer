@@ -276,6 +276,13 @@ export const nb: TranslationDict = {
     parallelAutoZoomHint: 'Parallell visning aktiv ({{count}} enheter) – zoom tilpasses automatisk så alle vises.',
     referenceBadge: 'Ref',
     dragMarkerHint: 'Dra markøren langs sporet for å justere tids-offset',
+    compareTrackLoadFailed: 'Kunne ikke laste «{{name}}» ({{error}})',
+    plannedRoutesLoadFailed: 'Kunne ikke laste planlagte ruter ({{error}})',
+    toggleOverlayTrack: 'Vis eller skjul {{track}}',
+    deviationForTrack: 'Avvik for: {{track}}',
+    offsetApproxEstimatedTime: 'Omtrentlig offset: tiden er estimert ut fra 1,4 m/s fordi tidsstempler mangler.',
+    offsetApproxGapExceeded: 'Omtrentlig offset: sporene startet mer enn 6 timer fra hverandre og ble ikke synket automatisk.',
+    estimatedTrackTimeHint: 'Mangler tidsstempler – tidslinjen er estimert ut fra 1,4 m/s.',
   },
   planner: {
     title: 'Turplanlegger (Snapping, Bue & Vektor-redigering)',
