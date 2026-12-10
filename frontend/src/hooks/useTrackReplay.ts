@@ -3,25 +3,30 @@ import { useEffect, useRef, type Dispatch, type SetStateAction } from 'react';
 interface UseTrackReplayOptions {
   playing: boolean;
   pointCount: number;
+  hoverIdx: number;
   replaySpeed: number;
   setHoverIdx: Dispatch<SetStateAction<number>>;
   setPlaying: Dispatch<SetStateAction<boolean>>;
 }
 
-const TICK_MS = 50;
+const MIN_STEP_MS = 50;
+const MAX_DT_MS = 250;
 
 /**
- * Advances replay index on a fixed 50ms clock using a floating-point accumulator
- * so 0.5x, 1x, 2x, and 4x speeds remain strictly proportional across both short and long tracks.
+ * Advances replay index synced to requestAnimationFrame using wall-clock elapsed time so playback
+ * speed stays proportional across refresh rates while never starving slower GPUs or software WebGL.
  */
 export function useTrackReplay({
   playing,
   pointCount,
+  hoverIdx,
   replaySpeed,
   setHoverIdx,
   setPlaying,
 }: UseTrackReplayOptions): void {
   const posRef = useRef<number | null>(null);
+  const hoverIdxRef = useRef(hoverIdx);
+  hoverIdxRef.current = hoverIdx;
 
   useEffect(() => {
     if (!playing || pointCount < 2) {
@@ -29,29 +34,49 @@ export function useTrackReplay({
       return;
     }
 
-    const stepPerTick = (pointCount / 350) * replaySpeed * (TICK_MS / 80);
+    const stepsPerMs = ((pointCount / 350) * replaySpeed) / 80;
+    let rafId = 0;
+    let lastStepTime = performance.now();
+    let stopped = false;
 
-    const id = window.setInterval(() => {
-      setHoverIdx((prev) => {
-        if (prev >= pointCount - 1) {
+    const tick = (now: number) => {
+      if (stopped) return;
+      const dt = now - lastStepTime;
+      if (dt >= MIN_STEP_MS) {
+        const clampedDt = Math.min(MAX_DT_MS, dt);
+        lastStepTime = now;
+        const cur = hoverIdxRef.current;
+        if (cur >= pointCount - 1) {
           posRef.current = null;
+          stopped = true;
           setPlaying(false);
-          return prev;
+          return;
         }
+        const step = stepsPerMs * clampedDt;
         // Re-sync float cursor if user scrubbed the timeline externally
-        if (posRef.current === null || Math.abs(Math.floor(posRef.current) - prev) > Math.max(2, Math.ceil(stepPerTick) + 1)) {
-          posRef.current = prev;
+        if (
+          posRef.current === null ||
+          Math.abs(Math.floor(posRef.current) - cur) > Math.max(2, Math.ceil(step) + 1)
+        ) {
+          posRef.current = cur;
         }
-        const nextFloat = posRef.current + stepPerTick;
+        const nextFloat = posRef.current + step;
         posRef.current = nextFloat;
         const nextIdx = Math.min(pointCount - 1, Math.floor(nextFloat));
+        setHoverIdx(nextIdx);
         if (nextIdx >= pointCount - 1) {
+          stopped = true;
           setPlaying(false);
+          return;
         }
-        return nextIdx;
-      });
-    }, TICK_MS);
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
 
-    return () => window.clearInterval(id);
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      stopped = true;
+      window.cancelAnimationFrame(rafId);
+    };
   }, [playing, pointCount, replaySpeed, setHoverIdx, setPlaying]);
 }
