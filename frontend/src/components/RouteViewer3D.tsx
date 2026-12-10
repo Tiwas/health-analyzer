@@ -313,9 +313,10 @@ export function RouteViewer3D({
   const [overlayDetails, setOverlayDetails] = useState<Record<string, ActivityDetail>>({});
   const [hiddenOverlayKeys, setHiddenOverlayKeys] = useState<Record<string, boolean>>({});
   const [corridorM, setCorridorM] = useState<number>(15);
-  const [trackOffsets, setTrackOffsets] = useState<Record<string, number>>({});
+  const [manualOffsets, setManualOffsets] = useState<Record<string, number>>({});
   const [selectedAlignKey, setSelectedAlignKey] = useState<string | null>(null);
-  const prevOffsetAnchorTrackRef = useRef<ComparableTrack | null>(null);
+  const prevOffsetAnchorKeyRef = useRef<string | null>(null);
+  const baseOffsetsRef = useRef<Record<string, number>>({});
   const privacyCacheKey = privacyMode === null ? 'default' : privacyMode ? '1' : '0';
 
   // Correction controls
@@ -626,43 +627,51 @@ export function RouteViewer3D({
     [referenceTrack, comparableTracks, primaryTrackKey],
   );
 
-  // Initialize offsets for newly visible tracks and rebase all existing offsets when the anchor track changes
+  // Automatic UTC/session base offsets derived live from current track start timestamps (auto-updates on privacy toggles)
+  const baseOffsets = useMemo(() => {
+    const map: Record<string, number> = {};
+    if (!offsetAnchorTrack) return map;
+    for (const trk of comparableTracks) {
+      map[trk.key] = trk.key === offsetAnchorTrack.key ? 0 : computeInitialTrackOffsetSec(trk, offsetAnchorTrack);
+    }
+    return map;
+  }, [comparableTracks, offsetAnchorTrack]);
+  baseOffsetsRef.current = baseOffsets;
+
+  // Rebase manual user adjustments cleanly when the anchor track changes
   useEffect(() => {
     if (!offsetAnchorTrack) return;
-    const prevAnchor = prevOffsetAnchorTrackRef.current;
-    const anchorChanged = prevAnchor !== null && prevAnchor.key !== offsetAnchorTrack.key;
-    prevOffsetAnchorTrackRef.current = offsetAnchorTrack;
+    const prevAnchorKey = prevOffsetAnchorKeyRef.current;
+    const anchorChanged = prevAnchorKey !== null && prevAnchorKey !== offsetAnchorTrack.key;
+    prevOffsetAnchorKeyRef.current = offsetAnchorTrack.key;
 
-    setTrackOffsets((prev) => {
-      let changed = false;
-      const next = { ...prev };
-
-      if (anchorChanged && prevAnchor) {
-        const shift = hasOwnKey(prev, offsetAnchorTrack.key)
-          ? prev[offsetAnchorTrack.key]
-          : computeInitialTrackOffsetSec(offsetAnchorTrack, prevAnchor);
-        if (shift !== 0) {
-          for (const k of Object.keys(next)) {
-            next[k] = next[k] - shift;
-          }
-          changed = true;
-        }
+    if (!anchorChanged) return;
+    setManualOffsets((prev) => {
+      const shift = hasOwnKey(prev, offsetAnchorTrack.key) ? prev[offsetAnchorTrack.key] : 0;
+      if (shift === 0) return prev;
+      const next: Record<string, number> = {};
+      for (const k of Object.keys(prev)) {
+        const val = prev[k] - shift;
+        if (val !== 0) next[k] = val;
       }
-
-      if (next[offsetAnchorTrack.key] !== 0) {
-        next[offsetAnchorTrack.key] = 0;
-        changed = true;
-      }
-      for (const trk of comparableTracks) {
-        if (trk.key === offsetAnchorTrack.key) continue;
-        if (!hasOwnKey(next, trk.key)) {
-          next[trk.key] = computeInitialTrackOffsetSec(trk, offsetAnchorTrack);
-          changed = true;
-        }
-      }
-      return changed ? next : prev;
+      return next;
     });
-  }, [comparableTracks, offsetAnchorTrack]);
+  }, [offsetAnchorTrack]);
+
+  // Effective per-track offsets = automatic base offset + manual visual alignment adjustment
+  const trackOffsets = useMemo(() => {
+    const out: Record<string, number> = {};
+    for (const trk of comparableTracks) {
+      if (offsetAnchorTrack && trk.key === offsetAnchorTrack.key) {
+        out[trk.key] = 0;
+      } else {
+        const base = hasOwnKey(baseOffsets, trk.key) ? baseOffsets[trk.key] : 0;
+        const manual = hasOwnKey(manualOffsets, trk.key) ? manualOffsets[trk.key] : 0;
+        out[trk.key] = base + manual;
+      }
+    }
+    return out;
+  }, [comparableTracks, offsetAnchorTrack, baseOffsets, manualOffsets]);
 
   // Deviation analysis of the subject track against the selected reference track
   const deviationSubjectTrack = useMemo(() => {
@@ -1330,7 +1339,9 @@ export function RouteViewer3D({
           if (!hit) return;
           marker.setLngLat([hit.lon, hit.lat]);
           const nextOffset = Math.round(hit.elapsedSec - refTimeSecRef.current);
-          setTrackOffsets((prev) => (prev[track.key] === nextOffset ? prev : { ...prev, [track.key]: nextOffset }));
+          const base = hasOwnKey(baseOffsetsRef.current, track.key) ? baseOffsetsRef.current[track.key] : 0;
+          const nextManual = nextOffset - base;
+          setManualOffsets((prev) => (prev[track.key] === nextManual ? prev : { ...prev, [track.key]: nextManual }));
           if (track.key === primaryTrackKeyRef.current) {
             setHoverIdx(hit.idx);
           }
@@ -1489,7 +1500,9 @@ export function RouteViewer3D({
   const updateSelectedOffset = (nextOffsetSec: number) => {
     if (!selectedAlignTrack) return;
     const rounded = Math.round(nextOffsetSec);
-    setTrackOffsets((prev) => ({ ...prev, [selectedAlignTrack.key]: rounded }));
+    const base = hasOwnKey(baseOffsets, selectedAlignTrack.key) ? baseOffsets[selectedAlignTrack.key] : 0;
+    const nextManual = rounded - base;
+    setManualOffsets((prev) => ({ ...prev, [selectedAlignTrack.key]: nextManual }));
     if (selectedAlignTrack.key === primaryTrackKey && primaryComparable) {
       const hit = interpolateTrackAtTime(primaryComparable, refTimeSec + rounded);
       if (hit) setHoverIdx(hit.pointIdx);
@@ -1503,7 +1516,8 @@ export function RouteViewer3D({
     const hit = findNearestPointOnTrack(selectedAlignTrack, anchorPos.lon, anchorPos.lat);
     if (!hit) return;
     const nextOffset = Math.round(hit.elapsedSec - refTimeSec);
-    setTrackOffsets((prev) => ({ ...prev, [selectedAlignTrack.key]: nextOffset }));
+    const base = hasOwnKey(baseOffsets, selectedAlignTrack.key) ? baseOffsets[selectedAlignTrack.key] : 0;
+    setManualOffsets((prev) => ({ ...prev, [selectedAlignTrack.key]: nextOffset - base }));
     if (selectedAlignTrack.key === primaryTrackKey) {
       setHoverIdx(hit.idx);
     }
