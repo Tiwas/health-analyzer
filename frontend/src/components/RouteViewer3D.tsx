@@ -533,7 +533,7 @@ export function RouteViewer3D({
         if (pts.length > 0) {
           const timeline = buildElapsedTimeline(pts);
           const item: ComparableTrack = {
-            key: `ref-act-${refAct.id}`,
+            key: `act-${refAct.id}-trk-${refTrk.id}`,
             label: refAct.tracks.length > 1 ? `${refAct.name} · ${refTrk.track_name}` : `${refAct.name}`,
             color: '#facc15',
             role: 'reference',
@@ -583,7 +583,7 @@ export function RouteViewer3D({
       if (!ovAct) continue;
       for (const trk of ovAct.tracks) {
         if (ovId === refExternalActId && trk.id === refExternalTrkId) continue;
-        const key = `ov-act-${ovAct.id}-trk-${trk.id}`;
+        const key = `act-${ovAct.id}-trk-${trk.id}`;
         if (hiddenOverlayKeys[key]) continue;
         const pts = (useSnapped && trk.snapped_points ? trk.snapped_points : trk.points).filter(
           (p) => Number.isFinite(p.lon) && Number.isFinite(p.lat),
