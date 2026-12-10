@@ -30,16 +30,39 @@ def load_privacy_settings(conn: Any | None = None) -> dict[str, Any]:
         with get_conn() as c:
             return load_privacy_settings(c)
     row = conn.execute("SELECT value FROM app_settings WHERE key = 'privacy_settings'").fetchone()
-    raw: dict[str, Any] = {}
-    if row:
-        try:
-            parsed = json.loads(row["value"])
-            if isinstance(parsed, dict):
-                raw = parsed
-            else:
-                logger.warning("Stored privacy_settings is not a JSON object; using safe defaults.")
-        except Exception as exc:
-            logger.warning("Could not parse stored privacy_settings (%s); using safe defaults.", type(exc).__name__)
+    if row is None:
+        return {
+            "enabled": False,
+            "home_lat": None,
+            "home_lon": None,
+            "radius_m": DEFAULT_PRIVACY_RADIUS_M,
+        }
+    try:
+        parsed = json.loads(row["value"])
+    except Exception as exc:
+        logger.warning(
+            "Could not parse stored privacy_settings (%s); failing closed with default %.1f m start/end masking.",
+            type(exc).__name__,
+            DEFAULT_PRIVACY_RADIUS_M,
+        )
+        return {
+            "enabled": True,
+            "home_lat": None,
+            "home_lon": None,
+            "radius_m": DEFAULT_PRIVACY_RADIUS_M,
+        }
+    if not isinstance(parsed, dict):
+        logger.warning(
+            "Stored privacy_settings is not a JSON object; failing closed with default %.1f m start/end masking.",
+            DEFAULT_PRIVACY_RADIUS_M,
+        )
+        return {
+            "enabled": True,
+            "home_lat": None,
+            "home_lon": None,
+            "radius_m": DEFAULT_PRIVACY_RADIUS_M,
+        }
+    raw = parsed
 
     enabled = bool(raw.get("enabled", False))
 

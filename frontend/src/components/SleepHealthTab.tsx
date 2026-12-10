@@ -10,7 +10,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { LOCALES, useI18n } from '../i18n';
+import { hasOwnKey, LOCALES, useI18n } from '../i18n';
 import type { CorrelationRow, DailyHealth, SleepRecord } from '../types/garmin';
 import { formatDateShort, formatHours } from '../utils/format';
 
@@ -40,7 +40,7 @@ const STAGE_CODE_MAP: Record<string, SleepStageKey> = {
 function resolveStageKey(raw: string): SleepStageKey | null {
   const key = raw.trim().toLowerCase();
   if (!key) return null;
-  if (key in STAGE_CODE_MAP) return STAGE_CODE_MAP[key];
+  if (hasOwnKey(STAGE_CODE_MAP, key)) return STAGE_CODE_MAP[key];
   if (key.includes('deep')) return 'deep';
   if (key.includes('light')) return 'light';
   if (key.includes('rem')) return 'rem';

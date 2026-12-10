@@ -92,7 +92,8 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
 
   const renderHelpBox = (guideKey: string, redirectUri?: string) => {
     if (!openHelp[guideKey]) return null;
-    const guide = (t.settings.guides as Record<string, { url: string; steps: string[] }>)[guideKey];
+    const guidesMap = t.settings.guides as Record<string, { url: string; steps: string[] }>;
+    const guide = hasOwnKey(guidesMap, guideKey) ? guidesMap[guideKey] : undefined;
     if (!guide) return null;
     return (
       <div
@@ -811,7 +812,9 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
               }}
             >
               <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 2 }}>
-                {(t.settings.domains as Record<string, string>)[domain] || domain}
+                {hasOwnKey(t.settings.domains, domain)
+                  ? (t.settings.domains as Record<string, string>)[domain]
+                  : domain}
               </div>
               {list.map((src, idx) => {
                 const prov = providers.find((p) => p.provider === src);

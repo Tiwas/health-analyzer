@@ -1,4 +1,4 @@
-import { formatStructuredMessage, LOCALES, type LocaleCode, type StructuredMessage } from '../i18n';
+import { formatStructuredMessage, hasOwnKey, LOCALES, type LocaleCode, type StructuredMessage } from '../i18n';
 import type {
   ActivityDetail,
   ActivitySummary,
@@ -14,7 +14,7 @@ import type {
 
 function resolveActiveLocale(): LocaleCode {
   const lang = typeof document !== 'undefined' ? document.documentElement.lang : 'en';
-  return lang in LOCALES ? (lang as LocaleCode) : 'en';
+  return hasOwnKey(LOCALES, lang) ? (lang as LocaleCode) : 'en';
 }
 
 function formatApiErrorDetail(detail: unknown, status: number): string {
