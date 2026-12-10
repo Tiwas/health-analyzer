@@ -451,6 +451,11 @@ export function RoutePlanner({ status, activities = [], onRefreshAll }: RoutePla
     }
   };
 
+  const coarsenHomeCenter = (lon: number, lat: number): [number, number] => [
+    Math.round(lon * 100) / 100,
+    Math.round(lat * 100) / 100,
+  ];
+
   // Init MapLibre
   useEffect(() => {
     if (!mapContainerRef.current) return;
@@ -458,9 +463,7 @@ export function RoutePlanner({ status, activities = [], onRefreshAll }: RoutePla
     const homeLat = status?.privacy_settings?.home_lat;
     const homeLon = status?.privacy_settings?.home_lon;
     const initCenter: [number, number] =
-      homeLat != null && homeLon != null
-        ? [Math.round(homeLon * 100) / 100, Math.round(homeLat * 100) / 100]
-        : [10.66, 60.0];
+      homeLat != null && homeLon != null ? coarsenHomeCenter(homeLon, homeLat) : [10.66, 60.0];
 
     const map = new maplibregl.Map({
       container: mapContainerRef.current,
@@ -524,7 +527,7 @@ export function RoutePlanner({ status, activities = [], onRefreshAll }: RoutePla
       if (homeLat != null && homeLon != null && canAutoCenter()) {
         initialCenteredRef.current = true;
         map.jumpTo({
-          center: [Math.round(homeLon * 100) / 100, Math.round(homeLat * 100) / 100],
+          center: coarsenHomeCenter(homeLon, homeLat),
           zoom: 12,
         });
         return;

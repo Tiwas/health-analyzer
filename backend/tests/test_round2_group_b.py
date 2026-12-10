@@ -301,25 +301,29 @@ def test_b7_windows_db_acl_called_on_nt(tmp_path: Path):
 
 
 def test_b8_oauth_state_deleted_on_error_and_missing_code(make_app_client):
+    from urllib.parse import parse_qs, urlparse
+
     client, db_mod = make_app_client()
     with client:
         client.post(
             "/api/providers/oura/credentials",
             json={"client_id": "cid", "client_secret": "csec"},
         )
-        # 1) error= callback must clear state and redirect to validated origin
+        # 1) error= callback with matching state must clear state and redirect to validated origin
         r1 = client.get("/api/providers/oura/authorize?frontend_origin=http://localhost:5173")
         assert r1.status_code == 200
-        r_err = client.get("/api/providers/oura/callback?error=access_denied", follow_redirects=False)
+        state1 = parse_qs(urlparse(r1.json()["authorize_url"]).query)["state"][0]
+        r_err = client.get(f"/api/providers/oura/callback?error=access_denied&state={state1}", follow_redirects=False)
         assert r_err.status_code in (302, 307)
         assert "oauth_error=OAUTH_PROVIDER_ERROR" in r_err.headers["location"]
         with db_mod.get_conn() as conn:
             assert conn.execute("SELECT value FROM app_settings WHERE key = 'oauth_state_oura'").fetchone() is None
 
-        # 2) missing code callback must clear state and redirect to validated origin
+        # 2) missing code callback with matching state must clear state and redirect to validated origin
         r2 = client.get("/api/providers/oura/authorize?frontend_origin=http://localhost:5173")
         assert r2.status_code == 200
-        r_nocode = client.get("/api/providers/oura/callback?state=anything", follow_redirects=False)
+        state2 = parse_qs(urlparse(r2.json()["authorize_url"]).query)["state"][0]
+        r_nocode = client.get(f"/api/providers/oura/callback?state={state2}", follow_redirects=False)
         assert r_nocode.status_code in (302, 307)
         assert "oauth_error=OAUTH_MISSING_CODE" in r_nocode.headers["location"]
         with db_mod.get_conn() as conn:

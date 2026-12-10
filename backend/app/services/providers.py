@@ -4,6 +4,7 @@ import base64
 import json
 import logging
 import secrets
+import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlencode
@@ -13,11 +14,13 @@ import httpx
 from .. import config
 from ..db import get_conn, replace_own_activity_tracks, upsert_activity
 from ..errors import DomainError, OAuthCallbackError, structured_msg
-from .geo import haversine_m
+from .geo import haversine_m, optional_float
 from .priority import detect_and_resolve_overlaps, normalize_utc_iso
 from .sample_data import auto_switch_personal_notice, ensure_personal_mode_on_write
 
 logger = logging.getLogger(__name__)
+
+OAUTH_STATE_TTL_S = 600
 
 OAUTH_PROVIDERS: dict[str, dict[str, Any]] = {
     "oura": {
@@ -180,8 +183,15 @@ def disconnect_provider(provider: str) -> None:
         conn.execute("DELETE FROM provider_tokens WHERE provider = ?", (provider,))
 
 
+def _is_oauth_state_expired(st_data: dict[str, Any]) -> bool:
+    created_at = st_data.get("created_at")
+    if not isinstance(created_at, (int, float)):
+        return True
+    return (time.time() - float(created_at)) > OAUTH_STATE_TTL_S
+
+
 def _pop_oauth_state(provider: str) -> dict[str, Any] | None:
-    """Atomically read and delete the stored OAuth state JSON for provider."""
+    """Atomically read and delete the stored OAuth state JSON for provider; returns None if missing or expired."""
     with get_conn() as conn:
         st_row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (f"oauth_state_{provider}",)).fetchone()
         conn.execute("DELETE FROM app_settings WHERE key = ?", (f"oauth_state_{provider}",))
@@ -189,17 +199,35 @@ def _pop_oauth_state(provider: str) -> dict[str, Any] | None:
         return None
     try:
         parsed = json.loads(st_row["value"])
-        return parsed if isinstance(parsed, dict) else None
+        if not isinstance(parsed, dict):
+            return None
+        if _is_oauth_state_expired(parsed):
+            return None
+        return parsed
     except Exception:
         return None
 
 
-def pop_oauth_state_frontend(provider: str) -> str:
-    """Read and delete the stored OAuth state for provider, returning its saved frontend_origin."""
-    st_data = _pop_oauth_state(provider)
-    if not st_data:
-        return ""
-    return (st_data.get("frontend") or "").strip().rstrip("/")
+def pop_oauth_state_frontend(provider: str, state: str | None) -> str | None:
+    """Validate state against the stored OAuth state for provider; delete and return frontend_origin only on match."""
+    key = f"oauth_state_{provider}"
+    with get_conn() as conn:
+        st_row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
+        if not st_row:
+            return None
+        try:
+            parsed = json.loads(st_row["value"])
+        except Exception:
+            conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
+            return None
+        if not isinstance(parsed, dict) or _is_oauth_state_expired(parsed):
+            conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
+            return None
+        expected_state = parsed.get("state")
+        if not expected_state or not state or not secrets.compare_digest(state, expected_state):
+            return None
+        conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
+        return (parsed.get("frontend") or "").strip().rstrip("/")
 
 
 def build_authorize_url(provider: str, redirect_uri: str, frontend_origin: str = "") -> str:
@@ -221,7 +249,17 @@ def build_authorize_url(provider: str, redirect_uri: str, frontend_origin: str =
     with get_conn() as conn:
         conn.execute(
             "INSERT INTO app_settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (f"oauth_state_{provider}", json.dumps({"state": state, "redirect_uri": redirect_uri, "frontend": normalized_origin})),
+            (
+                f"oauth_state_{provider}",
+                json.dumps(
+                    {
+                        "state": state,
+                        "redirect_uri": redirect_uri,
+                        "frontend": normalized_origin,
+                        "created_at": time.time(),
+                    }
+                ),
+            ),
         )
 
     params = {
@@ -373,7 +411,6 @@ async def _ensure_valid_access_token(provider: str, client: httpx.AsyncClient) -
                 f"{meta['label']} token refresh failed.",
                 status_code=502,
                 provider=meta["label"],
-                status=status_val if status_val is not None else "",
             )
         payload = payload.get("body") or {}
 
@@ -386,7 +423,6 @@ async def _ensure_valid_access_token(provider: str, client: httpx.AsyncClient) -
             f"Could not refresh token for {meta['label']}.",
             status_code=502,
             provider=meta["label"],
-            status="",
         )
 
     exp_dt = _resolve_token_expiry(payload, provider)
@@ -485,12 +521,13 @@ async def _sync_oura(client: httpx.AsyncClient, token: str, start_s: str, end_s:
             r.raise_for_status()
             return r.json().get("data") or []
         except Exception as exc:
+            logger.warning("Oura %s failed (%s): %s", ep, type(exc).__name__, str(exc)[:250])
             summary["errors"].append(
                 structured_msg(
                     "OURA_ENDPOINT_ERROR",
-                    f"Oura {ep}: {exc}",
+                    f"Oura {ep} failed.",
                     endpoint=ep,
-                    reason=str(exc),
+                    reason=type(exc).__name__,
                 )
             )
             return []
@@ -698,9 +735,8 @@ async def _sync_withings(client: httpx.AsyncClient, token: str, start_d: date, e
         logger.warning("Withings API error (status=%s): %s", status_val, str(payload)[:250])
         raise DomainError(
             "WITHINGS_API_ERROR",
-            f"Withings API error (status {status_val}).",
+            "Withings API error.",
             status_code=502,
-            status=status_val if status_val is not None else "",
         )
 
     by_day: dict[str, dict[str, Any]] = {}
@@ -837,18 +873,15 @@ async def _sync_strava(client: httpx.AsyncClient, token: str, start_d: date) -> 
                         )
                     )
             except Exception as exc:
-                logger.warning("Strava streams skipped for %s: %s", sid, exc)
+                logger.warning("Strava streams skipped for %s (%s): %s", sid, type(exc).__name__, str(exc)[:250])
                 warnings.append(
                     structured_msg(
                         "STRAVA_STREAMS_SKIPPED",
-                        f"Strava streams skipped for {sid}: {exc}",
+                        f"Strava streams skipped for {sid}.",
                         activity_id=str(sid),
-                        reason=str(exc),
+                        reason=type(exc).__name__,
                     )
                 )
-
-        def _opt_f(val: Any) -> float | None:
-            return float(val) if val is not None else None
 
         with get_conn() as conn:
             act_id = upsert_activity(
@@ -861,14 +894,14 @@ async def _sync_strava(client: httpx.AsyncClient, token: str, start_d: date) -> 
                 activity_type=str(item.get("sport_type") or item.get("type") or "other").lower(),
                 start_time=start_time_utc,
                 start_time_estimated=start_estimated,
-                duration_sec=_opt_f(item.get("elapsed_time")),
-                moving_duration_sec=_opt_f(
+                duration_sec=optional_float(item.get("elapsed_time")),
+                moving_duration_sec=optional_float(
                     item.get("moving_time") if item.get("moving_time") is not None else item.get("elapsed_time")
                 ),
-                distance_m=_opt_f(item.get("distance")),
-                elevation_gain_m=_opt_f(item.get("total_elevation_gain")),
-                avg_speed_mps=_opt_f(item.get("average_speed")),
-                max_speed_mps=_opt_f(item.get("max_speed")),
+                distance_m=optional_float(item.get("distance")),
+                elevation_gain_m=optional_float(item.get("total_elevation_gain")),
+                avg_speed_mps=optional_float(item.get("average_speed")),
+                max_speed_mps=optional_float(item.get("max_speed")),
                 avg_hr=int(round(item["average_heartrate"])) if item.get("average_heartrate") else None,
                 max_hr=int(round(item["max_heartrate"])) if item.get("max_heartrate") else None,
                 calories=int(round(item["calories"])) if item.get("calories") else None,
@@ -919,11 +952,12 @@ async def _fetch_intervals_streams(
             )
         raw = sr.json() or []
     except Exception as exc:
+        logger.warning("Intervals streams skipped for %s (%s): %s", activity_id, type(exc).__name__, str(exc)[:250])
         return [], structured_msg(
             "INTERVALS_STREAMS_SKIPPED",
-            f"Intervals streams skipped for {activity_id}: {exc}",
+            f"Intervals streams skipped for {activity_id}.",
             activity_id=str(activity_id),
-            reason=str(exc),
+            reason=type(exc).__name__,
         )
 
     if isinstance(raw, list):
@@ -1083,9 +1117,6 @@ async def _sync_intervals(client: httpx.AsyncClient, api_key: str, start_s: str,
                     ),
                 )
 
-        def _opt_fi(val: Any) -> float | None:
-            return float(val) if val is not None else None
-
         for a, start_utc, start_estimated, pts in act_records:
             ext_id = f"intervals_{a.get('id')}"
             act_id = upsert_activity(
@@ -1098,14 +1129,14 @@ async def _sync_intervals(client: httpx.AsyncClient, api_key: str, start_s: str,
                 activity_type=str(a.get("type") or "other").lower(),
                 start_time=start_utc,
                 start_time_estimated=start_estimated,
-                duration_sec=_opt_fi(
+                duration_sec=optional_float(
                     a.get("elapsed_time") if a.get("elapsed_time") is not None else a.get("moving_time")
                 ),
-                moving_duration_sec=_opt_fi(a.get("moving_time")),
-                distance_m=_opt_fi(a.get("distance")),
-                elevation_gain_m=_opt_fi(a.get("total_elevation_gain")),
-                avg_speed_mps=_opt_fi(a.get("average_speed")),
-                max_speed_mps=_opt_fi(a.get("max_speed")),
+                moving_duration_sec=optional_float(a.get("moving_time")),
+                distance_m=optional_float(a.get("distance")),
+                elevation_gain_m=optional_float(a.get("total_elevation_gain")),
+                avg_speed_mps=optional_float(a.get("average_speed")),
+                max_speed_mps=optional_float(a.get("max_speed")),
                 avg_hr=a.get("average_heartrate"),
                 max_hr=a.get("max_heartrate"),
                 calories=a.get("calories"),

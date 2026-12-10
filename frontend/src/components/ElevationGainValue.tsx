@@ -1,19 +1,23 @@
+import type { CSSProperties } from 'react';
 import { useI18n } from '../i18n';
+
+type ElevationGainVariant = 'table' | 'kpi';
+
+const RAW_TAG_STYLE: Record<ElevationGainVariant, CSSProperties> = {
+  table: { fontSize: 10.5, color: 'var(--muted)', marginLeft: 4 },
+  kpi: { fontSize: 11.5, color: 'var(--muted)', fontWeight: 400, marginLeft: 5 },
+};
 
 interface ElevationGainValueProps {
   correctedGainM: number | null | undefined;
   rawGainM: number | null | undefined;
-  rawTagFontSize?: number;
-  rawTagMarginLeft?: number;
-  rawTagFontWeight?: number;
+  variant?: ElevationGainVariant;
 }
 
 export function ElevationGainValue({
   correctedGainM,
   rawGainM,
-  rawTagFontSize = 10.5,
-  rawTagMarginLeft = 4,
-  rawTagFontWeight,
+  variant = 'table',
 }: ElevationGainValueProps) {
   const { t } = useI18n();
   if (correctedGainM != null) {
@@ -27,16 +31,7 @@ export function ElevationGainValue({
     return (
       <>
         +{Math.round(rawGainM)} {t.common.meterUnit}
-        <span
-          style={{
-            fontSize: rawTagFontSize,
-            color: 'var(--muted)',
-            marginLeft: rawTagMarginLeft,
-            ...(rawTagFontWeight != null ? { fontWeight: rawTagFontWeight } : {}),
-          }}
-        >
-          ({t.route3d.rawPrefix})
-        </span>
+        <span style={RAW_TAG_STYLE[variant]}>({t.route3d.rawPrefix})</span>
       </>
     );
   }

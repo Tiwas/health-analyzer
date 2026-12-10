@@ -17,11 +17,12 @@ import gpxpy
 
 from .. import config
 from ..errors import DomainError
-from .geo import haversine_m, compute_elevation_stats, smooth_speeds
+from .geo import haversine_m, compute_elevation_stats, optional_float, smooth_speeds
 
 logger = logging.getLogger(__name__)
 
 MAX_XML_DEPTH = 64
+MAX_KMZ_KML_FILES = 50
 
 
 def _check_xml_size(raw: bytes) -> None:
@@ -151,8 +152,7 @@ def _build_activity_summary(
         resolved_start = str(start_time)
 
     def _pick_float(explicit: float | None, stat_key: str) -> float | None:
-        val = explicit if explicit is not None else st.get(stat_key)
-        return float(val) if val is not None else None
+        return optional_float(explicit if explicit is not None else st.get(stat_key))
 
     return {
         "name": name,
@@ -887,6 +887,14 @@ def parse_kmz_bytes(raw: bytes, filename: str = "upload.kmz") -> dict[str, Any]:
                 f"No KML file found inside {filename}.",
                 status_code=400,
                 filename=filename,
+            )
+
+        if len(kml_names) > MAX_KMZ_KML_FILES:
+            raise DomainError(
+                "KMZ_TOO_MANY_FILES",
+                f"KMZ archive contains too many KML files (max {MAX_KMZ_KML_FILES}).",
+                status_code=400,
+                max_files=MAX_KMZ_KML_FILES,
             )
 
         declared_total = sum(zf.getinfo(n).file_size for n in kml_names)

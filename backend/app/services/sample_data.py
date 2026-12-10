@@ -143,11 +143,11 @@ def auto_switch_personal_notice() -> dict[str, Any]:
     )
 
 
-def _write_data_mode(conn: Any, mode: str) -> None:
+def _set_app_setting(conn: Any, key: str, value: str) -> None:
     conn.execute(
-        "INSERT INTO app_settings(key, value) VALUES ('data_mode', ?) "
+        "INSERT INTO app_settings(key, value) VALUES (?, ?) "
         "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        (mode,),
+        (key, value),
     )
 
 
@@ -158,7 +158,7 @@ def ensure_personal_mode_on_write(conn: Any) -> bool:
         return False
     if get_data_mode(conn) != "demo":
         return False
-    _write_data_mode(conn, "personal")
+    _set_app_setting(conn, "data_mode", "personal")
     return True
 
 
@@ -174,11 +174,8 @@ def set_data_mode(mode: str) -> dict[str, Any]:
     if mode == "demo" and not has_demo_data():
         seed_demo_data_if_empty(force=True)
     with get_conn() as conn:
-        _write_data_mode(conn, mode)
-        conn.execute(
-            "INSERT INTO app_settings(key, value) VALUES ('data_mode_user_set', '1') "
-            "ON CONFLICT(key) DO UPDATE SET value = '1'"
-        )
+        _set_app_setting(conn, "data_mode", mode)
+        _set_app_setting(conn, "data_mode_user_set", "1")
         return {"data_mode": get_data_mode(conn), "has_demo_data": has_demo_data(conn)}
 
 
@@ -189,11 +186,8 @@ def clear_demo_data() -> dict[str, int]:
         c_health = conn.execute("DELETE FROM daily_health WHERE source = 'demo'").rowcount
         c_sleep = conn.execute("DELETE FROM sleep_records WHERE source = 'demo'").rowcount
         c_routes = conn.execute("DELETE FROM planned_routes WHERE is_demo = 1").rowcount
-        conn.execute(
-            "INSERT INTO app_settings(key, value) VALUES ('demo_dismissed', '1') "
-            "ON CONFLICT(key) DO UPDATE SET value = '1'"
-        )
-        _write_data_mode(conn, "personal")
+        _set_app_setting(conn, "demo_dismissed", "1")
+        _set_app_setting(conn, "data_mode", "personal")
     return {
         "activities_removed": c_act,
         "health_removed": c_health,
@@ -221,7 +215,7 @@ def seed_demo_data_if_empty(force: bool = False) -> bool:
             conn.execute("DELETE FROM planned_routes WHERE is_demo = 1")
             conn.execute("DELETE FROM app_settings WHERE key = 'demo_dismissed'")
 
-        _write_data_mode(conn, "demo")
+        _set_app_setting(conn, "data_mode", "demo")
 
         today = date.today()
         # 1. 30 days of realistic health & sleep metrics

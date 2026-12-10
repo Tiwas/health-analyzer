@@ -88,7 +88,13 @@ def get_authorize_url(
     except DomainError as exc:
         raise api_error(exc.status_code, exc.code, exc.message, **exc.params) from exc
     except Exception as exc:
-        raise api_error(400, "OAUTH_AUTHORIZE_FAILED", str(exc), reason=str(exc)) from exc
+        logger.warning("OAuth authorize failed for %s (%s): %s", provider, type(exc).__name__, str(exc)[:250])
+        raise api_error(
+            400,
+            "OAUTH_AUTHORIZE_FAILED",
+            "Could not start authorization.",
+            reason=type(exc).__name__,
+        ) from exc
     return {"authorize_url": url, "redirect_uri": redirect_uri}
 
 
@@ -112,20 +118,24 @@ async def oauth_callback(
     if provider not in OAUTH_PROVIDERS:
         return HTMLResponse(f"<h3>Unknown provider: {safe_provider}.</h3>", status_code=400)
     if error:
-        saved_origin = pop_oauth_state_frontend(provider)
+        saved_origin = pop_oauth_state_frontend(provider, state)
+        if saved_origin is None:
+            return HTMLResponse(f"<h3>Could not complete sign-in for {safe_provider}.</h3>", status_code=400)
         return _oauth_error_response(
             saved_origin,
             provider,
             "OAUTH_PROVIDER_ERROR",
-            f"OAuth error for {provider}: {error}",
+            f"Could not complete sign-in for {provider}.",
         )
     if not code:
-        saved_origin = pop_oauth_state_frontend(provider)
+        saved_origin = pop_oauth_state_frontend(provider, state)
+        if saved_origin is None:
+            return HTMLResponse(f"<h3>Could not complete sign-in for {safe_provider}.</h3>", status_code=400)
         return _oauth_error_response(
             saved_origin,
             provider,
             "OAUTH_MISSING_CODE",
-            f"Missing authorization code from {provider}.",
+            f"Could not complete sign-in for {provider}.",
         )
     try:
         frontend_origin = await exchange_oauth_code(provider, code=code, state=state)
@@ -136,14 +146,11 @@ async def oauth_callback(
             exc.code,
             f"Could not complete sign-in for {provider}.",
         )
-    except DomainError as exc:
-        logger.warning("OAuth callback domain error for %s (%s): %s", provider, exc.code, exc.message)
-        return HTMLResponse(
-            f"<h3>Could not complete sign-in for {safe_provider}.</h3>",
-            status_code=400,
-        )
     except Exception as exc:
-        logger.warning("OAuth callback unexpected error for %s (%s): %s", provider, type(exc).__name__, exc)
+        if isinstance(exc, DomainError):
+            logger.warning("OAuth callback domain error for %s (%s): %s", provider, exc.code, exc.message)
+        else:
+            logger.warning("OAuth callback unexpected error for %s (%s): %s", provider, type(exc).__name__, str(exc)[:250])
         return HTMLResponse(
             f"<h3>Could not complete sign-in for {safe_provider}.</h3>",
             status_code=400,

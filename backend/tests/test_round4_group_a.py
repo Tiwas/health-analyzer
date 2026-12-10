@@ -67,7 +67,7 @@ def test_a2_withings_api_and_refresh_errors_do_not_leak_payload_or_norwegian(mak
         assert r1.status_code == 502
         d1 = r1.json()["detail"]
         assert d1["code"] == "WITHINGS_API_ERROR"
-        assert d1["params"]["status"] == 401
+        assert "status" not in d1.get("params", {})
         d1_json = json.dumps(d1)
         assert "hemmelig-detalj-api" not in d1_json
         assert "API-feil" not in d1_json
@@ -92,7 +92,7 @@ def test_a2_withings_api_and_refresh_errors_do_not_leak_payload_or_norwegian(mak
         assert r2.status_code == 502
         d2 = r2.json()["detail"]
         assert d2["code"] == "OAUTH_TOKEN_REFRESH_FAILED"
-        assert d2["params"]["status"] == 503
+        assert "status" not in d2.get("params", {})
         assert "hemmelig-detalj-refresh" not in json.dumps(d2)
 
         # 3) Unexpected non-DomainError exception only exposes exception class name, not raw text

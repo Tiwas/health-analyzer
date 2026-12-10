@@ -422,9 +422,7 @@ export function TrainingTab({
                   <ElevationGainValue
                     correctedGainM={selectedDetail.corrected_gain_m}
                     rawGainM={selectedDetail.elevation_gain_m}
-                    rawTagFontSize={11.5}
-                    rawTagMarginLeft={5}
-                    rawTagFontWeight={400}
+                    variant="kpi"
                   />
                 </div>
                 <div className="kpi-sub">

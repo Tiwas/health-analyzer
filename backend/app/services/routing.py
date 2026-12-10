@@ -51,11 +51,11 @@ async def snap_gps_track_valhalla(
             resp.raise_for_status()
             data = resp.json()
     except Exception as exc:
-        logger.warning("Valhalla trace_route unavailable: %s", exc)
+        logger.warning("Valhalla trace_route unavailable (%s): %s", type(exc).__name__, str(exc)[:250])
         return points, False, structured_msg(
             "SNAP_UNAVAILABLE",
-            f"Snapping unavailable ({exc}). Showing GPS-filtered track instead.",
-            reason=str(exc),
+            "Snapping unavailable. Showing GPS-filtered track instead.",
+            reason=type(exc).__name__,
         )
 
     legs = (data.get("trip") or {}).get("legs") or []

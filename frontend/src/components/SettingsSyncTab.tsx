@@ -39,7 +39,8 @@ const OAUTH_PENDING_KEY = 'oauth_pending_provider';
 
 export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) {
   const { t, fmt, locale } = useI18n();
-  const sourceLabel = (src: string) => (t.sources as Record<string, string>)[src] || src;
+  const sourceLabel = (src: string) =>
+    Object.hasOwn(t.sources, src) ? (t.sources as Record<string, string>)[src] : src;
   const [apiKey, setApiKey] = useState('');
   const [clearDemoOnSave, setClearDemoOnSave] = useState(true);
   const [daysBack, setDaysBack] = useState(90);
@@ -168,11 +169,18 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
       sessionStorage.removeItem(OAUTH_PENDING_KEY);
     }
     if (oauthError) {
+      const errMap = t.errors as Record<string, string>;
+      const safeCode =
+        oauthError.startsWith('OAUTH_') && Object.hasOwn(errMap, oauthError)
+          ? oauthError
+          : 'OAUTH_PROVIDER_ERROR';
+      const safeProvider =
+        oauthProvider && Object.hasOwn(t.sources, oauthProvider) ? sourceLabel(oauthProvider) : '';
       setError(
         formatStructuredMessage(
           {
-            code: oauthError,
-            params: { provider: oauthProvider ? sourceLabel(oauthProvider) : '' },
+            code: safeCode,
+            params: { provider: safeProvider },
           },
           locale,
         ),
