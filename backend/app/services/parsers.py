@@ -373,24 +373,40 @@ def parse_gpx_bytes(raw: bytes, filename: str = "upload.gpx") -> dict[str, Any]:
 
 
 def _read_zip_entry_bounded(zf: zipfile.ZipFile, name: str, max_bytes: int) -> bytes:
-    max_unzipped_mb = config.settings.max_unzipped_mb
+    max_unzipped_mb = max(1, config.settings.max_unzipped_mb)
     info = zf.getinfo(name)
     if info.file_size > max_bytes:
-        raise ValueError(f"Utpakket innhold overskrider maks størrelse ({max_unzipped_mb} MB).")
+        raise DomainError(
+            "ZIP_TOO_LARGE",
+            f"Extracted archive exceeds maximum allowed size ({max_unzipped_mb} MB).",
+            status_code=400,
+            max_mb=max_unzipped_mb,
+        )
     with zf.open(info, "r") as stream:
         data = stream.read(max_bytes + 1)
     if len(data) > max_bytes:
-        raise ValueError(f"Utpakket innhold overskrider maks størrelse ({max_unzipped_mb} MB).")
+        raise DomainError(
+            "ZIP_TOO_LARGE",
+            f"Extracted archive exceeds maximum allowed size ({max_unzipped_mb} MB).",
+            status_code=400,
+            max_mb=max_unzipped_mb,
+        )
     return data
 
 
-def _unpack_fit_if_zip(raw: bytes, max_unzipped_bytes: int | None = None) -> bytes:
+def _unpack_fit_if_zip(raw: bytes, max_unzipped_bytes: int | None = None, filename: str = "upload.zip") -> bytes:
     if raw[:2] == b"PK":
         limit = max_unzipped_bytes if max_unzipped_bytes is not None else max(1, config.settings.max_unzipped_mb) * 1024 * 1024
         with zipfile.ZipFile(io.BytesIO(raw)) as zf:
             for name in zf.namelist():
                 if name.lower().endswith(".fit"):
                     return _read_zip_entry_bounded(zf, name, limit)
+            raise DomainError(
+                "ZIP_NO_FIT",
+                f"No FIT file found inside {filename}.",
+                status_code=400,
+                filename=filename,
+            )
     return raw
 
 
@@ -830,11 +846,21 @@ def parse_kmz_bytes(raw: bytes, filename: str = "upload.kmz") -> dict[str, Any]:
             key=lambda n: (0 if Path(n).name.lower() == "doc.kml" else 1, n),
         )
         if not kml_names:
-            raise ValueError(f"Fant ingen KML-fil inni {filename}.")
+            raise DomainError(
+                "KMZ_NO_KML",
+                f"No KML file found inside {filename}.",
+                status_code=400,
+                filename=filename,
+            )
 
         declared_total = sum(zf.getinfo(n).file_size for n in kml_names)
         if declared_total > max_total_bytes:
-            raise ValueError(f"Utpakket innhold overskrider maks størrelse ({max_unzipped_mb} MB).")
+            raise DomainError(
+                "ZIP_TOO_LARGE",
+                f"Extracted archive exceeds maximum allowed size ({max_unzipped_mb} MB).",
+                status_code=400,
+                max_mb=max_unzipped_mb,
+            )
 
         all_tracks: list[dict[str, Any]] = []
         all_orphan_waypoints: list[dict[str, Any]] = []
@@ -983,4 +1009,9 @@ def parse_activity_file(raw: bytes, filename: str) -> dict[str, Any]:
         return parse_kmz_bytes(raw, filename)
     if lower.endswith(".tcx"):
         return parse_tcx_bytes(raw, filename)
-    raise ValueError(f"Ikke støttet filformat for {filename}. Bruk .gpx, .fit, .tcx, .kml eller .kmz.")
+    raise DomainError(
+        "UNSUPPORTED_FILE_FORMAT",
+        f"Unsupported file format for {filename}. Use .gpx, .fit, .tcx, .kml, or .kmz.",
+        status_code=400,
+        filename=filename,
+    )

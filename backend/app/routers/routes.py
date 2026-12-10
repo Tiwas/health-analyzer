@@ -11,7 +11,7 @@ from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
 from ..db import get_conn
-from ..errors import DomainError, api_error
+from ..errors import DomainError, api_error, structured_msg
 from ..models import ElevationProfileRequest, PlannedRouteIn, SendToGarminRequest, SnapSegmentRequest
 from ..services.elevation import fetch_elevations_for_coords
 from ..services.garmin_device import (
@@ -203,7 +203,10 @@ async def snap_segment(req: SnapSegmentRequest) -> dict[str, Any]:
 
             stitched: list[list[float]] = []
             any_snapped = False
-            last_msg = "Privacy zone active – segment kept unsnapped."
+            last_msg: dict[str, Any] | str = structured_msg(
+                "SEGMENT_PRIVACY_UNSNAPPED",
+                "Privacy zone active – segment kept unsnapped.",
+            )
             for inside, chunk in runs:
                 if inside or len(chunk) < 2:
                     stitched.extend(chunk)

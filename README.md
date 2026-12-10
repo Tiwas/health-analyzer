@@ -107,6 +107,41 @@ Both ports (`8000` and `5173`) are published on `127.0.0.1` only. The API has no
 - **API Docs (`ENABLE_API_DOCS`):** Interactive Swagger UI (`/docs`, `/redoc`, `/openapi.json`) is disabled by default so no external CDN assets are loaded. Set `ENABLE_API_DOCS=true` in `.env` to opt in during local API development.
 - **Privacy Zone:** When enabled under **Settings**, points, waypoints, and location/polyline metadata inside `raw_metadata` are masked by default on activity detail and segment-stats responses, and in-zone coordinates are excluded from external elevation/map-matching API calls (Kartverket, OpenTopoData, Valhalla) across both activity corrections and the route planner.
 
+### Environment Variables (`.env`)
+
+All configuration options in [`.env.example`](.env.example):
+
+| Variable | Default | Description |
+|---|---|---|
+| `APP_NAME` | `Health Analyzer` | Application display name used by backend and Vite HTML title |
+| `GARMIN_PERSONAL_API_KEY` | *(empty)* | Garmin Connect Personal API token (can also be configured in the UI) |
+| `GARMIN_API_BASE_URL` | `https://personal.connectapi.garmin.com` | Base URL for Garmin Personal API |
+| `OURA_CLIENT_ID` / `OURA_CLIENT_SECRET` | *(empty)* | Optional Oura OAuth 2.0 credentials |
+| `WITHINGS_CLIENT_ID` / `WITHINGS_CLIENT_SECRET` | *(empty)* | Optional Withings OAuth 2.0 credentials |
+| `STRAVA_CLIENT_ID` / `STRAVA_CLIENT_SECRET` | *(empty)* | Optional Strava OAuth 2.0 credentials |
+| `INTERVALS_API_KEY` | *(empty)* | Optional Intervals.icu personal API key |
+| `DATABASE_URL` | `sqlite:///./data/garmin_dashboard.db` | Local SQLite database path |
+| `ALPHA_IMPORT_DIR` | `./data/alpha_imports` | Folder scanned for `.FIT`/`.GPX`/`.TCX`/`.KML`/`.KMZ` imports |
+| `ALPHA_DOG_NAMES` | *(empty)* | Comma-separated dog names automatically tagged as dog tracks |
+| `GARMIN_DEVICE_PATH` | *(empty)* | Optional override path to a mounted Garmin USB device (`GARMIN/` or `GARMIN/NewFiles/`) |
+| `VALHALLA_BASE_URL` | `https://valhalla1.openstreetmap.de` | Valhalla routing/map-matching endpoint for trail, bicycle, and road snapping |
+| `KARTVERKET_ELEVATION_URL` | `https://ws.geonorge.no/hoydedata/v1/punkt` | Kartverket Høydedata endpoint used automatically inside Norway |
+| `OPENTOPODATA_URL` | `https://api.opentopodata.org/v1/eudem25m,srtm30m` | Global elevation fallback endpoint outside Norway |
+| `SEED_DEMO_DATA` | `true` | Seed anonymized demo data on startup when the database is empty |
+| `BACKEND_HOST` | `127.0.0.1` | Host interface bound by the FastAPI server |
+| `BACKEND_PORT` | `8000` | Default backend port (auto-increments if busy when launched via `app.run`) |
+| `DEV_RELOAD` | `false` | Enable Uvicorn auto-reload during local backend development |
+| `FRONTEND_URL` | `http://localhost:5173` | Primary frontend URL displayed on backend root page |
+| `VITE_PORT` | `5173` | Preferred Vite dev server port (auto-increments if busy) |
+| `VITE_API_PROXY` | *(auto)* | Explicit backend URL for Vite `/api` proxy (otherwise read from `data/.backend_port`) |
+| `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Explicit comma-separated allowed browser origins |
+| `ALLOWED_HOSTS` | `localhost,127.0.0.1` | Allowed `Host` headers enforced by `TrustedHostMiddleware` |
+| `MAX_UPLOAD_MB` | `50` | Maximum uploaded file size in MB |
+| `MAX_UNZIPPED_MB` | `150` | Maximum total extracted size for `.KMZ` / zipped `.FIT` archives in MB |
+| `MAX_XML_MB` | `50` | Maximum XML document size (`.GPX`, `.KML`, `.TCX`) in MB |
+| `MAX_XML_ELEMENTS` | `2000000` | Maximum number of XML elements parsed per file |
+| `ENABLE_API_DOCS` | `false` | Set `true` to enable `/docs`, `/redoc`, and `/openapi.json` |
+
 ---
 
 ## Running Tests & Build

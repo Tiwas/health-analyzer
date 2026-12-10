@@ -84,14 +84,17 @@ export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabPr
             </div>
             <div className="kpi-sub">
               {t.sleep.light}: {formatHours(activeSleep.light_sec, locale)} · {t.sleep.awake}:{' '}
-              {Math.round(activeSleep.awake_sec / 60)} min
+              {Math.round(activeSleep.awake_sec / 60)} {t.common.minUnit}
             </div>
           </div>
           <div className="kpi-card">
             <div className="kpi-label">{t.sleep.overnightHrvHr}</div>
-            <div className="kpi-value">{activeSleep.avg_hrv ?? activeHealth?.hrv_ms ?? '–'} ms</div>
+            <div className="kpi-value">
+              {activeSleep.avg_hrv ?? activeHealth?.hrv_ms ?? '–'} {t.common.msUnit}
+            </div>
             <div className="kpi-sub">
-              {t.sleep.avgHr}: {activeSleep.avg_hr ?? '–'} bpm · SpO2: {activeSleep.avg_spo2 ?? '–'}%
+              {t.sleep.avgHr}: {activeSleep.avg_hr ?? '–'} {t.common.bpmUnit} · {t.common.spo2Label}:{' '}
+              {activeSleep.avg_spo2 ?? '–'}%
             </div>
           </div>
           <div className="kpi-card">
@@ -141,7 +144,7 @@ export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabPr
                   contentStyle={{ background: '#111921', border: '1px solid #233140', borderRadius: 10 }}
                 />
                 <Bar yAxisId="right" dataKey="treningKm" name={t.sleep.trainingKm} fill="rgba(34,197,94,0.35)" />
-                <Line yAxisId="left" type="monotone" dataKey="hrv" name="HRV (ms)" stroke="#38bdf8" strokeWidth={2} />
+                <Line yAxisId="left" type="monotone" dataKey="hrv" name={t.common.hrvMsLabel} stroke="#38bdf8" strokeWidth={2} />
                 <Line yAxisId="left" type="monotone" dataKey="rhr" name={t.overview.restingHr} stroke="#ef4444" strokeWidth={2} />
               </ComposedChart>
             </ResponsiveContainer>
@@ -175,7 +178,7 @@ export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabPr
                   const sl = sleep.find((x) => x.date === row.date);
                   const tempStr =
                     row.temp_deviation_c != null
-                      ? ` (${row.temp_deviation_c >= 0 ? '+' : ''}${row.temp_deviation_c}°C)`
+                      ? ` (${row.temp_deviation_c >= 0 ? '+' : ''}${row.temp_deviation_c}${t.common.celsiusUnit})`
                       : '';
                   return (
                     <tr
@@ -187,8 +190,12 @@ export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabPr
                       <td className="mono">
                         {row.steps != null ? row.steps.toLocaleString(LOCALES[locale].intlLocale) : '–'}
                       </td>
-                      <td className="mono">{row.resting_hr ?? '–'} bpm</td>
-                      <td className="mono">{row.hrv_ms ?? '–'} ms</td>
+                      <td className="mono">
+                        {row.resting_hr != null ? `${row.resting_hr} ${t.common.bpmUnit}` : '–'}
+                      </td>
+                      <td className="mono">
+                        {row.hrv_ms != null ? `${row.hrv_ms} ${t.common.msUnit}` : '–'}
+                      </td>
                       <td className="mono">
                         {row.readiness_score ?? '–'}
                         {tempStr}
@@ -197,7 +204,7 @@ export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabPr
                         {row.body_battery_high ?? '–'} / {row.body_battery_low ?? '–'}
                       </td>
                       <td className="mono">
-                        {row.weight_kg ? `${row.weight_kg} kg` : '–'}
+                        {row.weight_kg ? `${row.weight_kg} ${t.common.kgUnit}` : '–'}
                         {row.body_fat_pct != null ? ` (${row.body_fat_pct}%)` : ''}
                       </td>
                       <td className="mono">

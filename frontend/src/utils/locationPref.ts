@@ -1,3 +1,5 @@
+import type { TranslationDict } from '../i18n/locales/en';
+
 const BROWSER_GEO_STORAGE_KEY = 'health_analyzer_allow_browser_geo';
 
 export function getBrowserGeolocationEnabled(): boolean {
@@ -16,6 +18,22 @@ export function setBrowserGeolocationEnabled(enabled: boolean): void {
   }
 }
 
+export function formatGeolocationError(code: string, t: TranslationDict): string {
+  switch (code) {
+    case 'GEOLOCATION_UNSUPPORTED':
+      return t.common.geolocationUnsupported;
+    case 'PERMISSION_DENIED':
+      return t.common.geolocationPermissionDenied;
+    case 'POSITION_UNAVAILABLE':
+      return t.common.geolocationUnavailable;
+    case 'TIMEOUT':
+      return t.common.geolocationTimeout;
+    case 'GEOLOCATION_FAILED':
+    default:
+      return t.common.geolocationFailed;
+  }
+}
+
 export function getBrowserPosition(timeoutMs = 7000): Promise<{ lat: number; lon: number }> {
   return new Promise((resolve, reject) => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
@@ -30,7 +48,12 @@ export function getBrowserPosition(timeoutMs = 7000): Promise<{ lat: number; lon
         });
       },
       (err) => {
-        reject(new Error(err.message || 'GEOLOCATION_FAILED'));
+        const codeMap: Record<number, string> = {
+          1: 'PERMISSION_DENIED',
+          2: 'POSITION_UNAVAILABLE',
+          3: 'TIMEOUT',
+        };
+        reject(new Error(codeMap[err.code] || 'GEOLOCATION_FAILED'));
       },
       {
         enableHighAccuracy: false,

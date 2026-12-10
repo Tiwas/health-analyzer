@@ -12,6 +12,7 @@ import httpx
 
 from .. import config
 from ..db import get_conn, replace_own_activity_tracks, upsert_activity
+from ..errors import DomainError, structured_msg
 from .geo import haversine_m
 from .priority import detect_and_resolve_overlaps, normalize_utc_iso
 
@@ -64,7 +65,7 @@ def _env_credentials(provider: str) -> tuple[str, str, str]:
 def get_provider_record(provider: str) -> dict[str, Any]:
     meta = OAUTH_PROVIDERS.get(provider)
     if not meta:
-        raise ValueError(f"Ukjent leverandør: {provider}")
+        raise DomainError("UNKNOWN_PROVIDER", f"Unknown provider: {provider}.", status_code=404, provider=provider)
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM provider_tokens WHERE provider = ?", (provider,)).fetchone()
     env_cid, env_csec, env_key = _env_credentials(provider)
@@ -145,16 +146,34 @@ def clear_oauth_state(provider: str) -> None:
         conn.execute("DELETE FROM app_settings WHERE key = ?", (f"oauth_state_{provider}",))
 
 
+def pop_oauth_state_frontend(provider: str) -> str:
+    """Read and delete the stored OAuth state for provider, returning its saved frontend_origin."""
+    with get_conn() as conn:
+        st_row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (f"oauth_state_{provider}",)).fetchone()
+        conn.execute("DELETE FROM app_settings WHERE key = ?", (f"oauth_state_{provider}",))
+    if not st_row:
+        return ""
+    try:
+        st_data = json.loads(st_row["value"])
+        return (st_data.get("frontend") or "").strip().rstrip("/")
+    except Exception:
+        return ""
+
+
 def build_authorize_url(provider: str, redirect_uri: str, frontend_origin: str = "") -> str:
     meta = OAUTH_PROVIDERS.get(provider)
     if not meta or meta["auth_type"] != "oauth2":
-        raise ValueError(f"{provider} bruker ikke OAuth 2.0")
+        raise DomainError("OAUTH_NOT_SUPPORTED", f"{provider} does not use OAuth 2.0.", provider=provider)
     normalized_origin = frontend_origin.strip().rstrip("/")
     if normalized_origin and not config.settings.is_allowed_origin(normalized_origin):
-        raise ValueError("Ugyldig frontend_origin.")
+        raise DomainError("INVALID_FRONTEND_ORIGIN", "Disallowed frontend_origin.")
     rec = get_provider_record(provider)
     if not rec["client_id"] or not rec["client_secret"]:
-        raise RuntimeError(f"Mangler Client ID og Client Secret for {meta['label']}.")
+        raise DomainError(
+            "OAUTH_MISSING_CREDENTIALS",
+            f"Missing Client ID and Client Secret for {meta['label']}.",
+            provider=meta["label"],
+        )
 
     state = secrets.token_urlsafe(24)
     with get_conn() as conn:
@@ -178,22 +197,22 @@ def build_authorize_url(provider: str, redirect_uri: str, frontend_origin: str =
 async def exchange_oauth_code(provider: str, code: str, state: str | None) -> str:
     meta = OAUTH_PROVIDERS.get(provider)
     if not meta or meta["auth_type"] != "oauth2":
-        raise ValueError(f"Ugyldig OAuth2-leverandør: {provider}")
+        raise DomainError("OAUTH_NOT_SUPPORTED", f"Invalid OAuth2 provider: {provider}.", provider=provider)
 
     rec = get_provider_record(provider)
     with get_conn() as conn:
         st_row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (f"oauth_state_{provider}",)).fetchone()
         conn.execute("DELETE FROM app_settings WHERE key = ?", (f"oauth_state_{provider}",))
     if not st_row:
-        raise RuntimeError("Mangler eller utløpt OAuth state i sesjonen.")
+        raise DomainError("OAUTH_STATE_MISSING", "Missing or expired OAuth state in session.")
     st_data = json.loads(st_row["value"])
     expected_state = st_data.get("state")
     if not expected_state or not state or not secrets.compare_digest(state, expected_state):
-        raise RuntimeError("Ugyldig OAuth state-parameter.")
+        raise DomainError("OAUTH_STATE_INVALID", "Invalid OAuth state parameter.")
     redirect_uri = st_data.get("redirect_uri", "")
     frontend_origin = (st_data.get("frontend") or "").strip().rstrip("/")
     if frontend_origin and not config.settings.is_allowed_origin(frontend_origin):
-        raise RuntimeError("Ugyldig redirect-mål i OAuth state.")
+        raise DomainError("OAUTH_INVALID_REDIRECT", "Invalid redirect target in OAuth state.")
 
     form: dict[str, str] = {
         "grant_type": "authorization_code",
@@ -643,7 +662,7 @@ async def _sync_strava(client: httpx.AsyncClient, token: str, start_d: date) -> 
             break
         page += 1
     synced = 0
-    warnings: list[str] = []
+    warnings: list[dict[str, Any]] = []
     with get_conn() as conn:
         existing_with_own_tracks = {
             row["external_id"]
@@ -660,7 +679,13 @@ async def _sync_strava(client: httpx.AsyncClient, token: str, start_d: date) -> 
         points: list[dict[str, Any]] = []
         start_time_utc, start_estimated = normalize_utc_iso(item.get("start_date"), label=ext_id)
         if start_estimated:
-            warnings.append(f"Strava {ext_id}: mangler UTC start_date – bruker estimert tid.")
+            warnings.append(
+                structured_msg(
+                    "MISSING_START_TIME",
+                    f"{ext_id}: Missing start time – using estimated timestamp.",
+                    name=ext_id,
+                )
+            )
         need_streams = ext_id not in existing_with_own_tracks
         if need_streams:
             try:
@@ -697,13 +722,25 @@ async def _sync_strava(client: httpx.AsyncClient, token: str, start_d: date) -> 
                             "dist_m": round(cum, 1),
                         })
                 else:
-                    msg = f"Strava streams hoppet over for {sid} (HTTP {sr.status_code})"
-                    logger.warning(msg)
-                    warnings.append(msg)
+                    logger.warning("Strava streams skipped for %s (HTTP %s)", sid, sr.status_code)
+                    warnings.append(
+                        structured_msg(
+                            "STRAVA_STREAMS_SKIPPED",
+                            f"Strava streams skipped for {sid} (HTTP {sr.status_code})",
+                            activity_id=str(sid),
+                            reason=f"HTTP {sr.status_code}",
+                        )
+                    )
             except Exception as exc:
-                msg = f"Strava streams hoppet over for {sid}: {exc}"
-                logger.warning(msg)
-                warnings.append(msg)
+                logger.warning("Strava streams skipped for %s: %s", sid, exc)
+                warnings.append(
+                    structured_msg(
+                        "STRAVA_STREAMS_SKIPPED",
+                        f"Strava streams skipped for {sid}: {exc}",
+                        activity_id=str(sid),
+                        reason=str(exc),
+                    )
+                )
 
         with get_conn() as conn:
             act_id = upsert_activity(
@@ -755,7 +792,7 @@ async def _fetch_intervals_streams(
     headers: dict[str, str],
     activity_id: Any,
     start_utc: str,
-) -> tuple[list[dict[str, Any]], str | None]:
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     """Fetch GPS/HR/power/altitude streams for an Intervals.icu activity."""
     try:
         sr = await client.get(
@@ -764,10 +801,20 @@ async def _fetch_intervals_streams(
             params={"types": "time,latlng,altitude,heartrate,cadence,watts,velocity_smooth"},
         )
         if not sr.is_success:
-            return [], f"Intervals streams hoppet over for {activity_id} (HTTP {sr.status_code})"
+            return [], structured_msg(
+                "INTERVALS_STREAMS_SKIPPED",
+                f"Intervals streams skipped for {activity_id} (HTTP {sr.status_code})",
+                activity_id=str(activity_id),
+                reason=f"HTTP {sr.status_code}",
+            )
         raw = sr.json() or []
     except Exception as exc:
-        return [], f"Intervals streams hoppet over for {activity_id}: {exc}"
+        return [], structured_msg(
+            "INTERVALS_STREAMS_SKIPPED",
+            f"Intervals streams skipped for {activity_id}: {exc}",
+            activity_id=str(activity_id),
+            reason=str(exc),
+        )
 
     if isinstance(raw, list):
         by_type = {str(s.get("type") or s.get("name") or ""): s for s in raw if isinstance(s, dict)}
@@ -848,7 +895,7 @@ async def _sync_intervals(client: httpx.AsyncClient, api_key: str, start_s: str,
     a_resp.raise_for_status()
     acts = a_resp.json() or []
 
-    warnings: list[str] = []
+    warnings: list[dict[str, Any]] = []
     with get_conn() as conn:
         existing_with_own_tracks = {
             row["external_id"]
@@ -864,12 +911,18 @@ async def _sync_intervals(client: httpx.AsyncClient, api_key: str, start_s: str,
         ext_id = f"intervals_{a.get('id')}"
         start_utc, start_estimated = normalize_utc_iso(a.get("start_date"), label=ext_id)
         if start_estimated:
-            warnings.append(f"Intervals {ext_id}: mangler UTC start_date – bruker estimert tid.")
+            warnings.append(
+                structured_msg(
+                    "MISSING_START_TIME",
+                    f"{ext_id}: Missing start time – using estimated timestamp.",
+                    name=ext_id,
+                )
+            )
         pts: list[dict[str, Any]] = []
         if ext_id not in existing_with_own_tracks:
             pts, stream_warn = await _fetch_intervals_streams(client, headers, a.get("id"), start_utc)
             if stream_warn:
-                logger.warning(stream_warn)
+                logger.warning(stream_warn["message"])
                 warnings.append(stream_warn)
         act_records.append((a, start_utc, start_estimated, pts))
 

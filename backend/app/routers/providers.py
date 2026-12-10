@@ -9,14 +9,14 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
 from .. import config
-from ..errors import api_error
+from ..errors import DomainError, api_error
 from ..services.providers import (
     OAUTH_PROVIDERS,
     build_authorize_url,
-    clear_oauth_state,
     disconnect_provider,
     exchange_oauth_code,
     get_provider_status,
+    pop_oauth_state_frontend,
     save_provider_credentials,
     sync_provider,
 )
@@ -80,9 +80,18 @@ def get_authorize_url(
     redirect_uri = _callback_url(request, provider)
     try:
         url = build_authorize_url(provider, redirect_uri=redirect_uri, frontend_origin=frontend_origin)
+    except DomainError as exc:
+        raise api_error(exc.status_code, exc.code, exc.message, **exc.params) from exc
     except Exception as exc:
         raise api_error(400, "OAUTH_AUTHORIZE_FAILED", str(exc), reason=str(exc)) from exc
     return {"authorize_url": url, "redirect_uri": redirect_uri}
+
+
+def _oauth_error_response(origin: str, provider: str, code: str, fallback_text: str):
+    cleaned_origin = (origin or "").strip().rstrip("/")
+    if cleaned_origin and config.settings.is_allowed_origin(cleaned_origin):
+        return RedirectResponse(url=f"{cleaned_origin}/?oauth_error={code}&provider={provider}")
+    return HTMLResponse(f"<h3>{escape(fallback_text)}</h3>", status_code=400)
 
 
 @router.get("/{provider}/callback", include_in_schema=False)
@@ -96,24 +105,39 @@ async def oauth_callback(
     # HTML-escaped before it is reflected into the page (reflected XSS otherwise).
     safe_provider = escape(provider)
     if provider not in OAUTH_PROVIDERS:
-        return HTMLResponse(f"<h3>Ukjent leverandør: {safe_provider}.</h3>", status_code=400)
+        return HTMLResponse(f"<h3>Unknown provider: {safe_provider}.</h3>", status_code=400)
     if error:
-        clear_oauth_state(provider)
-        return HTMLResponse(f"<h3>OAuth-feil for {safe_provider}: {escape(error)}</h3>", status_code=400)
+        saved_origin = pop_oauth_state_frontend(provider)
+        return _oauth_error_response(
+            saved_origin,
+            provider,
+            "OAUTH_PROVIDER_ERROR",
+            f"OAuth error for {provider}: {error}",
+        )
     if not code:
-        clear_oauth_state(provider)
-        return HTMLResponse(f"<h3>Mangler autorisasjonskode fra {safe_provider}.</h3>", status_code=400)
+        saved_origin = pop_oauth_state_frontend(provider)
+        return _oauth_error_response(
+            saved_origin,
+            provider,
+            "OAUTH_MISSING_CODE",
+            f"Missing authorization code from {provider}.",
+        )
     try:
         frontend_origin = await exchange_oauth_code(provider, code=code, state=state)
+    except DomainError as exc:
+        return HTMLResponse(
+            f"<h3>Could not complete sign-in for {safe_provider}: {escape(exc.message)}</h3>",
+            status_code=400,
+        )
     except Exception as exc:
         return HTMLResponse(
-            f"<h3>Kunne ikke fullføre innlogging for {safe_provider}: {escape(str(exc))}</h3>",
+            f"<h3>Could not complete sign-in for {safe_provider}: {escape(str(exc))}</h3>",
             status_code=400,
         )
 
     cleaned_origin = (frontend_origin or "").strip().rstrip("/")
     if cleaned_origin and not config.settings.is_allowed_origin(cleaned_origin):
-        return HTMLResponse("<h3>Ugyldig redirect-mål.</h3>", status_code=400)
+        return HTMLResponse("<h3>Invalid redirect target.</h3>", status_code=400)
     target = f"{cleaned_origin}/?oauth_connected={provider}" if cleaned_origin else f"/?oauth_connected={provider}"
     return RedirectResponse(url=target)
 

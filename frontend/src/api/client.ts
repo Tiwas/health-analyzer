@@ -1,4 +1,4 @@
-import { interpolate, LOCALES, type LocaleCode } from '../i18n';
+import { interpolate, LOCALES, type LocaleCode, type StructuredMessage } from '../i18n';
 import type {
   ActivityDetail,
   ActivitySummary,
@@ -121,7 +121,7 @@ export const api = {
       tracks_count: number;
       device_type: string;
       start_time_estimated?: boolean;
-      warnings?: string[];
+      warnings?: StructuredMessage[];
     }>;
   },
 
@@ -134,7 +134,7 @@ export const api = {
   ) =>
     request<{
       ok: boolean;
-      messages: string[];
+      messages: StructuredMessage[];
       corrected_gain_m: number;
       corrected_loss_m: number;
       is_elevation_corrected?: boolean;
@@ -220,7 +220,7 @@ export const api = {
   },
 
   snapSegment: (points: [number, number][], mode: 'trail' | 'bicycle' | 'road') =>
-    request<{ coordinates: number[][]; distance_m: number; snapped: boolean; message: string }>(
+    request<{ coordinates: number[][]; distance_m: number; snapped: boolean; message: StructuredMessage }>(
       '/api/routes/snap-segment',
       { method: 'POST', body: JSON.stringify({ points, mode }) },
     ),
@@ -253,14 +253,20 @@ export const api = {
       activities_synced: number;
       health_days_synced: number;
       sleep_days_synced: number;
-      errors: string[];
-      warnings?: string[];
+      errors: StructuredMessage[];
+      warnings?: StructuredMessage[];
     }>(
       '/api/settings/sync',
       { method: 'POST', body: JSON.stringify({ days_back, include_fit_files: true }) },
     ),
   scanAlphaFolder: (force = false) =>
-    request<{ folder: string; imported: string[]; skipped: string[]; errors: string[]; warnings?: string[] }>(
+    request<{
+      folder: string;
+      imported: string[];
+      skipped: string[];
+      errors: StructuredMessage[];
+      warnings?: StructuredMessage[];
+    }>(
       force ? '/api/settings/scan-alpha-folder?force=true' : '/api/settings/scan-alpha-folder',
       { method: 'POST' },
     ),

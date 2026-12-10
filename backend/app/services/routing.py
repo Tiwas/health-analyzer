@@ -6,6 +6,7 @@ from typing import Any
 import httpx
 
 from ..config import settings
+from ..errors import structured_msg
 from .geo import decode_polyline, downsample_indices, encode_polyline, haversine_m
 
 logger = logging.getLogger(__name__)
@@ -24,13 +25,13 @@ COSTING_MAP = {
 async def snap_gps_track_valhalla(
     points: list[dict[str, Any]],
     mode: str = "snap_trail",
-) -> tuple[list[dict[str, Any]], bool, str]:
+) -> tuple[list[dict[str, Any]], bool, dict[str, Any]]:
     """
     Map-match an existing GPS track to OSM roads/trails via Valhalla /trace_route.
     Preserves timestamps/HR/speed by nearest-point transfer onto the snapped geometry.
     """
     if len(points) < 2:
-        return points, False, "For få punkter til snapping."
+        return points, False, structured_msg("SNAP_TOO_FEW_POINTS", "Too few points for map-matching.")
 
     costing = COSTING_MAP.get(mode, "pedestrian")
     sample_idx = downsample_indices(len(points), max_points=250)
@@ -50,8 +51,12 @@ async def snap_gps_track_valhalla(
             resp.raise_for_status()
             data = resp.json()
     except Exception as exc:
-        logger.warning("Valhalla trace_route utilgjengelig: %s", exc)
-        return points, False, f"Snapping utilgjengelig ({exc}). Viser GPS-filtrert rute i stedet."
+        logger.warning("Valhalla trace_route unavailable: %s", exc)
+        return points, False, structured_msg(
+            "SNAP_UNAVAILABLE",
+            f"Snapping unavailable ({exc}). Showing GPS-filtered track instead.",
+            reason=str(exc),
+        )
 
     legs = (data.get("trip") or {}).get("legs") or []
     snapped_coords: list[tuple[float, float]] = []
@@ -61,7 +66,7 @@ async def snap_gps_track_valhalla(
             snapped_coords.extend(decode_polyline(shape, precision=6))
 
     if len(snapped_coords) < 2:
-        return points, False, "Fant ingen matchende stier/veier i nærheten."
+        return points, False, structured_msg("SNAP_NO_MATCH", "No matching trails or roads found nearby.")
 
     # Project telemetry (speed, hr, time, raw ele) from nearest original trackpoint
     snapped_points: list[dict[str, Any]] = []
@@ -96,19 +101,33 @@ async def snap_gps_track_valhalla(
             "grade_pct": ref.get("grade_pct"),
         })
 
-    return snapped_points, True, f"Snappet til OSM ({costing}) med {len(snapped_points)} punkter."
+    return (
+        snapped_points,
+        True,
+        structured_msg(
+            "SNAP_SUCCESS",
+            f"Snapped to OSM ({costing}) with {len(snapped_points)} points.",
+            costing=costing,
+            points=len(snapped_points),
+        ),
+    )
 
 
 async def route_segment_valhalla(
     points: list[tuple[float, float]],
     mode: str = "trail",
-) -> tuple[list[list[float]], float, bool, str]:
+) -> tuple[list[list[float]], float, bool, dict[str, Any]]:
     """
     Snap a planned route segment between [(lon, lat), ...] along OSM trails/bikeways/roads.
     Falls back gracefully to straight line if Valhalla is unreachable or off-network.
     """
     if len(points) < 2:
-        return [[lon, lat] for lon, lat in points], 0.0, False, "Need at least 2 points."
+        return (
+            [[lon, lat] for lon, lat in points],
+            0.0,
+            False,
+            structured_msg("SEGMENT_NEED_TWO_POINTS", "Need at least 2 points."),
+        )
 
     costing = COSTING_MAP.get(mode, "pedestrian")
     body = {
@@ -139,7 +158,7 @@ async def route_segment_valhalla(
                 haversine_m(coords[i - 1][1], coords[i - 1][0], coords[i][1], coords[i][0])
                 for i in range(1, len(coords))
             )
-            return coords, round(dist_m, 1), True, f"Snapped to {mode}"
+            return coords, round(dist_m, 1), True, structured_msg("SEGMENT_SNAPPED", f"Snapped to {mode}.", mode=mode)
     except Exception as exc:
         logger.debug("Valhalla /route fallback to straight line: %s", exc)
 
@@ -148,4 +167,9 @@ async def route_segment_valhalla(
         haversine_m(points[i - 1][1], points[i - 1][0], points[i][1], points[i][0])
         for i in range(1, len(points))
     )
-    return [[lon, lat] for lon, lat in points], round(total_d, 1), False, "Freehand fallback (no matching route found or offline)"
+    return (
+        [[lon, lat] for lon, lat in points],
+        round(total_d, 1),
+        False,
+        structured_msg("SEGMENT_FREEHAND_FALLBACK", "Freehand fallback (no matching route found or offline)."),
+    )

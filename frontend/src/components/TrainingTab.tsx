@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpDown, Compass, Dog, GitMerge, Search, Trash2, Upload, Watch } from 'lucide-react';
 import { api } from '../api/client';
-import { useI18n } from '../i18n';
+import { formatStructuredMessage, useI18n } from '../i18n';
 import type { ActivityDetail, ActivitySummary } from '../types/garmin';
 import {
   formatDateTime,
@@ -115,7 +115,9 @@ export function TrainingTab({
     setUploadMsg(null);
     try {
       const res = await api.uploadActivity(files[0]);
-      const warnSuffix = res.warnings?.length ? ` (${res.warnings.join('; ')})` : '';
+      const warnSuffix = res.warnings?.length
+        ? ` (${res.warnings.map((w) => formatStructuredMessage(w, locale)).join('; ')})`
+        : '';
       setUploadMsg(
         fmt(t.training.importSuccess, {
           name: res.name,
@@ -334,11 +336,11 @@ export function TrainingTab({
                     <td className="mono">{formatDistance(act.distance_m, locale)}</td>
                     <td className="mono">{formatDuration(act.duration_sec, locale)}</td>
                     <td className="mono">
-                      +{Math.round(act.corrected_gain_m ?? act.elevation_gain_m)} m
+                      +{Math.round(act.corrected_gain_m ?? act.elevation_gain_m)} {t.common.meterUnit}
                     </td>
                     <td className="mono">
                       {formatSpeedKmh(act.avg_speed_mps, locale)}
-                      <div style={{ fontSize: 11, color: 'var(--muted)' }}>{formatPace(act.avg_speed_mps)}</div>
+                      <div style={{ fontSize: 11, color: 'var(--muted)' }}>{formatPace(act.avg_speed_mps, locale)}</div>
                     </td>
                     <td onClick={(e) => e.stopPropagation()} style={{ whiteSpace: 'nowrap' }}>
                       {act.is_duplicate_hidden && (
@@ -412,28 +414,30 @@ export function TrainingTab({
               <div className="kpi-card" style={{ padding: 11 }}>
                 <div className="kpi-label">{t.training.elevationRawVsCorr}</div>
                 <div className="kpi-value" style={{ fontSize: 18 }}>
-                  +{Math.round(selectedDetail.corrected_gain_m ?? selectedDetail.elevation_gain_m)} m
+                  +{Math.round(selectedDetail.corrected_gain_m ?? selectedDetail.elevation_gain_m)} {t.common.meterUnit}
                 </div>
                 <div className="kpi-sub">
-                  {t.training.rawGps}: +{Math.round(selectedDetail.elevation_gain_m)} m
+                  {t.training.rawGps}: +{Math.round(selectedDetail.elevation_gain_m)} {t.common.meterUnit}
                 </div>
               </div>
               <div className="kpi-card" style={{ padding: 11 }}>
                 <div className="kpi-label">{t.training.hrAvgMax}</div>
                 <div className="kpi-value" style={{ fontSize: 18 }}>
-                  {selectedDetail.avg_hr ? `${selectedDetail.avg_hr} bpm` : '–'}
+                  {selectedDetail.avg_hr ? `${selectedDetail.avg_hr} ${t.common.bpmUnit}` : '–'}
                 </div>
                 <div className="kpi-sub">
-                  {t.training.max}: {selectedDetail.max_hr ?? '–'} bpm
+                  {t.training.max}: {selectedDetail.max_hr != null ? `${selectedDetail.max_hr} ${t.common.bpmUnit}` : '–'}
                 </div>
               </div>
               <div className="kpi-card" style={{ padding: 11 }}>
                 <div className="kpi-label">{t.training.teCalories}</div>
                 <div className="kpi-value" style={{ fontSize: 18 }}>
-                  {selectedDetail.training_effect_aerobic ?? '–'} AE
+                  {selectedDetail.training_effect_aerobic != null
+                    ? `${selectedDetail.training_effect_aerobic} ${t.common.aeUnit}`
+                    : '–'}
                 </div>
                 <div className="kpi-sub">
-                  {selectedDetail.calories ? `${selectedDetail.calories} kcal` : '–'}
+                  {selectedDetail.calories ? `${selectedDetail.calories} ${t.common.kcalUnit}` : '–'}
                 </div>
               </div>
             </div>

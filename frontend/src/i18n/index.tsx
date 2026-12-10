@@ -26,9 +26,23 @@ function resolveInitialLocale(): LocaleCode {
   }
 }
 
+export type StructuredMessage =
+  | string
+  | { code: string; message?: string; params?: Record<string, string | number> };
+
 export function interpolate(template: string, vars?: Record<string, string | number>): string {
   if (!vars) return template;
   return template.replace(/\{\{(\w+)\}\}/g, (_, k) => String(vars[k] ?? ''));
+}
+
+export function formatStructuredMessage(item: StructuredMessage, locale: LocaleCode): string {
+  if (typeof item === 'string') return item;
+  const dict = LOCALES[locale].dict;
+  const msgMap = dict.messages as Record<string, string>;
+  const errMap = dict.errors as Record<string, string>;
+  const tpl = msgMap[item.code] || errMap[item.code];
+  if (tpl) return interpolate(tpl, item.params);
+  return item.message || item.code;
 }
 
 interface I18nContextValue {

@@ -10,7 +10,7 @@ from fastapi import APIRouter, File, HTTPException, Query, Response, UploadFile
 
 from .. import config
 from ..db import get_conn, replace_own_activity_tracks, upsert_parsed_activity
-from ..errors import DomainError, api_error
+from ..errors import DomainError, api_error, structured_msg
 from ..uploads import parse_activity_file_async, read_upload_bytes
 from ..models import CorrectionRequest, SegmentStatsRequest
 from ..services.elevation import correct_track_elevations
@@ -211,7 +211,13 @@ async def upload_activity_file(file: UploadFile = File(...)) -> dict[str, Any]:
     ext_id = f"upload_{uuid.uuid4().hex[:12]}"
     start_estimated = bool(parsed.get("start_time_estimated"))
     warnings = (
-        [f"{parsed['name']}: Mangler starttid i filen – estimert tidspunkt brukt."]
+        [
+            structured_msg(
+                "MISSING_START_TIME",
+                f"{parsed['name']}: Missing start time – using estimated timestamp.",
+                name=parsed["name"],
+            )
+        ]
         if start_estimated
         else []
     )
@@ -267,12 +273,14 @@ async def _snap_respecting_privacy(
     mode: str,
     anchors: list[tuple[float, float]],
     radius_m: float,
-) -> tuple[list[dict[str, Any]], bool, str]:
+) -> tuple[list[dict[str, Any]], bool, dict[str, Any]]:
     """Snap track segments outside the privacy zone via Valhalla, leaving in-zone points raw."""
     if not anchors or radius_m <= 0:
         snapped, ok, msg = await snap_gps_track_valhalla(pts, mode=mode)
         if not ok:
             snapped = filter_gps_outliers_and_smooth(pts)
+        if isinstance(msg, str):
+            msg = structured_msg("SNAP_SUCCESS" if ok else "SNAP_NO_MATCH", msg)
         return snapped, ok, msg
 
     runs: list[tuple[bool, list[dict[str, Any]]]] = []
@@ -284,7 +292,7 @@ async def _snap_respecting_privacy(
             runs[-1][1].append(p)
 
     stitched: list[dict[str, Any]] = []
-    msgs: list[str] = []
+    msgs: list[dict[str, Any]] = []
     any_ok = False
     for in_priv, chunk in runs:
         if in_priv or len(chunk) < 2:
@@ -296,6 +304,8 @@ async def _snap_respecting_privacy(
             else:
                 snapped_chunk = filter_gps_outliers_and_smooth(chunk)
             stitched.extend(snapped_chunk)
+            if isinstance(msg, str):
+                msg = structured_msg("SNAP_SUCCESS" if ok else "SNAP_NO_MATCH", msg)
             msgs.append(msg)
 
     cum_dist = 0.0
@@ -304,7 +314,13 @@ async def _snap_respecting_privacy(
             cum_dist += haversine_m(stitched[i - 1]["lat"], stitched[i - 1]["lon"], p["lat"], p["lon"])
         p["dist_m"] = round(cum_dist, 2)
 
-    return stitched, any_ok, (msgs[-1] if msgs else "Ingen punkter utenfor personvernsone å snappe.")
+    return (
+        stitched,
+        any_ok,
+        msgs[-1]
+        if msgs
+        else structured_msg("SNAP_PRIVACY_ONLY", "No points outside privacy zone to snap."),
+    )
 
 
 @router.post("/{activity_id}/correct")
@@ -325,7 +341,7 @@ async def correct_activity(activity_id: int, req: CorrectionRequest) -> dict[str
     priv_home_lat = privacy_cfg.get("home_lat")
     priv_home_lon = privacy_cfg.get("home_lon")
 
-    messages: list[str] = []
+    messages: list[dict[str, Any]] = []
     track_updates: list[tuple[str, str | None, int]] = []
     primary_gain = act["corrected_gain_m"]
     primary_loss = act["corrected_loss_m"]
@@ -340,17 +356,38 @@ async def correct_activity(activity_id: int, req: CorrectionRequest) -> dict[str
 
         if req.position_mode == "filter":
             snapped_pts = filter_gps_outliers_and_smooth(pts)
-            messages.append(f"{tr['track_name']}: GPS-støy filtrert og jevnet ut ({len(snapped_pts)} pkt).")
+            messages.append(
+                structured_msg(
+                    "GPS_FILTERED",
+                    f"{tr['track_name']}: GPS noise filtered and smoothed ({len(snapped_pts)} pts).",
+                    track=tr["track_name"],
+                    points=len(snapped_pts),
+                )
+            )
         elif req.position_mode in ("snap_trail", "snap_bicycle", "snap_road"):
             # Do not force dog tracks onto roads/trails unless primary/handler
             if tr["track_role"] == "dog":
                 snapped_pts = filter_gps_outliers_and_smooth(pts)
-                messages.append(f"{tr['track_name']} (hund): GPS-filtrert i terreng (ikke tvunget til sti).")
+                messages.append(
+                    structured_msg(
+                        "DOG_TRACK_FILTERED",
+                        f"{tr['track_name']} (dog): GPS-filtered in terrain (not forced onto trails).",
+                        track=tr["track_name"],
+                    )
+                )
             else:
                 snapped_pts, snap_ok, msg = await _snap_respecting_privacy(pts, req.position_mode, anchors, priv_radius_m)
                 if snap_ok:
                     any_snapped_ok = True
-                messages.append(f"{tr['track_name']}: {msg}")
+                msg_params = dict(msg.get("params") or {})
+                msg_params["track"] = tr["track_name"]
+                messages.append(
+                    structured_msg(
+                        msg["code"],
+                        f"{tr['track_name']}: {msg['message']}",
+                        **msg_params,
+                    )
+                )
 
         if req.correct_elevation:
             skip_pts = (
@@ -387,7 +424,16 @@ async def correct_activity(activity_id: int, req: CorrectionRequest) -> dict[str
                 primary_ele_provider = used_provider
             if used_provider not in ("raw_smoothed", "none", "privacy_preserved"):
                 any_ele_ok = True
-            messages.append(f"{tr['track_name']}: Høyde korrigert via {used_provider} (+{gain} m / -{loss} m).")
+            messages.append(
+                structured_msg(
+                    "ELEVATION_CORRECTED",
+                    f"{tr['track_name']}: Elevation corrected via {used_provider} (+{gain} m / -{loss} m).",
+                    track=tr["track_name"],
+                    provider=used_provider,
+                    gain=gain,
+                    loss=loss,
+                )
+            )
 
         track_updates.append((json.dumps(pts), json.dumps(snapped_pts) if snapped_pts else None, tr["id"]))
 

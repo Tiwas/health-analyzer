@@ -25,7 +25,7 @@ import {
 import { api } from '../api/client';
 import { useTerrainFollowCamera, type AvoidOffset } from '../hooks/useTerrainFollowCamera';
 import { useTrackReplay } from '../hooks/useTrackReplay';
-import { LOCALES, useI18n } from '../i18n';
+import { formatStructuredMessage, LOCALES, useI18n } from '../i18n';
 import type { ActivityDetail, ActivitySummary, TrackPoint } from '../types/garmin';
 import { formatDateTime, formatDistance, formatDuration, formatPace, formatSpeedKmh } from '../utils/format';
 import { buildMapStyle, MAP_LAYERS, type MapLayerKey } from '../utils/mapStyles';
@@ -790,7 +790,7 @@ export function RouteViewer3D({
         correct_elevation: correctEle,
         position_mode: posMode,
       });
-      setCorrStatus(res.messages.join(' · '));
+      setCorrStatus(res.messages.map((m) => formatStructuredMessage(m, locale)).join(' · '));
       await loadDetail(detail.id);
     } catch (e) {
       setCorrStatus(fmt(t.common.errorPrefix, { error: (e as Error).message }));
@@ -881,14 +881,14 @@ export function RouteViewer3D({
             n.toLocaleString(intl, { minimumFractionDigits: digits, maximumFractionDigits: digits });
           if (colorBy === 'speed') scaleLabel = `${fmtNum(minV, 1)} – ${fmtNum(maxV, 1)} ${t.common.speedUnit}`;
           else if (colorBy === 'elevation') scaleLabel = `${Math.round(minV)} – ${Math.round(maxV)} ${t.common.meterUnit}`;
-          else if (colorBy === 'hr') scaleLabel = `${Math.round(minV)} – ${Math.round(maxV)} bpm`;
+          else if (colorBy === 'hr') scaleLabel = `${Math.round(minV)} – ${Math.round(maxV)} ${t.common.bpmUnit}`;
           else if (colorBy === 'grade') scaleLabel = `${fmtNum(minV, 1)}% – ${fmtNum(maxV, 1)}%`;
         }
       }
     }
 
     return { counts, scaleLabel };
-  }, [detail, hiddenTracks, useSnapped, primaryPoints, colorBy]);
+  }, [detail, hiddenTracks, useSnapped, primaryPoints, colorBy, locale, t]);
 
   return (
     <>
@@ -1357,22 +1357,22 @@ export function RouteViewer3D({
           <div>
             <span style={{ color: 'var(--muted)', fontSize: 12 }}>{t.training.paceSpeed}</span>
             <div className="mono" style={{ fontWeight: 700 }}>
-              {formatSpeedKmh(activePoint.speed_mps, locale)} ({formatPace(activePoint.speed_mps)})
+              {formatSpeedKmh(activePoint.speed_mps, locale)} ({formatPace(activePoint.speed_mps, locale)})
             </div>
           </div>
           <div>
             <span style={{ color: 'var(--muted)', fontSize: 12 }}>{t.route3d.elevationGainLoss}</span>
             <div className="mono" style={{ fontWeight: 700 }}>
-              {activePoint.ele_corrected ?? activePoint.ele_raw ?? '–'} m{' '}
+              {activePoint.ele_corrected ?? activePoint.ele_raw ?? '–'} {t.common.meterUnit}{' '}
               <span style={{ color: 'var(--muted)', fontWeight: 400 }}>
-                ({t.route3d.rawPrefix}: {activePoint.ele_raw ?? '–'} m)
+                ({t.route3d.rawPrefix}: {activePoint.ele_raw ?? '–'} {t.common.meterUnit})
               </span>
             </div>
           </div>
           <div>
             <span style={{ color: 'var(--muted)', fontSize: 12 }}>{t.route3d.gradeHr}</span>
             <div className="mono" style={{ fontWeight: 700 }}>
-              {activePoint.grade_pct ?? 0}% · {activePoint.hr ? `${activePoint.hr} bpm` : '–'}
+              {activePoint.grade_pct ?? 0}% · {activePoint.hr ? `${activePoint.hr} ${t.common.bpmUnit}` : '–'}
             </div>
           </div>
         </div>
@@ -1490,10 +1490,11 @@ export function RouteViewer3D({
 
             {segStats && (
               <div className="mono" style={{ fontSize: 12.5, color: '#86efac' }}>
-                {formatDistance(segStats.distance_m, locale)} · +{segStats.elevation_gain_m}m / -{segStats.elevation_loss_m}m ·{' '}
-                {t.overview.avg} {formatSpeedKmh(segStats.avg_speed_mps, locale)} · {t.training.max}{' '}
+                {formatDistance(segStats.distance_m, locale)} · +{segStats.elevation_gain_m} {t.common.meterUnit} / -
+                {segStats.elevation_loss_m} {t.common.meterUnit} · {t.overview.avg}{' '}
+                {formatSpeedKmh(segStats.avg_speed_mps, locale)} · {t.training.max}{' '}
                 {formatSpeedKmh(segStats.max_speed_mps, locale)}
-                {segStats.avg_hr ? ` · ${segStats.avg_hr} bpm` : ''}
+                {segStats.avg_hr ? ` · ${segStats.avg_hr} ${t.common.bpmUnit}` : ''}
               </div>
             )}
           </div>

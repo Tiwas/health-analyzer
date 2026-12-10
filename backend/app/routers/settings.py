@@ -8,7 +8,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .. import config
 from ..db import get_conn, replace_own_activity_tracks, upsert_parsed_activity
-from ..errors import api_error
+from ..errors import DomainError, api_error, structured_msg
 from ..models import ApiKeyUpdateIn, PrivacySettingsIn, SyncRequest
 from ..services.garmin_api import GarminPersonalApiService
 from ..services.priority import detect_and_resolve_overlaps, get_source_priorities, save_source_priorities
@@ -96,14 +96,21 @@ async def scan_alpha_folder(force: bool = False) -> dict[str, Any]:
     max_bytes = max(1, max_upload_mb) * 1024 * 1024
     imported: list[str] = []
     skipped: list[str] = []
-    errors: list[str] = []
-    warnings: list[str] = []
+    errors: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = []
 
     for path in sorted(alpha_dir.iterdir()):
         if not path.is_file() or path.suffix.lower() not in (".gpx", ".fit", ".kml", ".kmz", ".tcx"):
             continue
         if path.stat().st_size > max_bytes:
-            errors.append(f"{path.name}: Filen overskrider maks størrelse ({max_upload_mb} MB).")
+            errors.append(
+                structured_msg(
+                    "SCAN_FILE_TOO_LARGE",
+                    f"{path.name}: File exceeds maximum allowed size ({max_upload_mb} MB).",
+                    filename=path.name,
+                    max_mb=max_upload_mb,
+                )
+            )
             continue
         ext_id = f"folder_{path.name}"
         with get_conn() as conn:
@@ -125,7 +132,13 @@ async def scan_alpha_folder(force: bool = False) -> dict[str, Any]:
                         continue
                 start_estimated = bool(parsed.get("start_time_estimated"))
                 if start_estimated:
-                    warnings.append(f"{path.name}: mangler starttid – estimert tid brukt.")
+                    warnings.append(
+                        structured_msg(
+                            "MISSING_START_TIME",
+                            f"{path.name}: Missing start time – using estimated timestamp.",
+                            name=path.name,
+                        )
+                    )
                 act_id = upsert_parsed_activity(
                     conn,
                     parsed,
@@ -135,8 +148,19 @@ async def scan_alpha_folder(force: bool = False) -> dict[str, Any]:
                 )
                 replace_own_activity_tracks(conn, act_id, parsed.get("tracks", []))
             imported.append(path.name)
+        except DomainError as exc:
+            err_params = dict(exc.params)
+            err_params.setdefault("filename", path.name)
+            errors.append(structured_msg(exc.code, f"{path.name}: {exc.message}", **err_params))
         except Exception as exc:
-            errors.append(f"{path.name}: {exc}")
+            errors.append(
+                structured_msg(
+                    "SCAN_PARSE_ERROR",
+                    f"{path.name}: {exc}",
+                    filename=path.name,
+                    reason=str(exc),
+                )
+            )
 
     if imported:
         with get_conn() as conn:

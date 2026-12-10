@@ -27,7 +27,7 @@ export function App() {
   const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<NavTab>(() => {
     const params = new URLSearchParams(window.location.search);
-    return params.has('oauth_connected') ? 'settings' : 'overview';
+    return params.has('oauth_connected') || params.has('oauth_error') ? 'settings' : 'overview';
   });
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [overview, setOverview] = useState<OverviewResponse | null>(null);

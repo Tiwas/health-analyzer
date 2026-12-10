@@ -16,6 +16,18 @@ class DomainError(Exception):
         self.params = params
 
 
+def structured_msg(
+    code: str,
+    message: str,
+    **params: Any,
+) -> dict[str, Any]:
+    """Build a structured i18n message/warning/error object with an English fallback."""
+    payload: dict[str, Any] = {"code": code, "message": message}
+    if params:
+        payload["params"] = params
+    return payload
+
+
 def api_error(
     status_code: int,
     code: str,

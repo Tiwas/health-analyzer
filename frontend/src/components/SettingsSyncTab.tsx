@@ -19,9 +19,10 @@ import {
   Unlink,
 } from 'lucide-react';
 import { api } from '../api/client';
-import { useI18n } from '../i18n';
+import { formatStructuredMessage, useI18n, type StructuredMessage } from '../i18n';
 import type { ProviderStatus, SourcePriorities, SystemStatus } from '../types/garmin';
 import {
+  formatGeolocationError,
   getBrowserGeolocationEnabled,
   getBrowserPosition,
   setBrowserGeolocationEnabled,
@@ -33,7 +34,7 @@ interface SettingsSyncTabProps {
 }
 
 export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) {
-  const { t, fmt } = useI18n();
+  const { t, fmt, locale } = useI18n();
   const sourceLabel = (src: string) => (t.sources as Record<string, string>)[src] || src;
   const [apiKey, setApiKey] = useState('');
   const [clearDemoOnSave, setClearDemoOnSave] = useState(true);
@@ -154,6 +155,20 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const connected = params.get('oauth_connected');
+    const oauthError = params.get('oauth_error');
+    const oauthProvider = params.get('provider') || '';
+    if (oauthError) {
+      window.history.replaceState({}, '', window.location.pathname);
+      setError(
+        formatStructuredMessage(
+          {
+            code: oauthError,
+            params: { provider: oauthProvider ? sourceLabel(oauthProvider) : '' },
+          },
+          locale,
+        ),
+      );
+    }
     loadProvidersAndPriorities()
       .then(() => {
         if (connected) {
@@ -187,7 +202,9 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
     setMessage(null);
     try {
       const res = await api.triggerSync(daysBack);
-      const issues = [...(res.errors || []), ...(res.warnings || [])];
+      const issues = [...(res.errors || []), ...(res.warnings || [])].map((item) =>
+        formatStructuredMessage(item, locale),
+      );
       setMessage(
         fmt(t.settings.syncDone, {
           acts: res.activities_synced,
@@ -250,9 +267,9 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
       const res = await api.syncProvider(provider, daysBack);
       await loadProvidersAndPriorities();
       await onRefreshAll();
-      const errs = Array.isArray(res.errors) ? (res.errors as string[]) : [];
-      const warns = Array.isArray(res.warnings) ? (res.warnings as string[]) : [];
-      const issues = [...errs, ...warns];
+      const errs = Array.isArray(res.errors) ? (res.errors as StructuredMessage[]) : [];
+      const warns = Array.isArray(res.warnings) ? (res.warnings as StructuredMessage[]) : [];
+      const issues = [...errs, ...warns].map((item) => formatStructuredMessage(item, locale));
       const okText =
         fmt(t.settings.providerSynced, { provider: sourceLabel(provider) }) +
         (issues.length ? ` (${issues.join(' | ')})` : '');
@@ -312,7 +329,9 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
     setMessage(null);
     try {
       const res = await api.scanAlphaFolder(forceAlphaRescan);
-      const issues = [...(res.errors || []), ...(res.warnings || [])];
+      const issues = [...(res.errors || []), ...(res.warnings || [])].map((item) =>
+        formatStructuredMessage(item, locale),
+      );
       setMessage(
         fmt(t.settings.scanDone, {
           folder: res.folder,
@@ -357,13 +376,7 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
       setHomeLat(pos.lat.toFixed(6));
       setHomeLon(pos.lon.toFixed(6));
     } catch (e) {
-      const rawMsg = (e as Error).message;
-      const errText =
-        rawMsg === 'GEOLOCATION_UNSUPPORTED'
-          ? t.common.geolocationUnsupported
-          : rawMsg === 'GEOLOCATION_FAILED'
-            ? t.common.geolocationFailed
-            : rawMsg;
+      const errText = formatGeolocationError((e as Error).message, t);
       setError(fmt(t.settings.browserLocationErr, { error: errText }));
     } finally {
       setGeoBusy(false);

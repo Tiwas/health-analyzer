@@ -43,7 +43,11 @@ import type {
 } from '../types/garmin';
 import { formatDistance, formatDuration } from '../utils/format';
 import { haversineMeters } from '../utils/geo';
-import { getBrowserGeolocationEnabled, getBrowserPosition } from '../utils/locationPref';
+import {
+  formatGeolocationError,
+  getBrowserGeolocationEnabled,
+  getBrowserPosition,
+} from '../utils/locationPref';
 import { buildMapStyle, MAP_LAYERS, type MapLayerKey } from '../utils/mapStyles';
 
 type PlannerTool = 'draw' | 'curve' | 'split' | 'offset' | 'delete';
@@ -976,13 +980,7 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
       initialCenteredRef.current = true;
       mapRef.current?.flyTo({ center: [pos.lon, pos.lat], zoom: 13 });
     } catch (e) {
-      const rawMsg = (e as Error).message;
-      const errText =
-        rawMsg === 'GEOLOCATION_UNSUPPORTED'
-          ? t.common.geolocationUnsupported
-          : rawMsg === 'GEOLOCATION_FAILED'
-            ? t.common.geolocationFailed
-            : rawMsg;
+      const errText = formatGeolocationError((e as Error).message, t);
       setStatusMsg(fmt(t.planner.myLocationErr, { error: errText }));
     } finally {
       setGeoBusy(false);
@@ -1261,7 +1259,9 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
               <div className="map-overlay-panel" style={{ fontSize: 12 }}>
                 <span className="mono" style={{ fontWeight: 700 }}>{formatDistance(totalDistanceM, locale)}</span>
                 <span>·</span>
-                <span className="mono">+{elevStats.gain}m / -{elevStats.loss}m</span>
+                <span className="mono">
+                  +{elevStats.gain} {t.common.meterUnit} / -{elevStats.loss} {t.common.meterUnit}
+                </span>
                 <span>·</span>
                 <span className="mono">~{formatDuration(estimatedDurationSec, locale)}</span>
               </div>
@@ -1452,7 +1452,7 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
                   <div>
                     <div style={{ fontSize: 13, fontWeight: 600 }}>{r.name}</div>
                     <div className="mono" style={{ fontSize: 11.5, color: 'var(--muted)' }}>
-                      {formatDistance(r.distance_m, locale)} · +{r.elevation_gain_m}m
+                      {formatDistance(r.distance_m, locale)} · +{r.elevation_gain_m} {t.common.meterUnit}
                     </div>
                   </div>
                   <div style={{ display: 'flex', gap: 4 }} onClick={(e) => e.stopPropagation()}>

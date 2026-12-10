@@ -3,6 +3,18 @@ import path from 'node:path';
 import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 
+function readDefaultAppName(): string {
+  try {
+    const cfgPath = path.resolve(__dirname, 'src', 'config', 'app.ts');
+    const src = fs.readFileSync(cfgPath, 'utf8');
+    const m = src.match(/appName:\s*['"]([^'"]+)['"]/);
+    if (m?.[1]) return m[1];
+  } catch {
+    // Fallback if config cannot be read
+  }
+  return 'App';
+}
+
 function portLoggerPlugin(rootDir: string, appName: string, requestedPort: number, apiTarget: string): Plugin {
   const frontendPortFile = path.resolve(rootDir, 'data', '.frontend_port');
   const removePortFile = () => {
@@ -17,6 +29,9 @@ function portLoggerPlugin(rootDir: string, appName: string, requestedPort: numbe
 
   return {
     name: 'health-analyzer-port-logger',
+    transformIndexHtml(html) {
+      return html.replace(/<title>.*?<\/title>/i, `<title>${appName}</title>`);
+    },
     configureServer(server) {
       server.httpServer?.once('listening', () => {
         const addr = server.httpServer?.address();
@@ -66,7 +81,7 @@ function resolveBackendTarget(rootDir: string, env: Record<string, string>): str
 export default defineConfig(({ mode }) => {
   const rootDir = path.resolve(__dirname, '..');
   const env = loadEnv(mode, rootDir, '');
-  const appName = env.APP_NAME || process.env.APP_NAME || 'Health Analyzer';
+  const appName = env.APP_NAME || process.env.APP_NAME || readDefaultAppName();
   const apiTarget = resolveBackendTarget(rootDir, env);
   const port = Number(env.VITE_PORT || process.env.VITE_PORT || 5173);
 
