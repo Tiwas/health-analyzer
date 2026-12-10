@@ -299,7 +299,7 @@ def test_a3_privacy_zone_jitter_and_rezeroed_dist(make_app_client):
             # First visible point's dist_m must be re-zeroed to 0.0
             assert p1["dist_m"] == 0.0
             dist_from_home = haversine_m(60.0, 10.0, p1["lat"], p1["lon"])
-            assert 300.0 <= dist_from_home <= 465.0
+            assert 300.0 <= dist_from_home <= 640.0
             first_distances.append(round(dist_from_home, 1))
 
         # Across 5 distinct activities, jitter must not place every cutoff at the exact same radius

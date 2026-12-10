@@ -357,13 +357,28 @@ async def _ensure_valid_access_token(provider: str, client: httpx.AsyncClient) -
     payload = resp.json()
     if meta.get("unwrap_body"):
         if payload.get("status") != 0:
-            raise RuntimeError(f"{meta['label']} token refresh failed: {payload}")
+            status_val = payload.get("status")
+            logger.warning("%s token refresh failed (status=%s): %s", meta["label"], status_val, str(payload)[:250])
+            raise DomainError(
+                "OAUTH_TOKEN_REFRESH_FAILED",
+                f"{meta['label']} token refresh failed.",
+                status_code=502,
+                provider=meta["label"],
+                status=status_val if status_val is not None else "",
+            )
         payload = payload.get("body") or {}
 
     new_access = payload.get("access_token")
     new_refresh = payload.get("refresh_token") or refresh_tok
     if not new_access:
-        raise RuntimeError(f"Could not refresh token for {meta['label']}.")
+        logger.warning("Could not refresh access token for %s: missing access_token", meta["label"])
+        raise DomainError(
+            "OAUTH_TOKEN_REFRESH_FAILED",
+            f"Could not refresh token for {meta['label']}.",
+            status_code=502,
+            provider=meta["label"],
+            status="",
+        )
 
     exp_dt = _resolve_token_expiry(payload, provider)
     with get_conn() as conn:
@@ -669,7 +684,14 @@ async def _sync_withings(client: httpx.AsyncClient, token: str, start_d: date, e
     resp.raise_for_status()
     payload = resp.json()
     if payload.get("status") != 0:
-        raise RuntimeError(f"Withings API-feil: {payload}")
+        status_val = payload.get("status")
+        logger.warning("Withings API error (status=%s): %s", status_val, str(payload)[:250])
+        raise DomainError(
+            "WITHINGS_API_ERROR",
+            f"Withings API error (status {status_val}).",
+            status_code=502,
+            status=status_val if status_val is not None else "",
+        )
 
     by_day: dict[str, dict[str, Any]] = {}
     for grp in (payload.get("body") or {}).get("measuregrps") or []:

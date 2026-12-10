@@ -21,6 +21,8 @@ from .geo import haversine_m, compute_elevation_stats, smooth_speeds
 
 logger = logging.getLogger(__name__)
 
+MAX_XML_DEPTH = 64
+
 
 def _check_xml_size(raw: bytes) -> None:
     max_xml_mb = max(1, config.settings.max_xml_mb)
@@ -34,10 +36,11 @@ def _check_xml_size(raw: bytes) -> None:
 
 
 def _iterparse_xml_events(raw: bytes):
-    """Stream XML start/end events via defusedxml while enforcing element count and DTD/entity bans."""
+    """Stream XML start/end events via defusedxml while enforcing element count, depth, and DTD/entity bans."""
     _check_xml_size(raw)
     max_elements = max(1, config.settings.max_xml_elements)
     count = 0
+    depth = 0
     try:
         for event, elem in ET.iterparse(
             io.BytesIO(raw),
@@ -46,7 +49,7 @@ def _iterparse_xml_events(raw: bytes):
             forbid_entities=True,
             forbid_external=True,
         ):
-            if event == "end":
+            if event == "start":
                 count += 1
                 if count > max_elements:
                     raise DomainError(
@@ -55,6 +58,16 @@ def _iterparse_xml_events(raw: bytes):
                         status_code=400,
                         max_elements=max_elements,
                     )
+                depth += 1
+                if depth > MAX_XML_DEPTH:
+                    raise DomainError(
+                        "XML_TOO_DEEP",
+                        f"XML nesting depth exceeds maximum allowed ({MAX_XML_DEPTH}).",
+                        status_code=400,
+                        max_depth=MAX_XML_DEPTH,
+                    )
+            else:
+                depth = max(0, depth - 1)
             yield event, elem
     except DefusedXmlException as exc:
         raise DomainError(

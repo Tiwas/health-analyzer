@@ -242,6 +242,28 @@ def _pk_columns(conn: sqlite3.Connection, table: str) -> list[str]:
     return [r["name"] for r in rows]
 
 
+@contextmanager
+def _atomic_table_rebuild(conn: sqlite3.Connection) -> Iterator[None]:
+    """Run SQLite DDL table rebuilds inside an explicit atomic transaction."""
+    if conn.in_transaction:
+        conn.commit()
+    prev_iso = conn.isolation_level
+    conn.isolation_level = None
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        else:
+            if conn.in_transaction:
+                conn.execute("COMMIT")
+    finally:
+        conn.isolation_level = prev_iso
+
+
 def _migrate_existing_tables(conn: sqlite3.Connection) -> None:
     """Non-destructive schema upgrades for existing single-source SQLite databases."""
     # 1. activities new columns
@@ -268,111 +290,115 @@ def _migrate_existing_tables(conn: sqlite3.Connection) -> None:
     # 2. daily_health composite PK (date, source) + new columns
     dh_pk = _pk_columns(conn, "daily_health")
     if dh_pk == ["date"]:
-        conn.execute(
-            """
-            CREATE TABLE daily_health_v2 (
-                date TEXT NOT NULL,
-                source TEXT NOT NULL DEFAULT 'garmin_api',
-                steps INTEGER,
-                step_goal INTEGER,
-                resting_hr INTEGER,
-                min_hr INTEGER,
-                max_hr INTEGER,
-                hrv_ms REAL,
-                hrv_status TEXT,
-                body_battery_high INTEGER,
-                body_battery_low INTEGER,
-                body_battery_charged INTEGER,
-                body_battery_drained INTEGER,
-                stress_avg INTEGER,
-                stress_max INTEGER,
-                spo2_avg REAL,
-                respiration_avg REAL,
-                calories_active INTEGER,
-                calories_total INTEGER,
-                hydration_ml INTEGER,
-                weight_kg REAL,
-                body_fat_pct REAL,
-                muscle_mass_kg REAL,
-                bmi REAL,
-                bp_systolic INTEGER,
-                bp_diastolic INTEGER,
-                temp_deviation_c REAL,
-                readiness_score INTEGER,
-                resilience_level TEXT,
-                vascular_age INTEGER,
-                vo2_max REAL,
-                fitness_age INTEGER,
-                tags_json TEXT DEFAULT '[]',
-                PRIMARY KEY (date, source)
-            );
-            """
-        )
-        conn.execute(
-            """
-            INSERT INTO daily_health_v2 (
-                date, source, steps, step_goal, resting_hr, min_hr, max_hr, hrv_ms, hrv_status,
-                body_battery_high, body_battery_low, body_battery_charged, body_battery_drained,
-                stress_avg, stress_max, spo2_avg, respiration_avg, calories_active, calories_total,
-                hydration_ml, weight_kg, vo2_max, fitness_age
+        with _atomic_table_rebuild(conn):
+            conn.execute("DROP TABLE IF EXISTS daily_health_v2;")
+            conn.execute(
+                """
+                CREATE TABLE daily_health_v2 (
+                    date TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'garmin_api',
+                    steps INTEGER,
+                    step_goal INTEGER,
+                    resting_hr INTEGER,
+                    min_hr INTEGER,
+                    max_hr INTEGER,
+                    hrv_ms REAL,
+                    hrv_status TEXT,
+                    body_battery_high INTEGER,
+                    body_battery_low INTEGER,
+                    body_battery_charged INTEGER,
+                    body_battery_drained INTEGER,
+                    stress_avg INTEGER,
+                    stress_max INTEGER,
+                    spo2_avg REAL,
+                    respiration_avg REAL,
+                    calories_active INTEGER,
+                    calories_total INTEGER,
+                    hydration_ml INTEGER,
+                    weight_kg REAL,
+                    body_fat_pct REAL,
+                    muscle_mass_kg REAL,
+                    bmi REAL,
+                    bp_systolic INTEGER,
+                    bp_diastolic INTEGER,
+                    temp_deviation_c REAL,
+                    readiness_score INTEGER,
+                    resilience_level TEXT,
+                    vascular_age INTEGER,
+                    vo2_max REAL,
+                    fitness_age INTEGER,
+                    tags_json TEXT DEFAULT '[]',
+                    PRIMARY KEY (date, source)
+                );
+                """
             )
-            SELECT date, COALESCE(NULLIF(source, ''), 'garmin_api'), steps, step_goal, resting_hr, min_hr, max_hr,
-                   hrv_ms, hrv_status, body_battery_high, body_battery_low, body_battery_charged,
-                   body_battery_drained, stress_avg, stress_max, spo2_avg, respiration_avg,
-                   calories_active, calories_total, hydration_ml, weight_kg, vo2_max, fitness_age
-            FROM daily_health;
-            """
-        )
-        conn.execute("DROP TABLE daily_health;")
-        conn.execute("ALTER TABLE daily_health_v2 RENAME TO daily_health;")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_daily_health_date ON daily_health(date DESC);")
+            conn.execute(
+                """
+                INSERT INTO daily_health_v2 (
+                    date, source, steps, step_goal, resting_hr, min_hr, max_hr, hrv_ms, hrv_status,
+                    body_battery_high, body_battery_low, body_battery_charged, body_battery_drained,
+                    stress_avg, stress_max, spo2_avg, respiration_avg, calories_active, calories_total,
+                    hydration_ml, weight_kg, vo2_max, fitness_age
+                )
+                SELECT date, COALESCE(NULLIF(source, ''), 'garmin_api'), steps, step_goal, resting_hr, min_hr, max_hr,
+                       hrv_ms, hrv_status, body_battery_high, body_battery_low, body_battery_charged,
+                       body_battery_drained, stress_avg, stress_max, spo2_avg, respiration_avg,
+                       calories_active, calories_total, hydration_ml, weight_kg, vo2_max, fitness_age
+                FROM daily_health;
+                """
+            )
+            conn.execute("DROP TABLE daily_health;")
+            conn.execute("ALTER TABLE daily_health_v2 RENAME TO daily_health;")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_daily_health_date ON daily_health(date DESC);")
 
     # 3. sleep_records composite PK (date, source) + new columns
     sl_pk = _pk_columns(conn, "sleep_records")
     if sl_pk == ["date"]:
-        conn.execute(
-            """
-            CREATE TABLE sleep_records_v2 (
-                date TEXT NOT NULL,
-                source TEXT NOT NULL DEFAULT 'garmin_api',
-                sleep_start TEXT,
-                sleep_end TEXT,
-                duration_sec INTEGER DEFAULT 0,
-                deep_sec INTEGER DEFAULT 0,
-                light_sec INTEGER DEFAULT 0,
-                rem_sec INTEGER DEFAULT 0,
-                awake_sec INTEGER DEFAULT 0,
-                sleep_score INTEGER,
-                sleep_quality TEXT,
-                avg_hr INTEGER,
-                avg_hrv REAL,
-                avg_spo2 REAL,
-                avg_respiration REAL,
-                restless_moments INTEGER,
-                readiness_score INTEGER,
-                temp_deviation_c REAL,
-                tags_json TEXT DEFAULT '[]',
-                stages_json TEXT DEFAULT '[]',
-                PRIMARY KEY (date, source)
-            );
-            """
-        )
-        conn.execute(
-            """
-            INSERT INTO sleep_records_v2 (
-                date, source, sleep_start, sleep_end, duration_sec, deep_sec, light_sec, rem_sec,
-                awake_sec, sleep_score, sleep_quality, avg_hr, avg_hrv, avg_spo2, avg_respiration,
-                restless_moments, stages_json
+        with _atomic_table_rebuild(conn):
+            conn.execute("DROP TABLE IF EXISTS sleep_records_v2;")
+            conn.execute(
+                """
+                CREATE TABLE sleep_records_v2 (
+                    date TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'garmin_api',
+                    sleep_start TEXT,
+                    sleep_end TEXT,
+                    duration_sec INTEGER DEFAULT 0,
+                    deep_sec INTEGER DEFAULT 0,
+                    light_sec INTEGER DEFAULT 0,
+                    rem_sec INTEGER DEFAULT 0,
+                    awake_sec INTEGER DEFAULT 0,
+                    sleep_score INTEGER,
+                    sleep_quality TEXT,
+                    avg_hr INTEGER,
+                    avg_hrv REAL,
+                    avg_spo2 REAL,
+                    avg_respiration REAL,
+                    restless_moments INTEGER,
+                    readiness_score INTEGER,
+                    temp_deviation_c REAL,
+                    tags_json TEXT DEFAULT '[]',
+                    stages_json TEXT DEFAULT '[]',
+                    PRIMARY KEY (date, source)
+                );
+                """
             )
-            SELECT date, COALESCE(NULLIF(source, ''), 'garmin_api'), sleep_start, sleep_end, duration_sec,
-                   deep_sec, light_sec, rem_sec, awake_sec, sleep_score, sleep_quality, avg_hr, avg_hrv,
-                   avg_spo2, avg_respiration, restless_moments, stages_json
-            FROM sleep_records;
-            """
-        )
-        conn.execute("DROP TABLE sleep_records;")
-        conn.execute("ALTER TABLE sleep_records_v2 RENAME TO sleep_records;")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_sleep_date ON sleep_records(date DESC);")
+            conn.execute(
+                """
+                INSERT INTO sleep_records_v2 (
+                    date, source, sleep_start, sleep_end, duration_sec, deep_sec, light_sec, rem_sec,
+                    awake_sec, sleep_score, sleep_quality, avg_hr, avg_hrv, avg_spo2, avg_respiration,
+                    restless_moments, stages_json
+                )
+                SELECT date, COALESCE(NULLIF(source, ''), 'garmin_api'), sleep_start, sleep_end, duration_sec,
+                       deep_sec, light_sec, rem_sec, awake_sec, sleep_score, sleep_quality, avg_hr, avg_hrv,
+                       avg_spo2, avg_respiration, restless_moments, stages_json
+                FROM sleep_records;
+                """
+            )
+            conn.execute("DROP TABLE sleep_records;")
+            conn.execute("ALTER TABLE sleep_records_v2 RENAME TO sleep_records;")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_sleep_date ON sleep_records(date DESC);")
 
     # 4. E1: Clear fabricated 0/10000 steps on sources that do not supply step counts (Withings)
     _migrate_withings_steps_null(conn)
@@ -425,50 +451,52 @@ def _migrate_daily_health_step_goal(conn: sqlite3.Connection) -> None:
         existing_cols = {r["name"] for r in info}
         copy_cols = [c for c in target_cols if c in existing_cols]
         cols_csv = ", ".join(copy_cols)
-        conn.execute(
-            """
-            CREATE TABLE daily_health_v3 (
-                date TEXT NOT NULL,
-                source TEXT NOT NULL DEFAULT 'garmin_api',
-                steps INTEGER,
-                step_goal INTEGER,
-                resting_hr INTEGER,
-                min_hr INTEGER,
-                max_hr INTEGER,
-                hrv_ms REAL,
-                hrv_status TEXT,
-                body_battery_high INTEGER,
-                body_battery_low INTEGER,
-                body_battery_charged INTEGER,
-                body_battery_drained INTEGER,
-                stress_avg INTEGER,
-                stress_max INTEGER,
-                spo2_avg REAL,
-                respiration_avg REAL,
-                calories_active INTEGER,
-                calories_total INTEGER,
-                hydration_ml INTEGER,
-                weight_kg REAL,
-                body_fat_pct REAL,
-                muscle_mass_kg REAL,
-                bmi REAL,
-                bp_systolic INTEGER,
-                bp_diastolic INTEGER,
-                temp_deviation_c REAL,
-                readiness_score INTEGER,
-                resilience_level TEXT,
-                vascular_age INTEGER,
-                vo2_max REAL,
-                fitness_age INTEGER,
-                tags_json TEXT DEFAULT '[]',
-                PRIMARY KEY (date, source)
-            );
-            """
-        )
-        conn.execute(f"INSERT INTO daily_health_v3 ({cols_csv}) SELECT {cols_csv} FROM daily_health;")
-        conn.execute("DROP TABLE daily_health;")
-        conn.execute("ALTER TABLE daily_health_v3 RENAME TO daily_health;")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_daily_health_date ON daily_health(date DESC);")
+        with _atomic_table_rebuild(conn):
+            conn.execute("DROP TABLE IF EXISTS daily_health_v3;")
+            conn.execute(
+                """
+                CREATE TABLE daily_health_v3 (
+                    date TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'garmin_api',
+                    steps INTEGER,
+                    step_goal INTEGER,
+                    resting_hr INTEGER,
+                    min_hr INTEGER,
+                    max_hr INTEGER,
+                    hrv_ms REAL,
+                    hrv_status TEXT,
+                    body_battery_high INTEGER,
+                    body_battery_low INTEGER,
+                    body_battery_charged INTEGER,
+                    body_battery_drained INTEGER,
+                    stress_avg INTEGER,
+                    stress_max INTEGER,
+                    spo2_avg REAL,
+                    respiration_avg REAL,
+                    calories_active INTEGER,
+                    calories_total INTEGER,
+                    hydration_ml INTEGER,
+                    weight_kg REAL,
+                    body_fat_pct REAL,
+                    muscle_mass_kg REAL,
+                    bmi REAL,
+                    bp_systolic INTEGER,
+                    bp_diastolic INTEGER,
+                    temp_deviation_c REAL,
+                    readiness_score INTEGER,
+                    resilience_level TEXT,
+                    vascular_age INTEGER,
+                    vo2_max REAL,
+                    fitness_age INTEGER,
+                    tags_json TEXT DEFAULT '[]',
+                    PRIMARY KEY (date, source)
+                );
+                """
+            )
+            conn.execute(f"INSERT INTO daily_health_v3 ({cols_csv}) SELECT {cols_csv} FROM daily_health;")
+            conn.execute("DROP TABLE daily_health;")
+            conn.execute("ALTER TABLE daily_health_v3 RENAME TO daily_health;")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_daily_health_date ON daily_health(date DESC);")
 
     conn.execute("UPDATE daily_health SET step_goal = NULL WHERE source IN ('oura', 'intervals', 'withings')")
     conn.execute(
