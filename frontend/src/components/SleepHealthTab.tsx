@@ -92,10 +92,10 @@ export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabPr
   const sleepStagesData = sleep.map((s) => ({
     date: formatDateShort(s.date, locale),
     rawDate: s.date,
-    dyp: Number((s.deep_sec / 3600).toFixed(2)),
-    lett: Number((s.light_sec / 3600).toFixed(2)),
+    deep: Number((s.deep_sec / 3600).toFixed(2)),
+    light: Number((s.light_sec / 3600).toFixed(2)),
     rem: Number((s.rem_sec / 3600).toFixed(2)),
-    vaken: Number((s.awake_sec / 3600).toFixed(2)),
+    awake: Number((s.awake_sec / 3600).toFixed(2)),
     score: s.sleep_score,
   }));
 
@@ -104,7 +104,7 @@ export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabPr
     hrv: c.hrv_ms,
     rhr: c.resting_hr,
     stress: c.stress_avg,
-    treningKm: Number((c.training_distance_m / 1000).toFixed(1)),
+    trainingKm: Number((c.training_distance_m / 1000).toFixed(1)),
   }));
 
   return (
@@ -296,10 +296,10 @@ export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabPr
                 <Tooltip
                   contentStyle={{ background: '#111921', border: '1px solid #233140', borderRadius: 10 }}
                 />
-                <Bar dataKey="dyp" stackId="a" name={t.sleep.deepSleep} fill="#3b82f6" />
+                <Bar dataKey="deep" stackId="a" name={t.sleep.deepSleep} fill="#3b82f6" />
                 <Bar dataKey="rem" stackId="a" name={t.sleep.remSleep} fill="#a855f7" />
-                <Bar dataKey="lett" stackId="a" name={t.sleep.lightSleep} fill="#38bdf8" />
-                <Bar dataKey="vaken" stackId="a" name={t.sleep.awakeTime} fill="#f97316" />
+                <Bar dataKey="light" stackId="a" name={t.sleep.lightSleep} fill="#38bdf8" />
+                <Bar dataKey="awake" stackId="a" name={t.sleep.awakeTime} fill="#f97316" />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -317,7 +317,7 @@ export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabPr
                 <Tooltip
                   contentStyle={{ background: '#111921', border: '1px solid #233140', borderRadius: 10 }}
                 />
-                <Bar yAxisId="right" dataKey="treningKm" name={t.sleep.trainingKm} fill="rgba(34,197,94,0.35)" />
+                <Bar yAxisId="right" dataKey="trainingKm" name={t.sleep.trainingKm} fill="rgba(34,197,94,0.35)" />
                 <Line yAxisId="left" type="monotone" dataKey="hrv" name={t.common.hrvMsLabel} stroke="#38bdf8" strokeWidth={2} />
                 <Line yAxisId="left" type="monotone" dataKey="rhr" name={t.overview.restingHr} stroke="#ef4444" strokeWidth={2} />
               </ComposedChart>

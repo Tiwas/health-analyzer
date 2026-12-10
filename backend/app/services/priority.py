@@ -88,7 +88,8 @@ def get_source_priorities(conn: sqlite3.Connection | None = None) -> dict[str, l
             return {k: list(v) for k, v in DEFAULT_PRIORITIES.items()}
         try:
             saved = json.loads(row["value"])
-        except Exception:
+        except Exception as exc:
+            logger.warning("Invalid source_priorities JSON in app_settings; falling back to defaults: %s", exc)
             return {k: list(v) for k, v in DEFAULT_PRIORITIES.items()}
         merged: dict[str, list[str]] = {}
         for domain, default_order in DEFAULT_PRIORITIES.items():
@@ -166,6 +167,7 @@ def merge_daily_health_rows(
             "step_goal": None,
             "available_sources": sorted({c["source"] for c in candidates}),
             "sources_used": {},
+            "field_sources": {},
             "tags": [],
         }
         tags_seen: set[str] = set()
@@ -202,9 +204,11 @@ def merge_daily_health_rows(
                     out[field] = chosen_val
                     if chosen_source is not None:
                         out["sources_used"].setdefault(domain, chosen_source)
+                        out["field_sources"][field] = chosen_source
                 elif field == "steps" and fallback_zero_source is not None:
                     out[field] = 0
                     out["sources_used"].setdefault(domain, fallback_zero_source)
+                    out["field_sources"][field] = fallback_zero_source
                 else:
                     out[field] = None
 

@@ -179,66 +179,67 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
       .catch(() => {});
   }, []);
 
-  const handleSaveKey = async () => {
+  const runAction = async (
+    action: () => Promise<string | void>,
+    opts?: { provider?: string; clearMessage?: boolean },
+  ) => {
     setBusy(true);
     setError(null);
-    setMessage(null);
+    if (opts?.clearMessage !== false) setMessage(null);
     try {
-      const res = await api.saveApiKey(apiKey, clearDemoOnSave);
-      setApiKey('');
-      const msg = res.configured ? fmt(t.settings.keySaved, { masked: res.masked }) : t.settings.keyRemoved;
-      setMessage(res.demo_cleared ? `${msg} ${t.settings.demoClearedMsg}` : msg);
-      await onRefreshAll();
+      const okText = await action();
+      if (okText) {
+        setMessage(okText);
+        if (opts?.provider) {
+          setProviderMsg((prev) => ({ ...prev, [opts.provider!]: { kind: 'ok', text: okText } }));
+        }
+      }
     } catch (e) {
-      setError((e as Error).message);
+      const errText = (e as Error).message;
+      setError(errText);
+      if (opts?.provider) {
+        setProviderMsg((prev) => ({ ...prev, [opts.provider!]: { kind: 'err', text: errText } }));
+      }
     } finally {
       setBusy(false);
     }
   };
 
-  const handleSync = async () => {
-    setBusy(true);
-    setError(null);
-    setMessage(null);
-    try {
+  const handleSaveKey = () =>
+    runAction(async () => {
+      const res = await api.saveApiKey(apiKey, clearDemoOnSave);
+      setApiKey('');
+      const msg = res.configured ? fmt(t.settings.keySaved, { masked: res.masked }) : t.settings.keyRemoved;
+      await onRefreshAll();
+      return res.demo_cleared ? `${msg} ${t.settings.demoClearedMsg}` : msg;
+    });
+
+  const handleSync = () =>
+    runAction(async () => {
       const res = await api.triggerSync(daysBack);
       const issues = [...(res.errors || []), ...(res.warnings || [])].map((item) =>
         formatStructuredMessage(item, locale),
       );
-      setMessage(
+      await onRefreshAll();
+      return (
         fmt(t.settings.syncDone, {
           acts: res.activities_synced,
           health: res.health_days_synced,
           sleep: res.sleep_days_synced,
-        }) + (issues.length ? ` (${issues.join(' | ')})` : ''),
+        }) + (issues.length ? ` (${issues.join(' | ')})` : '')
       );
-      await onRefreshAll();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
-  const handleSaveProviderCreds = async (provider: string) => {
-    const inp = credInputs[provider] || { client_id: '', client_secret: '', api_key: '' };
-    setBusy(true);
-    setError(null);
-    setMessage(null);
-    try {
-      await api.saveProviderCredentials(provider, inp);
-      await loadProvidersAndPriorities();
-      const okText = fmt(t.settings.credsSavedOk, { provider: sourceLabel(provider) });
-      setMessage(okText);
-      setProviderMsg((prev) => ({ ...prev, [provider]: { kind: 'ok', text: okText } }));
-    } catch (e) {
-      const errText = (e as Error).message;
-      setError(errText);
-      setProviderMsg((prev) => ({ ...prev, [provider]: { kind: 'err', text: errText } }));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const handleSaveProviderCreds = (provider: string) =>
+    runAction(
+      async () => {
+        const inp = credInputs[provider] || { client_id: '', client_secret: '', api_key: '' };
+        await api.saveProviderCredentials(provider, inp);
+        await loadProvidersAndPriorities();
+        return fmt(t.settings.credsSavedOk, { provider: sourceLabel(provider) });
+      },
+      { provider },
+    );
 
   const handleConnectOAuth = async (provider: string) => {
     const inp = credInputs[provider] || { client_id: '', client_secret: '', api_key: '' };
@@ -259,43 +260,31 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
     }
   };
 
-  const handleSyncProvider = async (provider: string) => {
-    setBusy(true);
-    setError(null);
-    setMessage(null);
-    try {
-      const res = await api.syncProvider(provider, daysBack);
-      await loadProvidersAndPriorities();
-      await onRefreshAll();
-      const errs = Array.isArray(res.errors) ? (res.errors as StructuredMessage[]) : [];
-      const warns = Array.isArray(res.warnings) ? (res.warnings as StructuredMessage[]) : [];
-      const issues = [...errs, ...warns].map((item) => formatStructuredMessage(item, locale));
-      const okText =
-        fmt(t.settings.providerSynced, { provider: sourceLabel(provider) }) +
-        (issues.length ? ` (${issues.join(' | ')})` : '');
-      setMessage(okText);
-      setProviderMsg((prev) => ({ ...prev, [provider]: { kind: 'ok', text: okText } }));
-    } catch (e) {
-      const errText = (e as Error).message;
-      setError(errText);
-      setProviderMsg((prev) => ({ ...prev, [provider]: { kind: 'err', text: errText } }));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const handleSyncProvider = (provider: string) =>
+    runAction(
+      async () => {
+        const res = await api.syncProvider(provider, daysBack);
+        await loadProvidersAndPriorities();
+        await onRefreshAll();
+        const errs = Array.isArray(res.errors) ? (res.errors as StructuredMessage[]) : [];
+        const warns = Array.isArray(res.warnings) ? (res.warnings as StructuredMessage[]) : [];
+        const issues = [...errs, ...warns].map((item) => formatStructuredMessage(item, locale));
+        return (
+          fmt(t.settings.providerSynced, { provider: sourceLabel(provider) }) +
+          (issues.length ? ` (${issues.join(' | ')})` : '')
+        );
+      },
+      { provider },
+    );
 
-  const handleDisconnectProvider = async (provider: string) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.disconnectProvider(provider);
-      await loadProvidersAndPriorities();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const handleDisconnectProvider = (provider: string) =>
+    runAction(
+      async () => {
+        await api.disconnectProvider(provider);
+        await loadProvidersAndPriorities();
+      },
+      { clearMessage: false },
+    );
 
   const movePriority = (domain: string, index: number, delta: -1 | 1) => {
     setPriorities((prev) => {
@@ -307,65 +296,45 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
     });
   };
 
-  const handleSavePriorities = async () => {
-    setBusy(true);
-    setError(null);
-    setMessage(null);
-    try {
+  const handleSavePriorities = () =>
+    runAction(async () => {
       const saved = await api.savePriorities(priorities);
       setPriorities(saved);
       await onRefreshAll();
-      setMessage(t.settings.prioritiesSaved);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+      return t.settings.prioritiesSaved;
+    });
 
-  const handleScanAlpha = async () => {
-    setBusy(true);
-    setError(null);
-    setMessage(null);
-    try {
+  const handleScanAlpha = () =>
+    runAction(async () => {
       const res = await api.scanAlphaFolder(forceAlphaRescan);
       const issues = [...(res.errors || []), ...(res.warnings || [])].map((item) =>
         formatStructuredMessage(item, locale),
       );
-      setMessage(
+      await onRefreshAll();
+      return (
         fmt(t.settings.scanDone, {
           folder: res.folder,
           imported: res.imported.length,
           skipped: res.skipped.length,
-        }) + (issues.length ? ` (${issues.join(', ')})` : ''),
+        }) + (issues.length ? ` (${issues.join(', ')})` : '')
       );
-      await onRefreshAll();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
-  const handleSavePrivacy = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.savePrivacy({
-        enabled: privEnabled,
-        home_lat: homeLat ? Number(homeLat) : null,
-        home_lon: homeLon ? Number(homeLon) : null,
-        radius_m: Number(radiusM) || 300,
-      });
-      privDirtyRef.current = { enabled: false, homeLat: false, homeLon: false, radiusM: false };
-      setMessage(t.settings.privacySaved);
-      await onRefreshAll();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const handleSavePrivacy = () =>
+    runAction(
+      async () => {
+        await api.savePrivacy({
+          enabled: privEnabled,
+          home_lat: homeLat ? Number(homeLat) : null,
+          home_lon: homeLon ? Number(homeLon) : null,
+          radius_m: Number(radiusM) || 300,
+        });
+        privDirtyRef.current = { enabled: false, homeLat: false, homeLon: false, radiusM: false };
+        await onRefreshAll();
+        return t.settings.privacySaved;
+      },
+      { clearMessage: false },
+    );
 
   const handleUseBrowserHomeCoords = async () => {
     setGeoBusy(true);
@@ -384,35 +353,19 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
     }
   };
 
-  const handleClearDemo = async () => {
-    setBusy(true);
-    setError(null);
-    setMessage(null);
-    try {
+  const handleClearDemo = () =>
+    runAction(async () => {
       await api.clearDemo();
-      setMessage(t.settings.demoClearedMsg);
       await onRefreshAll();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+      return t.settings.demoClearedMsg;
+    });
 
-  const handleResetDemo = async () => {
-    setBusy(true);
-    setError(null);
-    setMessage(null);
-    try {
+  const handleResetDemo = () =>
+    runAction(async () => {
       await api.resetDemo();
-      setMessage(t.settings.demoSeededMsg);
       await onRefreshAll();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+      return t.settings.demoSeededMsg;
+    });
 
   return (
     <>

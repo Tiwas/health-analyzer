@@ -873,9 +873,9 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
     }
   };
 
-  const buildCurrentRoutePayload = (desc?: string): PlannedRoute => ({
+  const buildCurrentRoutePayload = (): PlannedRoute => ({
     name: routeName.trim() || t.planner.defaultName,
-    description: desc ?? APP_CONFIG.appName,
+    description: APP_CONFIG.appName,
     activity_profile: profile,
     anchors: state.anchors,
     segments: state.segments,
@@ -889,7 +889,7 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
   const handleExportGpx = async (): Promise<boolean> => {
     if (flatCoordinates.length < 2) return false;
     try {
-      const payload = buildCurrentRoutePayload(APP_CONFIG.appName);
+      const payload = buildCurrentRoutePayload();
       const blob = await api.exportPreviewGpx(payload);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');

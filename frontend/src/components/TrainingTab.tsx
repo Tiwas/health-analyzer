@@ -341,6 +341,11 @@ export function TrainingTab({
                     <td className="mono">{formatDuration(act.duration_sec, locale)}</td>
                     <td className="mono">
                       +{Math.round(act.corrected_gain_m ?? act.elevation_gain_m)} {t.common.meterUnit}
+                      {act.corrected_gain_m == null && (
+                        <span style={{ fontSize: 10.5, color: 'var(--muted)', marginLeft: 4 }}>
+                          ({t.route3d.rawPrefix})
+                        </span>
+                      )}
                     </td>
                     <td className="mono">
                       {formatSpeedKmh(act.avg_speed_mps, locale)}
@@ -419,6 +424,11 @@ export function TrainingTab({
                 <div className="kpi-label">{t.training.elevationRawVsCorr}</div>
                 <div className="kpi-value" style={{ fontSize: 18 }}>
                   +{Math.round(selectedDetail.corrected_gain_m ?? selectedDetail.elevation_gain_m)} {t.common.meterUnit}
+                  {selectedDetail.corrected_gain_m == null && (
+                    <span style={{ fontSize: 11.5, color: 'var(--muted)', fontWeight: 400, marginLeft: 5 }}>
+                      ({t.route3d.rawPrefix})
+                    </span>
+                  )}
                 </div>
                 <div className="kpi-sub">
                   {t.training.rawGps}: +{Math.round(selectedDetail.elevation_gain_m)} {t.common.meterUnit}

@@ -1,8 +1,9 @@
 import { LOCALES, type LocaleCode } from '../i18n';
 
 export function formatDuration(seconds: number | null | undefined, locale: LocaleCode = 'nb'): string {
+  if (seconds === null || seconds === undefined || Number.isNaN(seconds)) return '–';
   const c = LOCALES[locale].dict.common;
-  if (!seconds || seconds <= 0) return `0${c.minShort}`;
+  if (seconds <= 0) return `0${c.minShort}`;
   const total = Math.round(seconds);
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
@@ -13,9 +14,10 @@ export function formatDuration(seconds: number | null | undefined, locale: Local
 }
 
 export function formatHours(seconds: number | null | undefined, locale: LocaleCode = 'nb'): string {
+  if (seconds === null || seconds === undefined || Number.isNaN(seconds)) return '–';
   const { dict, intlLocale } = LOCALES[locale];
   const unit = dict.common.hourShort;
-  if (!seconds || seconds <= 0) {
+  if (seconds <= 0) {
     return `${(0).toLocaleString(intlLocale, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ${unit}`;
   }
   const num = (seconds / 3600).toLocaleString(intlLocale, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
@@ -23,8 +25,9 @@ export function formatHours(seconds: number | null | undefined, locale: LocaleCo
 }
 
 export function formatDistance(meters: number | null | undefined, locale: LocaleCode = 'nb'): string {
+  if (meters === null || meters === undefined || Number.isNaN(meters)) return '–';
   const { dict, intlLocale } = LOCALES[locale];
-  if (!meters || meters <= 0) {
+  if (meters <= 0) {
     return `${(0).toLocaleString(intlLocale, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ${dict.common.kmUnit}`;
   }
   if (meters < 1000) return `${Math.round(meters)} ${dict.common.meterUnit}`;
@@ -33,9 +36,10 @@ export function formatDistance(meters: number | null | undefined, locale: Locale
 }
 
 export function formatSpeedKmh(mps: number | null | undefined, locale: LocaleCode = 'nb'): string {
+  if (mps === null || mps === undefined || Number.isNaN(mps)) return '–';
   const { dict, intlLocale } = LOCALES[locale];
   const unit = dict.common.speedUnit;
-  if (!mps || mps <= 0) {
+  if (mps <= 0) {
     return `${(0).toLocaleString(intlLocale, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ${unit}`;
   }
   const val = (mps * 3.6).toLocaleString(intlLocale, { minimumFractionDigits: 1, maximumFractionDigits: 1 });

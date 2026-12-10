@@ -30,14 +30,18 @@ function formatApiErrorDetail(detail: unknown, status: number): string {
   return `HTTP ${status}`;
 }
 
+async function parseErrorResponse(resp: Response): Promise<Error> {
+  const body = await resp.json().catch(() => ({}));
+  return new Error(formatApiErrorDetail(body.detail, resp.status));
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(url, {
     headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
     ...init,
   });
   if (!resp.ok) {
-    const body = await resp.json().catch(() => ({}));
-    throw new Error(formatApiErrorDetail(body.detail, resp.status));
+    throw await parseErrorResponse(resp);
   }
   return resp.json() as Promise<T>;
 }
@@ -77,8 +81,7 @@ export const api = {
         headers: { 'Content-Type': 'application/json' },
       });
       if (!resp.ok) {
-        const body = await resp.json().catch(() => ({}));
-        throw new Error(formatApiErrorDetail(body.detail, resp.status));
+        throw await parseErrorResponse(resp);
       }
       const batch = (await resp.json()) as ActivitySummary[];
       all.push(...batch);
@@ -112,8 +115,7 @@ export const api = {
     fd.append('file', file);
     const resp = await fetch('/api/activities/upload', { method: 'POST', body: fd });
     if (!resp.ok) {
-      const body = await resp.json().catch(() => ({}));
-      throw new Error(formatApiErrorDetail(body.detail, resp.status));
+      throw await parseErrorResponse(resp);
     }
     return resp.json() as Promise<{
       id: number;
@@ -177,8 +179,7 @@ export const api = {
       body: JSON.stringify(route),
     });
     if (!resp.ok) {
-      const body = await resp.json().catch(() => ({}));
-      throw new Error(formatApiErrorDetail(body.detail, resp.status));
+      throw await parseErrorResponse(resp);
     }
     return resp.blob();
   },
@@ -207,8 +208,7 @@ export const api = {
     fd.append('file', file);
     const resp = await fetch(`/api/routes/import?track_index=${trackIndex}`, { method: 'POST', body: fd });
     if (!resp.ok) {
-      const body = await resp.json().catch(() => ({}));
-      throw new Error(formatApiErrorDetail(body.detail, resp.status));
+      throw await parseErrorResponse(resp);
     }
     return resp.json() as Promise<
       PlannedRoute & {

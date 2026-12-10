@@ -84,9 +84,9 @@ async def send_route_to_garmin(req: SendToGarminRequest) -> dict[str, Any]:
     )
     try:
         return await run_in_threadpool(write_gpx_to_garmin_device, req.target_dir, req.route.name, xml)
+    except DomainError as exc:
+        raise api_error(exc.status_code, exc.code, exc.message, **exc.params) from exc
     except ValueError as exc:
-        if str(exc) == "GARMIN_DEVICE_NOT_FOUND":
-            raise api_error(404, "GARMIN_DEVICE_NOT_FOUND", "Garmin USB device is not connected or unavailable.") from exc
         raise api_error(400, "GARMIN_WRITE_FAILED", f"Could not write route to Garmin device: {exc}", reason=str(exc)) from exc
     except OSError as exc:
         raise api_error(500, "GARMIN_WRITE_FAILED", f"Could not write route to Garmin device: {exc}", reason=str(exc)) from exc

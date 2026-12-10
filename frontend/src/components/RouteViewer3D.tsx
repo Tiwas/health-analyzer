@@ -831,7 +831,7 @@ export function RouteViewer3D({
       distKm: number;
       eleRaw: number | null;
       eleCorr: number | null;
-      speedKmh: number;
+      speedKmh: number | null;
       hr: number | null;
     }[] = [];
     let lastIdx = -1;
@@ -845,7 +845,7 @@ export function RouteViewer3D({
         distKm: Number((p.dist_m / 1000).toFixed(2)),
         eleRaw: p.ele_raw,
         eleCorr: p.ele_corrected ?? p.ele_raw,
-        speedKmh: p.speed_mps ? Number((p.speed_mps * 3.6).toFixed(1)) : 0,
+        speedKmh: p.speed_mps != null ? Number((p.speed_mps * 3.6).toFixed(1)) : null,
         hr: p.hr,
       });
     }
@@ -1373,14 +1373,17 @@ export function RouteViewer3D({
             <div className="mono" style={{ fontWeight: 700 }}>
               {activePoint.ele_corrected ?? activePoint.ele_raw ?? '–'} {t.common.meterUnit}{' '}
               <span style={{ color: 'var(--muted)', fontWeight: 400 }}>
-                ({t.route3d.rawPrefix}: {activePoint.ele_raw ?? '–'} {t.common.meterUnit})
+                {activePoint.ele_corrected != null
+                  ? `(${t.route3d.rawPrefix}: ${activePoint.ele_raw ?? '–'} ${t.common.meterUnit})`
+                  : `(${t.route3d.rawPrefix})`}
               </span>
             </div>
           </div>
           <div>
             <span style={{ color: 'var(--muted)', fontSize: 12 }}>{t.route3d.gradeHr}</span>
             <div className="mono" style={{ fontWeight: 700 }}>
-              {activePoint.grade_pct ?? 0}% · {activePoint.hr ? `${activePoint.hr} ${t.common.bpmUnit}` : '–'}
+              {activePoint.grade_pct != null ? `${activePoint.grade_pct}%` : '–'} ·{' '}
+              {activePoint.hr != null ? `${activePoint.hr} ${t.common.bpmUnit}` : '–'}
             </div>
           </div>
         </div>

@@ -18,13 +18,19 @@ from .priority import detect_and_resolve_overlaps, normalize_utc_iso
 
 logger = logging.getLogger(__name__)
 
-OAUTH_PROVIDERS: dict[str, dict[str, str]] = {
+OAUTH_PROVIDERS: dict[str, dict[str, Any]] = {
     "oura": {
         "label": "Oura Ring",
         "auth_type": "oauth2",
         "authorize_url": "https://cloud.ouraring.com/oauth/authorize",
         "token_url": "https://api.ouraring.com/oauth/token",
         "scope": "email personal daily heartrate workout tag spo2 stress heart_health",
+        "env_client_id": "oura_client_id",
+        "env_client_secret": "oura_client_secret",
+        "env_api_key": "",
+        "extra_authorize_params": {},
+        "extra_token_params": {},
+        "unwrap_body": False,
     },
     "withings": {
         "label": "Withings",
@@ -32,6 +38,12 @@ OAUTH_PROVIDERS: dict[str, dict[str, str]] = {
         "authorize_url": "https://account.withings.com/oauth2_user/authorize2",
         "token_url": "https://wbsapi.withings.net/v2/oauth2",
         "scope": "user.metrics",
+        "env_client_id": "withings_client_id",
+        "env_client_secret": "withings_client_secret",
+        "env_api_key": "",
+        "extra_authorize_params": {},
+        "extra_token_params": {"action": "requesttoken"},
+        "unwrap_body": True,
     },
     "strava": {
         "label": "Strava",
@@ -39,6 +51,12 @@ OAUTH_PROVIDERS: dict[str, dict[str, str]] = {
         "authorize_url": "https://www.strava.com/oauth/authorize",
         "token_url": "https://www.strava.com/api/v3/oauth/token",
         "scope": "read,activity:read_all",
+        "env_client_id": "strava_client_id",
+        "env_client_secret": "strava_client_secret",
+        "env_api_key": "",
+        "extra_authorize_params": {"approval_prompt": "auto"},
+        "extra_token_params": {},
+        "unwrap_body": False,
     },
     "intervals": {
         "label": "Intervals.icu",
@@ -46,20 +64,40 @@ OAUTH_PROVIDERS: dict[str, dict[str, str]] = {
         "authorize_url": "",
         "token_url": "",
         "scope": "",
+        "env_client_id": "",
+        "env_client_secret": "",
+        "env_api_key": "intervals_api_key",
+        "extra_authorize_params": {},
+        "extra_token_params": {},
+        "unwrap_body": False,
     },
 }
 
 
 def _env_credentials(provider: str) -> tuple[str, str, str]:
-    if provider == "oura":
-        return config.settings.oura_client_id, config.settings.oura_client_secret, ""
-    if provider == "withings":
-        return config.settings.withings_client_id, config.settings.withings_client_secret, ""
-    if provider == "strava":
-        return config.settings.strava_client_id, config.settings.strava_client_secret, ""
-    if provider == "intervals":
-        return "", "", config.settings.intervals_api_key
-    return "", "", ""
+    meta = OAUTH_PROVIDERS.get(provider)
+    if not meta:
+        return "", "", ""
+    cid_attr = meta.get("env_client_id", "")
+    csec_attr = meta.get("env_client_secret", "")
+    key_attr = meta.get("env_api_key", "")
+    return (
+        getattr(config.settings, cid_attr, "") if cid_attr else "",
+        getattr(config.settings, csec_attr, "") if csec_attr else "",
+        getattr(config.settings, key_attr, "") if key_attr else "",
+    )
+
+
+def _resolve_token_expiry(payload: dict[str, Any], provider: str) -> datetime:
+    if payload.get("expires_at"):
+        return datetime.fromtimestamp(float(payload["expires_at"]), tz=timezone.utc)
+    raw_exp = payload.get("expires_in")
+    if raw_exp is None:
+        logger.warning("OAuth response for %s omitted expires_in; defaulting expiry to 3600s.", provider)
+        exp_sec = 3600
+    else:
+        exp_sec = int(raw_exp)
+    return datetime.now(timezone.utc) + timedelta(seconds=exp_sec)
 
 
 def get_provider_record(provider: str) -> dict[str, Any]:
@@ -73,7 +111,7 @@ def get_provider_record(provider: str) -> dict[str, Any]:
         d = dict(row)
         d["client_id"] = d.get("client_id") or env_cid
         d["client_secret"] = d.get("client_secret") or env_csec
-        if provider == "intervals" and not d.get("access_token") and env_key:
+        if meta["auth_type"] == "api_key" and not d.get("access_token") and env_key:
             d["access_token"] = env_key
         return d
     return {
@@ -81,7 +119,7 @@ def get_provider_record(provider: str) -> dict[str, Any]:
         "auth_type": meta["auth_type"],
         "client_id": env_cid,
         "client_secret": env_csec,
-        "access_token": env_key if provider == "intervals" else "",
+        "access_token": env_key if meta["auth_type"] == "api_key" else "",
         "refresh_token": "",
         "expires_at": None,
         "scope": meta["scope"],
@@ -188,9 +226,8 @@ def build_authorize_url(provider: str, redirect_uri: str, frontend_origin: str =
         "redirect_uri": redirect_uri,
         "scope": meta["scope"],
         "state": state,
+        **(meta.get("extra_authorize_params") or {}),
     }
-    if provider == "strava":
-        params["approval_prompt"] = "auto"
     return f"{meta['authorize_url']}?{urlencode(params)}"
 
 
@@ -220,30 +257,25 @@ async def exchange_oauth_code(provider: str, code: str, state: str | None) -> st
         "client_id": rec["client_id"],
         "client_secret": rec["client_secret"],
         "redirect_uri": redirect_uri,
+        **(meta.get("extra_token_params") or {}),
     }
-    if provider == "withings":
-        form["action"] = "requesttoken"
 
     async with httpx.AsyncClient(timeout=25.0) as client:
         resp = await client.post(meta["token_url"], data=form)
         resp.raise_for_status()
         payload = resp.json()
 
-    if provider == "withings":
+    if meta.get("unwrap_body"):
         if payload.get("status") != 0:
-            raise RuntimeError(f"Withings token-feil: {payload}")
+            raise RuntimeError(f"{meta['label']} token error: {payload}")
         payload = payload.get("body") or {}
 
     access_token = payload.get("access_token")
     refresh_token = payload.get("refresh_token", "")
     if not access_token:
-        raise RuntimeError(f"Mottok ikke access_token fra {meta['label']}.")
+        raise RuntimeError(f"Missing access_token from {meta['label']}.")
 
-    if payload.get("expires_at"):
-        exp_dt = datetime.fromtimestamp(float(payload["expires_at"]), tz=timezone.utc)
-    else:
-        exp_sec = int(payload.get("expires_in", 86400))
-        exp_dt = datetime.now(timezone.utc) + timedelta(seconds=exp_sec)
+    exp_dt = _resolve_token_expiry(payload, provider)
 
     with get_conn() as conn:
         conn.execute(
@@ -265,7 +297,7 @@ async def _ensure_valid_access_token(provider: str, client: httpx.AsyncClient) -
     rec = get_provider_record(provider)
     token = rec.get("access_token") or ""
     if not token:
-        raise RuntimeError(f"{OAUTH_PROVIDERS[provider]['label']} er ikke koblet til.")
+        raise RuntimeError(f"{OAUTH_PROVIDERS[provider]['label']} is not connected.")
 
     if rec["auth_type"] != "oauth2":
         return token
@@ -295,28 +327,23 @@ async def _ensure_valid_access_token(provider: str, client: httpx.AsyncClient) -
         "refresh_token": refresh_tok,
         "client_id": rec["client_id"],
         "client_secret": rec["client_secret"],
+        **(meta.get("extra_token_params") or {}),
     }
-    if provider == "withings":
-        form["action"] = "requesttoken"
 
     resp = await client.post(meta["token_url"], data=form)
     resp.raise_for_status()
     payload = resp.json()
-    if provider == "withings":
+    if meta.get("unwrap_body"):
         if payload.get("status") != 0:
-            raise RuntimeError(f"Withings refresh feilet: {payload}")
+            raise RuntimeError(f"{meta['label']} token refresh failed: {payload}")
         payload = payload.get("body") or {}
 
     new_access = payload.get("access_token")
     new_refresh = payload.get("refresh_token") or refresh_tok
     if not new_access:
-        raise RuntimeError(f"Kunne ikke fornye token for {meta['label']}.")
+        raise RuntimeError(f"Could not refresh token for {meta['label']}.")
 
-    exp_dt = (
-        datetime.fromtimestamp(float(payload["expires_at"]), tz=timezone.utc)
-        if payload.get("expires_at")
-        else datetime.now(timezone.utc) + timedelta(seconds=int(payload.get("expires_in", 86400)))
-    )
+    exp_dt = _resolve_token_expiry(payload, provider)
     with get_conn() as conn:
         conn.execute(
             "UPDATE provider_tokens SET access_token = ?, refresh_token = ?, expires_at = ?, updated_at = CURRENT_TIMESTAMP WHERE provider = ?",
@@ -327,7 +354,7 @@ async def _ensure_valid_access_token(provider: str, client: httpx.AsyncClient) -
 
 async def sync_provider(provider: str, days_back: int = 14) -> dict[str, Any]:
     if provider not in OAUTH_PROVIDERS:
-        raise ValueError(f"Ukjent leverandør: {provider}")
+        raise DomainError("UNKNOWN_PROVIDER", f"Unknown provider: {provider}.", status_code=404, provider=provider)
 
     end_d = date.today()
     start_d = end_d - timedelta(days=max(1, days_back))

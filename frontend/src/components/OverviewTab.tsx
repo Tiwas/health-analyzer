@@ -252,6 +252,11 @@ export function OverviewTab({ data, onOpenActivity3D, onGoToTab }: OverviewTabPr
                   <td className="mono">{formatDuration(act.duration_sec, locale)}</td>
                   <td className="mono">
                     +{Math.round(act.corrected_gain_m ?? act.elevation_gain_m)} {t.common.meterUnit}
+                    {act.corrected_gain_m == null && (
+                      <span style={{ fontSize: 10.5, color: 'var(--muted)', marginLeft: 4 }}>
+                        ({t.route3d.rawPrefix})
+                      </span>
+                    )}
                   </td>
                   <td className="mono">{formatSpeedKmh(act.avg_speed_mps, locale)}</td>
                   <td className="mono">{act.avg_hr ? `${act.avg_hr} ${t.common.bpmUnit}` : '–'}</td>

@@ -13,6 +13,7 @@ from typing import Any
 from defusedxml import ElementTree as ET
 
 from .. import config
+from ..errors import DomainError
 
 logger = logging.getLogger(__name__)
 
@@ -212,7 +213,11 @@ def write_gpx_to_garmin_device(target_dir_str: str, route_name: str, gpx_xml: st
     devices = discover_garmin_usb_devices()
     matched = next((d for d in devices if d["target_dir"] == requested), None)
     if not matched:
-        raise ValueError("GARMIN_DEVICE_NOT_FOUND")
+        raise DomainError(
+            "GARMIN_DEVICE_NOT_FOUND",
+            "Garmin USB device is not connected or unavailable.",
+            status_code=404,
+        )
 
     target_dir = Path(matched["target_dir"])
     target_dir.mkdir(parents=True, exist_ok=True)
