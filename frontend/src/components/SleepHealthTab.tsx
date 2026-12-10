@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -52,8 +52,16 @@ export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabPr
   const { t, locale, fmt } = useI18n();
   const [selectedDate, setSelectedDate] = useState<string>(sleep[sleep.length - 1]?.date || '');
 
-  const activeSleep = sleep.find((s) => s.date === selectedDate) || sleep[sleep.length - 1];
-  const activeDate = activeSleep?.date || selectedDate;
+  const hasSelectedInData =
+    Boolean(selectedDate) &&
+    (sleep.some((s) => s.date === selectedDate) || health.some((h) => h.date === selectedDate));
+  const activeDate =
+    (hasSelectedInData ? selectedDate : '') ||
+    sleep[sleep.length - 1]?.date ||
+    health[health.length - 1]?.date ||
+    '';
+  const activeSleep =
+    sleep.find((s) => s.date === activeDate) || (!hasSelectedInData ? sleep[sleep.length - 1] : undefined);
   const activeHealth = health.find((h) => h.date === activeDate);
   const displayedHrv = activeSleep?.avg_hrv ?? activeHealth?.hrv_ms ?? null;
   const hrvSourceLabel =
@@ -66,14 +74,231 @@ export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabPr
   const activeTags = Array.from(
     new Set([...(activeHealth?.tags || []), ...(activeSleep?.tags || [])].filter(Boolean)),
   );
-  const hasBodyFitness =
-    activeHealth != null &&
-    (activeHealth.muscle_mass_kg != null ||
-      activeHealth.bmi != null ||
-      activeHealth.vo2_max != null ||
-      activeHealth.fitness_age != null ||
-      activeHealth.spo2_avg != null ||
-      activeTags.length > 0);
+
+  const periodStats = useMemo(() => {
+    const hrvVals = health.map((h) => h.hrv_ms).filter((v): v is number => v != null);
+    const sleepHrvVals = sleep.map((s) => s.avg_hrv).filter((v): v is number => v != null);
+    const hrvPool = hrvVals.length > 0 ? hrvVals : sleepHrvVals;
+    const avgHrv = hrvPool.length > 0 ? Math.round(hrvPool.reduce((a, b) => a + b, 0) / hrvPool.length) : null;
+
+    const rhrVals = health.map((h) => h.resting_hr).filter((v): v is number => v != null);
+    const avgRhr = rhrVals.length > 0 ? Math.round(rhrVals.reduce((a, b) => a + b, 0) / rhrVals.length) : null;
+
+    const tempByDate = new Map<string, number>();
+    for (const s of sleep) {
+      if (s.temp_deviation_c != null) tempByDate.set(s.date, s.temp_deviation_c);
+    }
+    for (const h of health) {
+      if (h.temp_deviation_c != null) tempByDate.set(h.date, h.temp_deviation_c);
+    }
+    const tempVals = Array.from(tempByDate.values());
+    const avgTemp =
+      tempVals.length > 0
+        ? {
+            value: Number((tempVals.reduce((a, b) => a + b, 0) / tempVals.length).toFixed(1)),
+            count: tempVals.length,
+          }
+        : null;
+
+    const bpRows = health.filter(
+      (h): h is DailyHealth & { bp_systolic: number; bp_diastolic: number } =>
+        h.bp_systolic != null && h.bp_diastolic != null,
+    );
+    const bpAvg =
+      bpRows.length > 0
+        ? {
+            sys: Math.round(bpRows.reduce((a, b) => a + b.bp_systolic, 0) / bpRows.length),
+            dia: Math.round(bpRows.reduce((a, b) => a + b.bp_diastolic, 0) / bpRows.length),
+            count: bpRows.length,
+          }
+        : null;
+
+    return { avgHrv, avgRhr, avgTemp, bpAvg };
+  }, [health, sleep]);
+
+  const sortedHealthDesc = useMemo(
+    () => [...health].sort((a, b) => b.date.localeCompare(a.date)),
+    [health],
+  );
+
+  const pickLatestNumber = (
+    field: 'weight_kg' | 'body_fat_pct' | 'muscle_mass_kg' | 'bmi' | 'vo2_max' | 'fitness_age',
+  ): { value: number; date: string; isFallback: boolean } | null => {
+    const direct = activeHealth?.[field];
+    if (direct != null) {
+      return { value: direct, date: activeDate, isFallback: false };
+    }
+    const candidate =
+      sortedHealthDesc.find((h) => (!activeDate || h.date <= activeDate) && h[field] != null) ||
+      sortedHealthDesc.find((h) => h[field] != null);
+    if (!candidate || candidate[field] == null) return null;
+    return { value: candidate[field] as number, date: candidate.date, isFallback: true };
+  };
+
+  const formatTempSigned = (val: number) => `${val >= 0 ? '+' : ''}${val.toFixed(1)} ${t.common.celsiusUnit}`;
+
+  const vitalTiles = (() => {
+    const tiles: { key: string; label: string; value: string; sub?: string }[] = [];
+
+    const hrvVal = displayedHrv ?? periodStats.avgHrv;
+    if (hrvVal != null) {
+      tiles.push({
+        key: 'hrv',
+        label: t.sleep.hrv,
+        value: `${hrvVal} ${t.common.msUnit}`,
+        sub:
+          periodStats.avgHrv != null
+            ? fmt(t.sleep.periodAvg, { val: `${periodStats.avgHrv} ${t.common.msUnit}` })
+            : undefined,
+      });
+    }
+
+    const rhrVal = activeHealth?.resting_hr ?? periodStats.avgRhr;
+    if (rhrVal != null) {
+      tiles.push({
+        key: 'rhr',
+        label: t.sleep.rhr,
+        value: `${rhrVal} ${t.common.bpmUnit}`,
+        sub:
+          periodStats.avgRhr != null
+            ? fmt(t.sleep.periodAvg, { val: `${periodStats.avgRhr} ${t.common.bpmUnit}` })
+            : undefined,
+      });
+    }
+
+    const activeTemp = activeHealth?.temp_deviation_c ?? activeSleep?.temp_deviation_c ?? null;
+    if (activeTemp != null) {
+      tiles.push({
+        key: 'temp',
+        label: t.sleep.tempDeviation,
+        value: formatTempSigned(activeTemp),
+        sub:
+          periodStats.avgTemp && periodStats.avgTemp.count >= 2
+            ? fmt(t.sleep.periodAvg, { val: formatTempSigned(periodStats.avgTemp.value) })
+            : undefined,
+      });
+    } else if (periodStats.avgTemp != null) {
+      tiles.push({
+        key: 'temp',
+        label: t.sleep.tempDeviation,
+        value: formatTempSigned(periodStats.avgTemp.value),
+        sub: fmt(t.sleep.bpAvgSub, { count: periodStats.avgTemp.count }),
+      });
+    }
+
+    if (activeHealth?.bp_systolic != null && activeHealth?.bp_diastolic != null) {
+      tiles.push({
+        key: 'bp',
+        label: t.sleep.bloodPressure,
+        value: `${activeHealth.bp_systolic}/${activeHealth.bp_diastolic} ${t.common.mmhgUnit}`,
+        sub:
+          periodStats.bpAvg && periodStats.bpAvg.count >= 2
+            ? fmt(t.sleep.periodAvg, { val: `${periodStats.bpAvg.sys}/${periodStats.bpAvg.dia}` })
+            : undefined,
+      });
+    } else if (periodStats.bpAvg != null) {
+      tiles.push({
+        key: 'bp',
+        label: t.sleep.bloodPressure,
+        value: `${periodStats.bpAvg.sys}/${periodStats.bpAvg.dia} ${t.common.mmhgUnit}`,
+        sub: fmt(t.sleep.bpAvgSub, { count: periodStats.bpAvg.count }),
+      });
+    }
+
+    const activeReadiness = activeHealth?.readiness_score ?? activeSleep?.readiness_score ?? null;
+    if (activeReadiness != null) {
+      tiles.push({ key: 'readiness', label: t.sleep.readiness, value: String(activeReadiness) });
+    }
+    if (activeHealth?.resilience_level) {
+      tiles.push({ key: 'resilience', label: t.sleep.resilience, value: activeHealth.resilience_level });
+    }
+    if (activeHealth?.vascular_age != null) {
+      tiles.push({
+        key: 'vascular_age',
+        label: t.sleep.vascularAge,
+        value: fmt(t.common.yearsShort, { val: activeHealth.vascular_age }),
+      });
+    }
+
+    const activeResp = activeHealth?.respiration_avg ?? activeSleep?.avg_respiration ?? null;
+    if (activeResp != null) {
+      tiles.push({
+        key: 'respiration',
+        label: t.sleep.respiration,
+        value: `${activeResp} ${t.common.brpmUnit}`,
+      });
+    }
+
+    if (activeHealth?.spo2_avg != null) {
+      tiles.push({ key: 'spo2', label: t.sleep.dailySpo2, value: `${activeHealth.spo2_avg}%` });
+    }
+
+    const vo2 = pickLatestNumber('vo2_max');
+    if (vo2) {
+      tiles.push({
+        key: 'vo2_max',
+        label: t.sleep.vo2Max,
+        value: String(vo2.value),
+        sub: vo2.isFallback ? fmt(t.sleep.latestSub, { date: formatDateShort(vo2.date, locale) }) : undefined,
+      });
+    }
+
+    const fitAge = pickLatestNumber('fitness_age');
+    if (fitAge) {
+      tiles.push({
+        key: 'fitness_age',
+        label: t.sleep.fitnessAge,
+        value: fmt(t.common.yearsShort, { val: fitAge.value }),
+        sub: fitAge.isFallback ? fmt(t.sleep.latestSub, { date: formatDateShort(fitAge.date, locale) }) : undefined,
+      });
+    }
+
+    const weight = pickLatestNumber('weight_kg');
+    if (weight) {
+      tiles.push({
+        key: 'weight',
+        label: t.sleep.weight,
+        value: `${weight.value} ${t.common.kgUnit}`,
+        sub: weight.isFallback ? fmt(t.sleep.latestSub, { date: formatDateShort(weight.date, locale) }) : undefined,
+      });
+    }
+
+    const bodyFat = pickLatestNumber('body_fat_pct');
+    if (bodyFat) {
+      tiles.push({
+        key: 'body_fat',
+        label: t.sleep.bodyFat,
+        value: `${bodyFat.value}%`,
+        sub: bodyFat.isFallback
+          ? fmt(t.sleep.latestSub, { date: formatDateShort(bodyFat.date, locale) })
+          : undefined,
+      });
+    }
+
+    const muscle = pickLatestNumber('muscle_mass_kg');
+    if (muscle) {
+      tiles.push({
+        key: 'muscle',
+        label: t.sleep.muscleMass,
+        value: `${muscle.value} ${t.common.kgUnit}`,
+        sub: muscle.isFallback ? fmt(t.sleep.latestSub, { date: formatDateShort(muscle.date, locale) }) : undefined,
+      });
+    }
+
+    const bmi = pickLatestNumber('bmi');
+    if (bmi) {
+      tiles.push({
+        key: 'bmi',
+        label: t.sleep.bmi,
+        value: String(bmi.value),
+        sub: bmi.isFallback ? fmt(t.sleep.latestSub, { date: formatDateShort(bmi.date, locale) }) : undefined,
+      });
+    }
+
+    return tiles;
+  })();
+
+  const hasBodyFitness = vitalTiles.length > 0 || activeTags.length > 0;
 
   // Normalize Garmin / Oura sleep stage span objects into displayable timeline segments
   const normalizedStages = (() => {
@@ -203,71 +428,51 @@ export function SleepHealthTab({ sleep, health, correlations }: SleepHealthTabPr
 
       {(hasBodyFitness || (normalizedStages.length > 0 && stageTotalWeight > 0)) && (
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          {hasBodyFitness && activeHealth && (
+          {hasBodyFitness && (
             <>
               <div className="card-title">{t.sleep.bodyAndFitness}</div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 18, alignItems: 'center', fontSize: 13 }}>
-                {activeHealth.muscle_mass_kg != null && (
-                  <div>
-                    <span style={{ color: 'var(--muted)', fontSize: 11.5 }}>{t.sleep.muscleMass}</span>
-                    <div className="mono" style={{ fontWeight: 700 }}>
-                      {activeHealth.muscle_mass_kg} {t.common.kgUnit}
+              {vitalTiles.length > 0 && (
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fill, minmax(145px, 1fr))',
+                    gap: '12px 18px',
+                    fontSize: 13,
+                  }}
+                >
+                  {vitalTiles.map((tile) => (
+                    <div key={tile.key}>
+                      <span style={{ color: 'var(--muted)', fontSize: 11.5 }}>{tile.label}</span>
+                      <div className="mono" style={{ fontWeight: 700, fontSize: 14 }}>
+                        {tile.value}
+                      </div>
+                      {tile.sub && (
+                        <div style={{ color: 'var(--muted)', fontSize: 11 }}>{tile.sub}</div>
+                      )}
                     </div>
-                  </div>
-                )}
-                {activeHealth.bmi != null && (
-                  <div>
-                    <span style={{ color: 'var(--muted)', fontSize: 11.5 }}>{t.sleep.bmi}</span>
-                    <div className="mono" style={{ fontWeight: 700 }}>
-                      {activeHealth.bmi}
-                    </div>
-                  </div>
-                )}
-                {activeHealth.vo2_max != null && (
-                  <div>
-                    <span style={{ color: 'var(--muted)', fontSize: 11.5 }}>{t.sleep.vo2Max}</span>
-                    <div className="mono" style={{ fontWeight: 700 }}>
-                      {activeHealth.vo2_max}
-                    </div>
-                  </div>
-                )}
-                {activeHealth.fitness_age != null && (
-                  <div>
-                    <span style={{ color: 'var(--muted)', fontSize: 11.5 }}>{t.sleep.fitnessAge}</span>
-                    <div className="mono" style={{ fontWeight: 700 }}>
-                      {fmt(t.common.yearsShort, { val: activeHealth.fitness_age })}
-                    </div>
-                  </div>
-                )}
-                {activeHealth.spo2_avg != null && (
-                  <div>
-                    <span style={{ color: 'var(--muted)', fontSize: 11.5 }}>{t.sleep.dailySpo2}</span>
-                    <div className="mono" style={{ fontWeight: 700 }}>
-                      {activeHealth.spo2_avg}%
-                    </div>
-                  </div>
-                )}
-                {activeTags.length > 0 && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                    <span style={{ color: 'var(--muted)', fontSize: 11.5 }}>{t.sleep.tagsLabel}:</span>
-                    {activeTags.map((tag) => (
-                      <span
-                        key={tag}
-                        style={{
-                          padding: '2px 8px',
-                          borderRadius: 999,
-                          fontSize: 11.5,
-                          background: 'rgba(56, 189, 248, 0.14)',
-                          border: '1px solid rgba(56, 189, 248, 0.35)',
-                          color: '#bae6fd',
-                        }}
-                      >
-                        {tag}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
+                  ))}
+                </div>
+              )}
+              {activeTags.length > 0 && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <span style={{ color: 'var(--muted)', fontSize: 11.5 }}>{t.sleep.tagsLabel}:</span>
+                  {activeTags.map((tag) => (
+                    <span
+                      key={tag}
+                      style={{
+                        padding: '2px 8px',
+                        borderRadius: 999,
+                        fontSize: 11.5,
+                        background: 'rgba(56, 189, 248, 0.14)',
+                        border: '1px solid rgba(56, 189, 248, 0.35)',
+                        color: '#bae6fd',
+                      }}
+                    >
+                      {tag}
+                    </span>
+                  ))}
+                </div>
+              )}
             </>
           )}
 

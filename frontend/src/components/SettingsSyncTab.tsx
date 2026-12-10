@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  Clock,
   Copy,
   Database,
   ExternalLink,
@@ -21,6 +22,7 @@ import {
 import { api } from '../api/client';
 import { formatStructuredMessage, hasOwnKey, useI18n, type StructuredMessage } from '../i18n';
 import type { ProviderStatus, SourcePriorities, SystemStatus } from '../types/garmin';
+import { formatDateTime } from '../utils/format';
 import {
   formatGeolocationError,
   getBrowserGeolocationEnabled,
@@ -436,6 +438,27 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
       return t.settings.demoSeededMsg;
     });
 
+  const handleAutoSyncIntervalChange = (hours: number) =>
+    runAction(async () => {
+      await api.updateAutoSync(hours);
+      await onRefreshAll();
+      return t.settings.autoSyncSaved;
+    });
+
+  const handleSyncAll = () =>
+    runAction(async () => {
+      const res = await api.syncAll(7);
+      await loadProvidersAndPriorities();
+      await onRefreshAll();
+      const errs = (res.errors || []).map((item) => formatStructuredMessage(item, locale));
+      if (res.synced_sources.length === 0 && errs.length === 0) {
+        return t.settings.syncAllNone;
+      }
+      const labels = res.synced_sources.map((s) => sourceLabel(s)).join(', ');
+      const okPart = res.synced_sources.length > 0 ? fmt(t.settings.syncAllDone, { sources: labels }) : '';
+      return [okPart, errs.length ? `(${errs.join(' | ')})` : ''].filter(Boolean).join(' ');
+    });
+
   return (
     <>
       <div className="page-header">
@@ -621,6 +644,56 @@ export function SettingsSyncTab({ status, onRefreshAll }: SettingsSyncTabProps) 
               </button>
             </div>
           </div>
+        </div>
+      </div>
+
+      {/* Automatic Background Sync */}
+      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div className="card-title">
+          <span>{t.settings.autoSyncTitle}</span>
+          <Clock size={15} />
+        </div>
+        <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)' }}>{t.settings.autoSyncHelp}</p>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+          <label htmlFor="auto-sync-interval" style={{ fontSize: 13, color: 'var(--muted)' }}>
+            {t.settings.autoSyncIntervalLabel}
+          </label>
+          <select
+            id="auto-sync-interval"
+            className="select"
+            value={status?.auto_sync?.interval_hours ?? 0}
+            disabled={busy}
+            onChange={(e) => handleAutoSyncIntervalChange(Number(e.target.value))}
+          >
+            <option value={0}>{t.settings.autoSyncOff}</option>
+            {[1, 3, 6, 12, 24].map((h) => (
+              <option key={h} value={h}>
+                {fmt(t.settings.autoSyncEveryHours, { hours: h })}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={busy || !status?.any_source_connected}
+            onClick={handleSyncAll}
+          >
+            <RefreshCw size={14} /> {t.settings.syncAllBtn}
+          </button>
+        </div>
+        <div style={{ fontSize: 12, color: 'var(--muted)', display: 'flex', flexWrap: 'wrap', gap: 14 }}>
+          <span>
+            {t.settings.lastSync}{' '}
+            <span className="mono">
+              {status?.last_sync_at ? formatDateTime(status.last_sync_at, locale) : t.settings.never}
+            </span>
+          </span>
+          {(status?.auto_sync?.interval_hours ?? 0) > 0 && status?.auto_sync?.next_auto_sync_at && (
+            <span>
+              {t.settings.nextAutoSync}{' '}
+              <span className="mono">{formatDateTime(status.auto_sync.next_auto_sync_at, locale)}</span>
+            </span>
+          )}
         </div>
       </div>
 
