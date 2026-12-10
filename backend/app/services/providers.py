@@ -16,7 +16,7 @@ from .. import config
 from ..db import get_conn, replace_own_activity_tracks, upsert_activity
 from ..errors import DomainError, OAuthCallbackError, structured_msg
 from .geo import haversine_m
-from .numbers import optional_float
+from .numbers import optional_float, parse_iso_date_prefix, validate_blood_pressure
 from .priority import detect_and_resolve_overlaps, normalize_utc_iso
 from .sample_data import auto_switch_personal_notice, ensure_personal_mode_on_write
 
@@ -437,7 +437,11 @@ async def _ensure_valid_access_token(provider: str, client: httpx.AsyncClient) -
     return new_access
 
 
-async def sync_provider(provider: str, days_back: int = 14) -> dict[str, Any]:
+async def sync_provider(
+    provider: str,
+    days_back: int = 14,
+    switch_data_mode: bool = True,
+) -> dict[str, Any]:
     if provider not in OAUTH_PROVIDERS:
         raise DomainError("UNKNOWN_PROVIDER", f"Unknown provider: {provider}.", status_code=404, provider=provider)
 
@@ -466,7 +470,7 @@ async def sync_provider(provider: str, days_back: int = 14) -> dict[str, Any]:
             int(res.get(k) or 0) > 0
             for k in ("activities", "workouts", "sleep_days", "health_days", "days")
         )
-        if wrote_any and ensure_personal_mode_on_write(conn):
+        if switch_data_mode and wrote_any and ensure_personal_mode_on_write(conn):
             res.setdefault("warnings", []).append(auto_switch_personal_notice())
     res["overlap_groups"] = overlaps
     return res
@@ -1073,11 +1077,26 @@ async def _sync_intervals(client: httpx.AsyncClient, api_key: str, start_s: str,
                 warnings.append(stream_warn)
         act_records.append((a, start_utc, start_estimated, pts))
 
+    invalid_bp_count = 0
     with get_conn() as conn:
         for w in wellness:
-            d_str = (w.get("id") or "")[:10]
-            if not d_str:
+            if not isinstance(w, dict):
                 continue
+            has_bp = w.get("systolic") is not None or w.get("diastolic") is not None
+            d_str = parse_iso_date_prefix(w.get("id"))
+            if not d_str:
+                if has_bp:
+                    invalid_bp_count += 1
+                continue
+            bp_sys: int | None = None
+            bp_dia: int | None = None
+            if has_bp:
+                validated = validate_blood_pressure(w.get("systolic"), w.get("diastolic"))
+                if validated is not None:
+                    bp_sys = int(round(validated[0]))
+                    bp_dia = int(round(validated[1]))
+                else:
+                    invalid_bp_count += 1
             conn.execute(
                 """
                 INSERT INTO daily_health (date, source, steps, step_goal, resting_hr, hrv_ms, weight_kg, spo2_avg, bp_systolic, bp_diastolic, vo2_max)
@@ -1099,8 +1118,8 @@ async def _sync_intervals(client: httpx.AsyncClient, api_key: str, start_s: str,
                     w.get("hrv"),
                     w.get("weight"),
                     w.get("spO2"),
-                    int(round(float(w["systolic"]))) if w.get("systolic") is not None else None,
-                    int(round(float(w["diastolic"]))) if w.get("diastolic") is not None else None,
+                    bp_sys,
+                    bp_dia,
                     w.get("vo2max"),
                 ),
             )
@@ -1123,6 +1142,9 @@ async def _sync_intervals(client: httpx.AsyncClient, api_key: str, start_s: str,
                         w.get("hrv"),
                     ),
                 )
+
+        if invalid_bp_count > 0:
+            logger.warning("Skipped %d invalid Intervals.icu blood pressure reading(s).", invalid_bp_count)
 
         for a, start_utc, start_estimated, pts in act_records:
             ext_id = f"intervals_{a.get('id')}"

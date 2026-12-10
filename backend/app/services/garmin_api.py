@@ -14,7 +14,7 @@ from .. import config
 from ..config import settings
 from ..db import get_conn, replace_own_activity_tracks, upsert_activity
 from ..errors import DomainError, structured_msg
-from .numbers import optional_float
+from .numbers import optional_float, parse_iso_date_prefix, strict_finite_number, validate_blood_pressure
 from .parsers import parse_fit_bytes
 from .priority import detect_and_resolve_overlaps, normalize_utc_iso
 from .sample_data import auto_switch_personal_notice, ensure_personal_mode_on_write
@@ -192,7 +192,12 @@ class GarminPersonalApiService:
                 chunks.append(chunk)
             return b"".join(chunks)
 
-    async def sync_recent_data(self, days_back: int = 14, include_fit_files: bool = True) -> dict[str, Any]:
+    async def sync_recent_data(
+        self,
+        days_back: int = 14,
+        include_fit_files: bool = True,
+        switch_data_mode: bool = True,
+    ) -> dict[str, Any]:
         if not self.is_configured():
             raise DomainError(
                 "GARMIN_KEY_NOT_CONFIGURED",
@@ -295,6 +300,7 @@ class GarminPersonalApiService:
                 return daily_map.setdefault(d_str, {"date": d_str, "source": "garmin_api"})
 
             chunk_end = end_d
+            invalid_bp_counter = [0]
             while chunk_end >= start_d:
                 chunk_start = max(start_d, chunk_end - timedelta(days=27))
                 cs, ce = chunk_start.isoformat(), chunk_end.isoformat()
@@ -316,7 +322,12 @@ class GarminPersonalApiService:
                             params=params,
                             allow_not_found=(handler == "blood_pressure"),
                         )
-                        self._merge_range_health(data, handler, ensure_day)
+                        self._merge_range_health(
+                            data,
+                            handler,
+                            ensure_day,
+                            invalid_bp_counter=invalid_bp_counter,
+                        )
                     except Exception as exc:
                         logger.warning(
                             "Garmin health %s (%s..%s) error (%s): %s",
@@ -368,6 +379,12 @@ class GarminPersonalApiService:
                     )
 
                 chunk_end = chunk_start - timedelta(days=1)
+
+            if invalid_bp_counter[0] > 0:
+                logger.warning(
+                    "Skipped %d invalid Garmin blood pressure reading(s) during sync.",
+                    invalid_bp_counter[0],
+                )
 
             # 3. Fitness age (latest day)
             try:
@@ -428,16 +445,25 @@ class GarminPersonalApiService:
                 )
                 detect_and_resolve_overlaps(conn)
                 if (
-                    summary["activities_synced"] > 0
-                    or summary["health_days_synced"] > 0
-                    or summary["sleep_days_synced"] > 0
+                    switch_data_mode
+                    and (
+                        summary["activities_synced"] > 0
+                        or summary["health_days_synced"] > 0
+                        or summary["sleep_days_synced"] > 0
+                    )
                 ):
                     if ensure_personal_mode_on_write(conn):
                         summary["warnings"].append(auto_switch_personal_notice())
         return summary
 
     @staticmethod
-    def _merge_range_health(data: Any, kind: str, ensure_day: Any) -> None:
+    def _merge_range_health(
+        data: Any,
+        kind: str,
+        ensure_day: Any,
+        *,
+        invalid_bp_counter: list[int] | None = None,
+    ) -> None:
         if not data:
             return
         if isinstance(data, dict):
@@ -458,13 +484,16 @@ class GarminPersonalApiService:
 
         if kind == "blood_pressure":
             bp_by_day: dict[str, tuple[list[float], list[float]]] = {}
+            local_invalid = 0
             for entry in items:
                 if not isinstance(entry, dict):
+                    local_invalid += 1
                     continue
                 meas_list = entry.get("measurements")
                 if isinstance(meas_list, list) and meas_list:
                     for m in meas_list:
                         if not isinstance(m, dict):
+                            local_invalid += 1
                             continue
                         sys_v = m.get("systolic")
                         dia_v = m.get("diastolic")
@@ -474,31 +503,57 @@ class GarminPersonalApiService:
                             or entry.get("startDate")
                             or entry.get("calendarDate")
                         )
-                        if sys_v is not None and dia_v is not None and ts_raw:
-                            d_key = str(ts_raw)[:10]
-                            bucket = bp_by_day.setdefault(d_key, ([], []))
-                            bucket[0].append(float(sys_v))
-                            bucket[1].append(float(dia_v))
+                        if sys_v is None and dia_v is None:
+                            continue
+                        d_key = parse_iso_date_prefix(ts_raw)
+                        validated = validate_blood_pressure(sys_v, dia_v)
+                        if d_key is None or validated is None:
+                            local_invalid += 1
+                            continue
+                        bucket = bp_by_day.setdefault(d_key, ([], []))
+                        bucket[0].append(validated[0])
+                        bucket[1].append(validated[1])
                 else:
+                    raw_sys = [v for v in (entry.get("systolic"), entry.get("highSystolic"), entry.get("lowSystolic")) if v is not None]
+                    raw_dia = [v for v in (entry.get("diastolic"), entry.get("highDiastolic"), entry.get("lowDiastolic")) if v is not None]
+                    if not raw_sys and not raw_dia:
+                        continue
                     d_raw = (
                         entry.get("calendarDate")
                         or entry.get("startDate")
                         or entry.get("date")
                         or entry.get("measurementTimestampLocal")
                     )
-                    if not d_raw:
+                    d_key = parse_iso_date_prefix(d_raw)
+                    sys_nums = [strict_finite_number(v) for v in raw_sys]
+                    dia_nums = [strict_finite_number(v) for v in raw_dia]
+                    if (
+                        d_key is None
+                        or not sys_nums
+                        or not dia_nums
+                        or any(v is None for v in sys_nums)
+                        or any(v is None for v in dia_nums)
+                    ):
+                        local_invalid += 1
                         continue
-                    sys_vals = [float(v) for v in (entry.get("systolic"), entry.get("highSystolic"), entry.get("lowSystolic")) if v is not None]
-                    dia_vals = [float(v) for v in (entry.get("diastolic"), entry.get("highDiastolic"), entry.get("lowDiastolic")) if v is not None]
-                    if sys_vals and dia_vals:
-                        d_key = str(d_raw)[:10]
-                        bucket = bp_by_day.setdefault(d_key, ([], []))
-                        bucket[0].append(sum(sys_vals) / len(sys_vals))
-                        bucket[1].append(sum(dia_vals) / len(dia_vals))
+                    avg_sys = sum(v for v in sys_nums if v is not None) / len(sys_nums)
+                    avg_dia = sum(v for v in dia_nums if v is not None) / len(dia_nums)
+                    validated = validate_blood_pressure(avg_sys, avg_dia)
+                    if validated is None:
+                        local_invalid += 1
+                        continue
+                    bucket = bp_by_day.setdefault(d_key, ([], []))
+                    bucket[0].append(validated[0])
+                    bucket[1].append(validated[1])
             for d_key, (s_list, d_list) in bp_by_day.items():
                 row = ensure_day(d_key)
                 row["bp_systolic"] = int(round(sum(s_list) / len(s_list)))
                 row["bp_diastolic"] = int(round(sum(d_list) / len(d_list)))
+            if local_invalid > 0:
+                if invalid_bp_counter is not None:
+                    invalid_bp_counter[0] += local_invalid
+                else:
+                    logger.warning("Skipped %d invalid Garmin blood pressure reading(s).", local_invalid)
             return
 
         for entry in items:

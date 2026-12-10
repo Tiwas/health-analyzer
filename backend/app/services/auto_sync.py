@@ -17,6 +17,24 @@ logger = logging.getLogger(__name__)
 ALLOWED_AUTO_SYNC_HOURS: tuple[int, ...] = (0, 1, 3, 6, 12, 24)
 _POLL_TICK_S = 60.0
 _SYNC_LOCKS: dict[str, asyncio.Lock] = {}
+_last_loop_start_at: datetime | None = None
+
+
+def reset_auto_sync_loop_state() -> None:
+    """Reset in-memory scheduler state (used in tests)."""
+    global _last_loop_start_at
+    _last_loop_start_at = None
+
+
+def log_invalid_auto_sync_env_config() -> None:
+    """Log a single startup warning if AUTO_SYNC_INTERVAL_HOURS is not an allowed interval."""
+    raw = config.settings.auto_sync_interval_hours
+    if isinstance(raw, bool) or raw not in ALLOWED_AUTO_SYNC_HOURS:
+        logger.warning(
+            "Invalid AUTO_SYNC_INTERVAL_HOURS=%r (allowed: %s); falling back to 0 (disabled).",
+            raw,
+            ", ".join(str(h) for h in ALLOWED_AUTO_SYNC_HOURS),
+        )
 
 
 def get_sync_lock(source: str) -> asyncio.Lock:
@@ -125,7 +143,11 @@ def is_auto_sync_due(*, now: datetime | None = None) -> bool:
     return (current - last_dt) >= timedelta(hours=interval_hours)
 
 
-async def sync_all_connected(days_back: int = 7, include_fit_files: bool = True) -> dict[str, Any]:
+async def sync_all_connected(
+    days_back: int = 7,
+    include_fit_files: bool = True,
+    switch_data_mode: bool = True,
+) -> dict[str, Any]:
     """Run incremental sync across Garmin Personal API (if configured) and all connected providers."""
     synced_sources: list[str] = []
     skipped_sources: list[str] = []
@@ -139,7 +161,11 @@ async def sync_all_connected(days_back: int = 7, include_fit_files: bool = True)
         else:
             async with lock:
                 try:
-                    res = await garmin_svc.sync_recent_data(days_back=days_back, include_fit_files=include_fit_files)
+                    res = await garmin_svc.sync_recent_data(
+                        days_back=days_back,
+                        include_fit_files=include_fit_files,
+                        switch_data_mode=switch_data_mode,
+                    )
                     synced_sources.append("garmin_api")
                     if isinstance(res, dict) and res.get("errors"):
                         errors.extend(res["errors"])
@@ -164,7 +190,11 @@ async def sync_all_connected(days_back: int = 7, include_fit_files: bool = True)
             continue
         async with lock:
             try:
-                res = await sync_provider(provider, days_back=days_back)
+                res = await sync_provider(
+                    provider,
+                    days_back=days_back,
+                    switch_data_mode=switch_data_mode,
+                )
                 synced_sources.append(provider)
                 if isinstance(res, dict) and res.get("errors"):
                     errors.extend(res["errors"])
@@ -204,14 +234,36 @@ async def sync_all_connected(days_back: int = 7, include_fit_files: bool = True)
     }
 
 
+async def run_auto_sync_tick(now: datetime | None = None) -> bool:
+    """Execute one scheduler check; returns True if a background sync attempt was started."""
+    global _last_loop_start_at
+    current = now or datetime.now(timezone.utc)
+    cfg = load_auto_sync_settings(now=current)
+    interval_hours = cfg["interval_hours"]
+    if interval_hours <= 0:
+        return False
+    if _last_loop_start_at is not None and (current - _last_loop_start_at) < timedelta(hours=interval_hours):
+        return False
+    if not (is_auto_sync_due(now=current) and has_any_connected_source()):
+        return False
+
+    _last_loop_start_at = current
+    logger.info("Scheduled auto-sync triggered.")
+    try:
+        await sync_all_connected(days_back=7, include_fit_files=True, switch_data_mode=False)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.warning("Auto-sync loop iteration failed (%s): %s", type(exc).__name__, str(exc)[:250])
+    return True
+
+
 async def auto_sync_loop() -> None:
     """Periodic background scheduler that triggers incremental sync when the configured interval elapses."""
     while True:
         try:
             await asyncio.sleep(_POLL_TICK_S)
-            if is_auto_sync_due() and has_any_connected_source():
-                logger.info("Scheduled auto-sync triggered.")
-                await sync_all_connected(days_back=7, include_fit_files=True)
+            await run_auto_sync_tick()
         except asyncio.CancelledError:
             raise
         except Exception as exc:

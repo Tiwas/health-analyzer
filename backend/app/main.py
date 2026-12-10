@@ -22,7 +22,7 @@ from .config import BASE_DIR, settings
 from .db import init_db
 from .errors import error_payload
 from .routers import activities, health, providers, routes, settings as settings_router
-from .services.auto_sync import auto_sync_loop
+from .services.auto_sync import auto_sync_loop, log_invalid_auto_sync_env_config
 from .services.sample_data import seed_demo_data_if_empty
 
 logger = logging.getLogger("garmin_analyzer")
@@ -51,6 +51,7 @@ async def lifespan(_app: FastAPI):
     init_db()
     if settings.seed_demo_data:
         seed_demo_data_if_empty(force=False)
+    log_invalid_auto_sync_env_config()
 
     port = _detect_runtime_port()
     host = settings.backend_host
