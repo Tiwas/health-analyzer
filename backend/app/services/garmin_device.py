@@ -208,14 +208,12 @@ def sanitize_gpx_filename_stem(route_name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]+", "_", ascii_str).strip("_")[:64] or "route"
 
 
-_sanitize_gpx_stem = sanitize_gpx_filename_stem
-
-
 def build_gpx_content_disposition(route_name: str) -> str:
     """Build an RFC 5987 Content-Disposition header with ASCII fallback and UTF-8 filename*."""
     raw_name = (route_name or "").strip() or "route"
     ascii_stem = sanitize_gpx_filename_stem(raw_name)
-    safe_utf8_stem = re.sub(r'[\\/:*?"<>|\r\n]+', "_", raw_name).strip(" ._") or "route"
+    cleaned = "".join(ch for ch in raw_name if unicodedata.category(ch) not in ("Cc", "Cf"))
+    safe_utf8_stem = re.sub(r'[\\/:*?"<>|]+', "_", cleaned).strip(" ._")[:96].strip(" ._") or "route"
     encoded = quote(f"{safe_utf8_stem}.gpx", safe="")
     return f'attachment; filename="{ascii_stem}.gpx"; filename*=UTF-8\'\'{encoded}'
 
@@ -234,7 +232,7 @@ def write_gpx_to_garmin_device(target_dir_str: str, route_name: str, gpx_xml: st
 
     target_dir = Path(matched["target_dir"])
     target_dir.mkdir(parents=True, exist_ok=True)
-    safe_stem = _sanitize_gpx_stem(route_name)
+    safe_stem = sanitize_gpx_filename_stem(route_name)
 
     payload = gpx_xml.encode("utf-8")
     suffix = 1

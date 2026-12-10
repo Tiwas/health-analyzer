@@ -155,7 +155,7 @@ def test_c1_c2_all_codes_present_in_en_and_nb_locales():
         "OAUTH_EXCHANGE_FAILED",
         "OAUTH_TOKEN_EXCHANGE_FAILED",
         "OURA_ENDPOINT_ERROR",
-        "GARMIN_API_KEY_MISSING",
+        "GARMIN_KEY_NOT_CONFIGURED",
         "GARMIN_TOKEN_HTTP_ERROR",
         "GARMIN_TOKEN_EMPTY",
         "GARMIN_TOKEN_UNREADABLE",

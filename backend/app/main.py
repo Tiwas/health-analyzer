@@ -7,8 +7,10 @@ from contextlib import asynccontextmanager
 from html import escape
 from fastapi import FastAPI, Request
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from . import config
 from .config import BASE_DIR, settings
@@ -68,10 +70,44 @@ app = FastAPI(
 )
 
 
-def _apply_frame_headers(resp: Response) -> Response:
-    resp.headers.setdefault("X-Frame-Options", "DENY")
-    resp.headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'")
-    return resp
+_SECURITY_HEADERS: tuple[tuple[str, str], ...] = (
+    ("X-Frame-Options", "DENY"),
+    ("Content-Security-Policy", "frame-ancestors 'none'"),
+    ("X-Content-Type-Options", "nosniff"),
+    ("Referrer-Policy", "no-referrer"),
+)
+
+
+class SecurityHeadersMiddleware:
+    """Outermost ASGI middleware that guarantees baseline security headers on every HTTP response,
+    including TrustedHostMiddleware 400s and unhandled 500 error responses."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        response_started = False
+
+        async def send_with_headers(message: Message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+                headers = MutableHeaders(scope=message)
+                for header_name, header_val in _SECURITY_HEADERS:
+                    headers.setdefault(header_name, header_val)
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_with_headers)
+        except Exception:
+            if not response_started:
+                fallback = PlainTextResponse("Internal Server Error", status_code=500)
+                await fallback(scope, receive, send_with_headers)
+            raise
 
 
 @app.middleware("http")
@@ -82,33 +118,29 @@ async def dynamic_cors_and_security_middleware(request: Request, call_next):
     # 1. Handle CORS preflight dynamically against explicit CORS_ORIGINS + active .frontend_port
     if request.method == "OPTIONS" and origin is not None and request.headers.get("access-control-request-method"):
         if not origin_allowed:
-            return _apply_frame_headers(Response(status_code=403))
+            return Response(status_code=403)
         req_headers = request.headers.get("access-control-request-headers", "*")
-        return _apply_frame_headers(
-            Response(
-                status_code=204,
-                headers={
-                    "Access-Control-Allow-Origin": origin,
-                    "Access-Control-Allow-Credentials": "true",
-                    "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-                    "Access-Control-Allow-Headers": req_headers,
-                    "Access-Control-Expose-Headers": "X-Total-Count",
-                    "Vary": "Origin",
-                },
-            )
+        return Response(
+            status_code=204,
+            headers={
+                "Access-Control-Allow-Origin": origin,
+                "Access-Control-Allow-Credentials": "true",
+                "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+                "Access-Control-Allow-Headers": req_headers,
+                "Access-Control-Expose-Headers": "X-Total-Count",
+                "Vary": "Origin",
+            },
         )
 
     # 2. Block mutating requests from disallowed Origins (CSRF protection)
     if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
         if origin is not None and not origin_allowed:
-            return _apply_frame_headers(
-                JSONResponse(
-                    error_payload(
-                        "DISALLOWED_ORIGIN",
-                        "Blocked mutating request from disallowed Origin.",
-                    ),
-                    status_code=403,
-                )
+            return JSONResponse(
+                error_payload(
+                    "DISALLOWED_ORIGIN",
+                    "Blocked mutating request from disallowed Origin.",
+                ),
+                status_code=403,
             )
 
         # 3. Early Content-Length guard before buffering large bodies to disk
@@ -118,15 +150,13 @@ async def dynamic_cors_and_security_middleware(request: Request, call_next):
             # Allow 1 MB multipart framing overhead on top of MAX_UPLOAD_MB
             hard_limit = (max(1, max_upload_mb) + 1) * 1024 * 1024
             if int(content_len_raw) > hard_limit:
-                return _apply_frame_headers(
-                    JSONResponse(
-                        error_payload(
-                            "FILE_TOO_LARGE",
-                            f"File exceeds maximum allowed size ({max_upload_mb} MB).",
-                            max_mb=max_upload_mb,
-                        ),
-                        status_code=413,
-                    )
+                return JSONResponse(
+                    error_payload(
+                        "FILE_TOO_LARGE",
+                        f"File exceeds maximum allowed size ({max_upload_mb} MB).",
+                        max_mb=max_upload_mb,
+                    ),
+                    status_code=413,
                 )
 
     response = await call_next(request)
@@ -140,10 +170,11 @@ async def dynamic_cors_and_security_middleware(request: Request, call_next):
                 response.headers["Vary"] = f"{existing_vary}, Origin"
         else:
             response.headers["Vary"] = "Origin"
-    return _apply_frame_headers(response)
+    return response
 
 
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_host_list)
+app.add_middleware(SecurityHeadersMiddleware)
 
 app.include_router(health.router)
 app.include_router(activities.router)

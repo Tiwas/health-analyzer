@@ -11,7 +11,7 @@ from ..db import get_conn, replace_own_activity_tracks, upsert_parsed_activity
 from ..errors import DomainError, api_error, structured_msg
 from ..models import ApiKeyUpdateIn, DataModeUpdateIn, PrivacySettingsIn, SyncRequest
 from ..services.garmin_api import GarminPersonalApiService
-from ..services.privacy import load_privacy_settings
+from ..services.privacy import get_or_create_privacy_salt, load_privacy_settings
 from ..services.priority import detect_and_resolve_overlaps, get_source_priorities, save_source_priorities
 from ..services.sample_data import (
     auto_switch_personal_notice,
@@ -194,12 +194,17 @@ def update_privacy_settings(cfg: PrivacySettingsIn) -> dict[str, Any]:
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (json.dumps(payload),),
         )
+        if cfg.enabled:
+            get_or_create_privacy_salt(conn)
     return payload
 
 
 @router.put("/data-mode")
 def update_data_mode(body: DataModeUpdateIn) -> dict[str, Any]:
-    return set_data_mode(body.mode)
+    try:
+        return set_data_mode(body.mode)
+    except DomainError as exc:
+        raise api_error(exc.status_code, exc.code, exc.message, **exc.params) from exc
 
 
 @router.post("/reset-demo")

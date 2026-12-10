@@ -7,7 +7,7 @@ from typing import Any
 
 from ..config import settings
 from ..db import get_conn, replace_own_activity_tracks, upsert_activity
-from ..errors import structured_msg
+from ..errors import DomainError, structured_msg
 from .geo import compute_elevation_stats, haversine_m
 
 DEMO_ROUTE_NAME = "Eksempelrute: Frognerseteren – Kobberhaughytta"
@@ -143,37 +143,42 @@ def auto_switch_personal_notice() -> dict[str, Any]:
     )
 
 
+def _write_data_mode(conn: Any, mode: str) -> None:
+    conn.execute(
+        "INSERT INTO app_settings(key, value) VALUES ('data_mode', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (mode,),
+    )
+
+
 def ensure_personal_mode_on_write(conn: Any) -> bool:
-    """Switch active mode from 'demo' to 'personal' on first personal data write without deleting demo rows."""
+    """Switch active mode from 'demo' to 'personal' on first personal write unless user manually toggled mode."""
+    user_set = conn.execute("SELECT value FROM app_settings WHERE key = 'data_mode_user_set'").fetchone()
+    if user_set and user_set["value"] == "1":
+        return False
     if get_data_mode(conn) != "demo":
         return False
-    conn.execute(
-        "INSERT INTO app_settings(key, value) VALUES ('data_mode', 'personal') "
-        "ON CONFLICT(key) DO UPDATE SET value = 'personal'"
-    )
+    _write_data_mode(conn, "personal")
     return True
 
 
 def set_data_mode(mode: str) -> dict[str, Any]:
     """Explicitly switch between 'demo' and 'personal' views without deleting personal records."""
     if mode not in ("demo", "personal"):
-        raise ValueError(f"Unsupported data mode: {mode}")
-    if mode == "demo":
-        if not has_demo_data():
-            seed_demo_data_if_empty(force=True)
-        else:
-            with get_conn() as conn:
-                conn.execute(
-                    "INSERT INTO app_settings(key, value) VALUES ('data_mode', 'demo') "
-                    "ON CONFLICT(key) DO UPDATE SET value = 'demo'"
-                )
-    else:
-        with get_conn() as conn:
-            conn.execute(
-                "INSERT INTO app_settings(key, value) VALUES ('data_mode', 'personal') "
-                "ON CONFLICT(key) DO UPDATE SET value = 'personal'"
-            )
+        raise DomainError(
+            "INVALID_DATA_MODE",
+            f"Unsupported data mode: {mode}.",
+            status_code=400,
+            mode=mode,
+        )
+    if mode == "demo" and not has_demo_data():
+        seed_demo_data_if_empty(force=True)
     with get_conn() as conn:
+        _write_data_mode(conn, mode)
+        conn.execute(
+            "INSERT INTO app_settings(key, value) VALUES ('data_mode_user_set', '1') "
+            "ON CONFLICT(key) DO UPDATE SET value = '1'"
+        )
         return {"data_mode": get_data_mode(conn), "has_demo_data": has_demo_data(conn)}
 
 
@@ -188,10 +193,7 @@ def clear_demo_data() -> dict[str, int]:
             "INSERT INTO app_settings(key, value) VALUES ('demo_dismissed', '1') "
             "ON CONFLICT(key) DO UPDATE SET value = '1'"
         )
-        conn.execute(
-            "INSERT INTO app_settings(key, value) VALUES ('data_mode', 'personal') "
-            "ON CONFLICT(key) DO UPDATE SET value = 'personal'"
-        )
+        _write_data_mode(conn, "personal")
     return {
         "activities_removed": c_act,
         "health_removed": c_health,
@@ -219,10 +221,7 @@ def seed_demo_data_if_empty(force: bool = False) -> bool:
             conn.execute("DELETE FROM planned_routes WHERE is_demo = 1")
             conn.execute("DELETE FROM app_settings WHERE key = 'demo_dismissed'")
 
-        conn.execute(
-            "INSERT INTO app_settings(key, value) VALUES ('data_mode', 'demo') "
-            "ON CONFLICT(key) DO UPDATE SET value = 'demo'"
-        )
+        _write_data_mode(conn, "demo")
 
         today = date.today()
         # 1. 30 days of realistic health & sleep metrics

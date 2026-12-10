@@ -27,11 +27,12 @@ from ..services.geo import (
     haversine_m,
     is_point_in_privacy_zone,
     privacy_anchors,
+    resolve_privacy_zone,
     simplify_point_indices_rdp,
 )
 from ..services.geocoding import geocode_query
 from ..services.gpx_export import export_route_to_gpx
-from ..services.privacy import load_privacy_settings
+from ..services.privacy import get_or_create_privacy_salt, load_privacy_settings
 from ..services.routing import route_segment_valhalla
 from ..services.sample_data import auto_switch_personal_notice, ensure_personal_mode_on_write, get_data_mode
 from ..uploads import parse_activity_file_async, read_upload_bytes
@@ -42,19 +43,24 @@ router = APIRouter(prefix="/api/routes", tags=["routes"])
 def _load_route_privacy_zone(
     fallback_lon_lat: list[tuple[float, float]] | None = None,
 ) -> tuple[list[tuple[float, float]], float]:
-    cfg = load_privacy_settings()
-    if not cfg.get("enabled"):
-        return [], 0.0
+    with get_conn() as conn:
+        cfg = load_privacy_settings(conn)
+        if not cfg.get("enabled"):
+            return [], 0.0
+        radius_m = float(cfg["radius_m"])
+        if radius_m <= 0:
+            return [], 0.0
+        salt = get_or_create_privacy_salt(conn)
     home_lat = cfg.get("home_lat")
     home_lon = cfg.get("home_lon")
-    radius_m = float(cfg["radius_m"])
-    if radius_m <= 0:
-        return [], 0.0
     if home_lat is not None and home_lon is not None:
-        return privacy_anchors([], home_lat, home_lon), radius_m
+        raw_anchors = privacy_anchors([], home_lat, home_lon)
+        return resolve_privacy_zone(raw_anchors, radius_m, seed_id="route_planner:home", salt=salt)
     if fallback_lon_lat:
         pts = [{"lat": float(lat), "lon": float(lon)} for lon, lat in fallback_lon_lat]
-        return privacy_anchors(pts, None, None), radius_m
+        raw_anchors = privacy_anchors(pts, None, None)
+        seed = f"route_planner:{raw_anchors[0][0]:.4f},{raw_anchors[0][1]:.4f}:{raw_anchors[-1][0]:.4f},{raw_anchors[-1][1]:.4f}"
+        return resolve_privacy_zone(raw_anchors, radius_m, seed_id=seed, salt=salt)
     return [], 0.0
 
 
@@ -161,13 +167,19 @@ def create_planned_route(route: PlannedRouteIn) -> dict[str, Any]:
 def update_planned_route(route_id: int, route: PlannedRouteIn) -> dict[str, Any]:
     now = datetime.now(timezone.utc).isoformat()
     with get_conn() as conn:
-        cur = conn.execute(
+        existing = conn.execute(
+            "SELECT is_demo FROM planned_routes WHERE id = ?",
+            (route_id,),
+        ).fetchone()
+        if not existing:
+            raise api_error(404, "ROUTE_NOT_FOUND", "Planned route not found.")
+        conn.execute(
             """
             UPDATE planned_routes SET
                 name = ?, description = ?, activity_profile = ?, anchors_json = ?,
                 segments_json = ?, coordinates_json = ?, distance_m = ?,
                 elevation_gain_m = ?, elevation_loss_m = ?, estimated_duration_sec = ?,
-                is_demo = 0, updated_at = ?
+                updated_at = ?
             WHERE id = ?
             """,
             (
@@ -185,9 +197,7 @@ def update_planned_route(route_id: int, route: PlannedRouteIn) -> dict[str, Any]
                 route_id,
             ),
         )
-        if cur.rowcount == 0:
-            raise api_error(404, "ROUTE_NOT_FOUND", "Planned route not found.")
-        switched = ensure_personal_mode_on_write(conn)
+        switched = False if existing["is_demo"] else ensure_personal_mode_on_write(conn)
     warnings = [auto_switch_personal_notice()] if switched else []
     return {"id": route_id, **route.model_dump(), "updated_at": now, "warnings": warnings}
 

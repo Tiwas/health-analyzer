@@ -16,14 +16,14 @@ from ..services.elevation import correct_track_elevations
 from ..services.geo import (
     apply_privacy_mask,
     compute_elevation_stats,
-    effective_privacy_radius,
     filter_gps_outliers_and_smooth,
     haversine_m,
     is_point_in_privacy_zone,
     privacy_anchors,
+    resolve_privacy_zone,
     rezero_track_distances,
 )
-from ..services.privacy import DEFAULT_PRIVACY_RADIUS_M, load_privacy_settings
+from ..services.privacy import DEFAULT_PRIVACY_RADIUS_M, get_or_create_privacy_salt, load_privacy_settings
 from ..services.priority import detect_and_resolve_overlaps, merge_activities_tracks
 from ..services.routing import snap_gps_track_valhalla
 from ..services.sample_data import auto_switch_personal_notice, ensure_personal_mode_on_write, get_data_mode
@@ -48,15 +48,22 @@ def _mask_track_payload(
     privacy_cfg: dict[str, Any],
     apply_privacy: bool | None,
     activity_id: int | None = None,
+    privacy_salt: str = "",
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]] | None, list[dict[str, Any]]]:
     """Apply consistent privacy-zone masking shared by activity detail and segment stats."""
     privacy_enabled = bool(privacy_cfg.get("enabled"))
     if not (privacy_enabled and (apply_privacy is not False)):
         return pts, snapped, wpts
-    r_m = effective_privacy_radius(float(privacy_cfg.get("radius_m", DEFAULT_PRIVACY_RADIUS_M)), activity_id)
+    base_r_m = float(privacy_cfg.get("radius_m", DEFAULT_PRIVACY_RADIUS_M))
     home_lat = privacy_cfg.get("home_lat")
     home_lon = privacy_cfg.get("home_lon")
-    anchors = privacy_anchors(pts, home_lat, home_lon)
+    raw_anchors = privacy_anchors(pts, home_lat, home_lon)
+    anchors, r_m = resolve_privacy_zone(
+        raw_anchors,
+        base_r_m,
+        seed_id=f"activity:{activity_id}",
+        salt=privacy_salt,
+    )
     masked_pts = rezero_track_distances(apply_privacy_mask(pts, home_lat, home_lon, r_m, anchors=anchors))
     masked_snapped = (
         rezero_track_distances(apply_privacy_mask(snapped, home_lat, home_lon, r_m, anchors=anchors))
@@ -132,6 +139,7 @@ def get_activity_detail(
             (activity_id,),
         ).fetchall()
         privacy_cfg = load_privacy_settings(conn)
+        privacy_salt = get_or_create_privacy_salt(conn) if privacy_cfg.get("enabled") else ""
 
     summary = _row_to_summary(act)
     summary.pop("raw_metadata_json", None)
@@ -141,7 +149,9 @@ def get_activity_detail(
         pts = json.loads(tr["points_json"])
         snapped = json.loads(tr["snapped_points_json"]) if tr["snapped_points_json"] else None
         wpts = json.loads(tr["waypoints_json"] or "[]")
-        pts, snapped, wpts = _mask_track_payload(pts, snapped, wpts, privacy_cfg, apply_privacy, activity_id=activity_id)
+        pts, snapped, wpts = _mask_track_payload(
+            pts, snapped, wpts, privacy_cfg, apply_privacy, activity_id=activity_id, privacy_salt=privacy_salt
+        )
         tracks.append({
             "id": tr["id"],
             "track_name": tr["track_name"],
@@ -294,9 +304,10 @@ async def correct_activity(activity_id: int, req: CorrectionRequest) -> dict[str
             (activity_id,),
         ).fetchall()
         privacy_cfg = load_privacy_settings(conn)
+        privacy_salt = get_or_create_privacy_salt(conn) if privacy_cfg.get("enabled") else ""
 
     privacy_enabled = bool(privacy_cfg.get("enabled"))
-    priv_radius_m = effective_privacy_radius(float(privacy_cfg.get("radius_m", DEFAULT_PRIVACY_RADIUS_M)), activity_id)
+    base_priv_radius_m = float(privacy_cfg.get("radius_m", DEFAULT_PRIVACY_RADIUS_M))
     priv_home_lat = privacy_cfg.get("home_lat")
     priv_home_lon = privacy_cfg.get("home_lon")
 
@@ -311,7 +322,16 @@ async def correct_activity(activity_id: int, req: CorrectionRequest) -> dict[str
     for idx, tr in enumerate(track_rows):
         pts = json.loads(tr["points_json"])
         snapped_pts: list[dict[str, Any]] | None = None
-        anchors = privacy_anchors(pts, priv_home_lat, priv_home_lon) if privacy_enabled else []
+        if privacy_enabled:
+            raw_anchors = privacy_anchors(pts, priv_home_lat, priv_home_lon)
+            anchors, priv_radius_m = resolve_privacy_zone(
+                raw_anchors,
+                base_priv_radius_m,
+                seed_id=f"activity:{activity_id}",
+                salt=privacy_salt,
+            )
+        else:
+            anchors, priv_radius_m = [], 0.0
 
         if req.position_mode == "filter":
             snapped_pts = filter_gps_outliers_and_smooth(pts)
@@ -464,6 +484,7 @@ def compute_segment_stats(
             (activity_id,),
         ).fetchall()
         privacy_cfg = load_privacy_settings(conn)
+        privacy_salt = get_or_create_privacy_salt(conn) if privacy_cfg.get("enabled") else ""
     if not tracks or req.track_index >= len(tracks):
         raise api_error(404, "TRACK_NOT_FOUND", "Track not found.")
 
@@ -471,7 +492,9 @@ def compute_segment_stats(
     pts = json.loads(row["points_json"])
     snapped = json.loads(row["snapped_points_json"]) if row["snapped_points_json"] else None
     eff_apply_privacy = req.apply_privacy if req.apply_privacy is not None else apply_privacy
-    pts, snapped, _ = _mask_track_payload(pts, snapped, [], privacy_cfg, eff_apply_privacy, activity_id=activity_id)
+    pts, snapped, _ = _mask_track_payload(
+        pts, snapped, [], privacy_cfg, eff_apply_privacy, activity_id=activity_id, privacy_salt=privacy_salt
+    )
     raw_pts = snapped if (req.use_snapped and snapped) else pts
     i0 = max(0, min(req.start_idx, req.end_idx))
     i1 = min(len(raw_pts) - 1, max(req.start_idx, req.end_idx))

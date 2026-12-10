@@ -245,12 +245,21 @@ async def exchange_oauth_code(provider: str, code: str, state: str | None) -> st
     if not st_data:
         raise DomainError("OAUTH_STATE_MISSING", "Missing or expired OAuth state in session.")
     expected_state = st_data.get("state")
-    if not expected_state or not state or not secrets.compare_digest(state, expected_state):
-        raise DomainError("OAUTH_STATE_INVALID", "Invalid OAuth state parameter.")
     redirect_uri = st_data.get("redirect_uri", "")
     frontend_origin = (st_data.get("frontend") or "").strip().rstrip("/")
-    if frontend_origin and not config.settings.is_allowed_origin(frontend_origin):
-        raise DomainError("OAUTH_INVALID_REDIRECT", "Invalid redirect target in OAuth state.")
+    origin_allowed = bool(frontend_origin and config.settings.is_allowed_origin(frontend_origin))
+    if not expected_state or not state or not secrets.compare_digest(state, expected_state):
+        raise OAuthCallbackError(
+            "OAUTH_STATE_INVALID",
+            "Invalid OAuth state parameter.",
+            frontend_origin=frontend_origin if origin_allowed else "",
+        )
+    if frontend_origin and not origin_allowed:
+        raise OAuthCallbackError(
+            "OAUTH_INVALID_REDIRECT",
+            "Invalid redirect target in OAuth state.",
+            frontend_origin="",
+        )
 
     form: dict[str, str] = {
         "grant_type": "authorization_code",
@@ -357,13 +366,28 @@ async def _ensure_valid_access_token(provider: str, client: httpx.AsyncClient) -
     payload = resp.json()
     if meta.get("unwrap_body"):
         if payload.get("status") != 0:
-            raise RuntimeError(f"{meta['label']} token refresh failed: {payload}")
+            status_val = payload.get("status")
+            logger.warning("%s token refresh failed (status=%s): %s", meta["label"], status_val, str(payload)[:250])
+            raise DomainError(
+                "OAUTH_TOKEN_REFRESH_FAILED",
+                f"{meta['label']} token refresh failed.",
+                status_code=502,
+                provider=meta["label"],
+                status=status_val if status_val is not None else "",
+            )
         payload = payload.get("body") or {}
 
     new_access = payload.get("access_token")
     new_refresh = payload.get("refresh_token") or refresh_tok
     if not new_access:
-        raise RuntimeError(f"Could not refresh token for {meta['label']}.")
+        logger.warning("Could not refresh access token for %s: missing access_token", meta["label"])
+        raise DomainError(
+            "OAUTH_TOKEN_REFRESH_FAILED",
+            f"Could not refresh token for {meta['label']}.",
+            status_code=502,
+            provider=meta["label"],
+            status="",
+        )
 
     exp_dt = _resolve_token_expiry(payload, provider)
     with get_conn() as conn:
@@ -629,6 +653,7 @@ async def _sync_oura(client: httpx.AsyncClient, token: str, start_s: str, end_s:
                     pass
             raw_dist = w.get("distance")
             dist: float | None = float(raw_dist) if raw_dist is not None else None
+            # Oura workouts omit average speed; derive it from distance/duration when both are present.
             avg_spd: float | None = round(dist / dur, 3) if (dist is not None and dur is not None and dur > 0) else None
             upsert_activity(
                 conn,
@@ -669,7 +694,14 @@ async def _sync_withings(client: httpx.AsyncClient, token: str, start_d: date, e
     resp.raise_for_status()
     payload = resp.json()
     if payload.get("status") != 0:
-        raise RuntimeError(f"Withings API-feil: {payload}")
+        status_val = payload.get("status")
+        logger.warning("Withings API error (status=%s): %s", status_val, str(payload)[:250])
+        raise DomainError(
+            "WITHINGS_API_ERROR",
+            f"Withings API error (status {status_val}).",
+            status_code=502,
+            status=status_val if status_val is not None else "",
+        )
 
     by_day: dict[str, dict[str, Any]] = {}
     for grp in (payload.get("body") or {}).get("measuregrps") or []:
@@ -815,6 +847,9 @@ async def _sync_strava(client: httpx.AsyncClient, token: str, start_d: date) -> 
                     )
                 )
 
+        def _opt_f(val: Any) -> float | None:
+            return float(val) if val is not None else None
+
         with get_conn() as conn:
             act_id = upsert_activity(
                 conn,
@@ -826,12 +861,14 @@ async def _sync_strava(client: httpx.AsyncClient, token: str, start_d: date) -> 
                 activity_type=str(item.get("sport_type") or item.get("type") or "other").lower(),
                 start_time=start_time_utc,
                 start_time_estimated=start_estimated,
-                duration_sec=float(item.get("elapsed_time") or 0),
-                moving_duration_sec=float(item.get("moving_time") or item.get("elapsed_time") or 0),
-                distance_m=float(item.get("distance") or 0),
-                elevation_gain_m=float(item.get("total_elevation_gain") or 0),
-                avg_speed_mps=float(item.get("average_speed") or 0),
-                max_speed_mps=float(item.get("max_speed") or 0),
+                duration_sec=_opt_f(item.get("elapsed_time")),
+                moving_duration_sec=_opt_f(
+                    item.get("moving_time") if item.get("moving_time") is not None else item.get("elapsed_time")
+                ),
+                distance_m=_opt_f(item.get("distance")),
+                elevation_gain_m=_opt_f(item.get("total_elevation_gain")),
+                avg_speed_mps=_opt_f(item.get("average_speed")),
+                max_speed_mps=_opt_f(item.get("max_speed")),
                 avg_hr=int(round(item["average_heartrate"])) if item.get("average_heartrate") else None,
                 max_hr=int(round(item["max_heartrate"])) if item.get("max_heartrate") else None,
                 calories=int(round(item["calories"])) if item.get("calories") else None,
@@ -1046,6 +1083,9 @@ async def _sync_intervals(client: httpx.AsyncClient, api_key: str, start_s: str,
                     ),
                 )
 
+        def _opt_fi(val: Any) -> float | None:
+            return float(val) if val is not None else None
+
         for a, start_utc, start_estimated, pts in act_records:
             ext_id = f"intervals_{a.get('id')}"
             act_id = upsert_activity(
@@ -1058,12 +1098,14 @@ async def _sync_intervals(client: httpx.AsyncClient, api_key: str, start_s: str,
                 activity_type=str(a.get("type") or "other").lower(),
                 start_time=start_utc,
                 start_time_estimated=start_estimated,
-                duration_sec=float(a.get("elapsed_time") or a.get("moving_time") or 0),
-                moving_duration_sec=float(a.get("moving_time") or 0),
-                distance_m=float(a.get("distance") or 0),
-                elevation_gain_m=float(a.get("total_elevation_gain") or 0),
-                avg_speed_mps=float(a.get("average_speed") or 0),
-                max_speed_mps=float(a.get("max_speed") or 0),
+                duration_sec=_opt_fi(
+                    a.get("elapsed_time") if a.get("elapsed_time") is not None else a.get("moving_time")
+                ),
+                moving_duration_sec=_opt_fi(a.get("moving_time")),
+                distance_m=_opt_fi(a.get("distance")),
+                elevation_gain_m=_opt_fi(a.get("total_elevation_gain")),
+                avg_speed_mps=_opt_fi(a.get("average_speed")),
+                max_speed_mps=_opt_fi(a.get("max_speed")),
                 avg_hr=a.get("average_heartrate"),
                 max_hr=a.get("max_heartrate"),
                 calories=a.get("calories"),

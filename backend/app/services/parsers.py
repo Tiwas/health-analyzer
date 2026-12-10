@@ -21,6 +21,8 @@ from .geo import haversine_m, compute_elevation_stats, smooth_speeds
 
 logger = logging.getLogger(__name__)
 
+MAX_XML_DEPTH = 64
+
 
 def _check_xml_size(raw: bytes) -> None:
     max_xml_mb = max(1, config.settings.max_xml_mb)
@@ -34,10 +36,11 @@ def _check_xml_size(raw: bytes) -> None:
 
 
 def _iterparse_xml_events(raw: bytes):
-    """Stream XML start/end events via defusedxml while enforcing element count and DTD/entity bans."""
+    """Stream XML start/end events via defusedxml while enforcing element count, depth, and DTD/entity bans."""
     _check_xml_size(raw)
     max_elements = max(1, config.settings.max_xml_elements)
     count = 0
+    depth = 0
     try:
         for event, elem in ET.iterparse(
             io.BytesIO(raw),
@@ -46,7 +49,7 @@ def _iterparse_xml_events(raw: bytes):
             forbid_entities=True,
             forbid_external=True,
         ):
-            if event == "end":
+            if event == "start":
                 count += 1
                 if count > max_elements:
                     raise DomainError(
@@ -55,6 +58,16 @@ def _iterparse_xml_events(raw: bytes):
                         status_code=400,
                         max_elements=max_elements,
                     )
+                depth += 1
+                if depth > MAX_XML_DEPTH:
+                    raise DomainError(
+                        "XML_TOO_DEEP",
+                        f"XML nesting depth exceeds maximum allowed ({MAX_XML_DEPTH}).",
+                        status_code=400,
+                        max_depth=MAX_XML_DEPTH,
+                    )
+            else:
+                depth = max(0, depth - 1)
             yield event, elem
     except DefusedXmlException as exc:
         raise DomainError(
@@ -137,6 +150,10 @@ def _build_activity_summary(
     else:
         resolved_start = str(start_time)
 
+    def _pick_float(explicit: float | None, stat_key: str) -> float | None:
+        val = explicit if explicit is not None else st.get(stat_key)
+        return float(val) if val is not None else None
+
     return {
         "name": name,
         "activity_type": activity_type,
@@ -144,13 +161,13 @@ def _build_activity_summary(
         "device_type": device_type,
         "start_time": resolved_start,
         "start_time_estimated": estimated,
-        "duration_sec": float(duration_sec if duration_sec is not None else st.get("duration_sec", 0.0)),
-        "moving_duration_sec": float(moving_duration_sec if moving_duration_sec is not None else st.get("moving_duration_sec", 0.0)),
-        "distance_m": float(distance_m if distance_m is not None else st.get("distance_m", 0.0)),
-        "elevation_gain_m": float(elevation_gain_m if elevation_gain_m is not None else st.get("elevation_gain_m", 0.0)),
-        "elevation_loss_m": float(elevation_loss_m if elevation_loss_m is not None else st.get("elevation_loss_m", 0.0)),
-        "avg_speed_mps": float(avg_speed_mps if avg_speed_mps is not None else st.get("avg_speed_mps", 0.0)),
-        "max_speed_mps": float(max_speed_mps if max_speed_mps is not None else st.get("max_speed_mps", 0.0)),
+        "duration_sec": _pick_float(duration_sec, "duration_sec"),
+        "moving_duration_sec": _pick_float(moving_duration_sec, "moving_duration_sec"),
+        "distance_m": _pick_float(distance_m, "distance_m"),
+        "elevation_gain_m": _pick_float(elevation_gain_m, "elevation_gain_m"),
+        "elevation_loss_m": _pick_float(elevation_loss_m, "elevation_loss_m"),
+        "avg_speed_mps": _pick_float(avg_speed_mps, "avg_speed_mps"),
+        "max_speed_mps": _pick_float(max_speed_mps, "max_speed_mps"),
         "avg_hr": avg_hr if avg_hr is not None else st.get("avg_hr"),
         "max_hr": max_hr if max_hr is not None else st.get("max_hr"),
         "calories": calories,
@@ -198,7 +215,13 @@ def _detect_track_role(track_name: str, index: int) -> str:
 
 def _enrich_points(points: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     if not points:
-        return [], {"distance_m": 0.0, "elevation_gain_m": 0.0, "elevation_loss_m": 0.0, "avg_speed_mps": 0.0, "max_speed_mps": 0.0}
+        return [], {
+            "distance_m": 0.0,
+            "elevation_gain_m": None,
+            "elevation_loss_m": None,
+            "avg_speed_mps": None,
+            "max_speed_mps": None,
+        }
 
     cum_dist = 0.0
     prev_t: datetime | None = None
@@ -238,15 +261,17 @@ def _enrich_points(points: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], 
 
     smooth_speeds(points)
     speeds = [p["speed_mps"] for p in points if p.get("speed_mps") is not None]
-    gain, loss = compute_elevation_stats([p.get("ele_raw") for p in points])
+    eles = [p.get("ele_raw") for p in points]
+    has_ele = sum(1 for e in eles if e is not None) >= 2
+    gain, loss = compute_elevation_stats(eles) if has_ele else (None, None)
 
     avg_speed = (cum_dist / moving_time) if moving_time > 0 else (sum(speeds) / len(speeds) if speeds else 0.0)
     stats = {
         "distance_m": round(cum_dist, 1),
         "duration_sec": round(total_time, 1),
         "moving_duration_sec": round(moving_time or total_time, 1),
-        "elevation_gain_m": round(gain, 1),
-        "elevation_loss_m": round(loss, 1),
+        "elevation_gain_m": round(gain, 1) if gain is not None else None,
+        "elevation_loss_m": round(loss, 1) if loss is not None else None,
         "avg_speed_mps": round(avg_speed, 3),
         "max_speed_mps": round(max(speeds) if speeds else 0.0, 3),
         "avg_hr": round(sum(hrs) / len(hrs)) if hrs else None,
@@ -651,6 +676,16 @@ def _extract_kml_track_placemark(pm: Any) -> dict[str, Any] | None:
     return {"name": pm_name, "linestrings": linestrings, "gx_tracks": gx_tracks}
 
 
+def _release_xml_elem(el: Any, elem_stack: list[Any]) -> None:
+    """Clear an XML element and detach it from its parent to keep streaming memory bounded."""
+    el.clear()
+    if elem_stack:
+        try:
+            elem_stack[-1].remove(el)
+        except ValueError:
+            pass
+
+
 def _stream_kml_placemark_groups(raw: bytes) -> list[dict[str, list[dict[str, Any]]]]:
     """Stream KML via defusedxml iterparse, grouping extracted Placemark data by enclosing Folder."""
     groups: list[dict[str, list[dict[str, Any]]]] = []
@@ -667,14 +702,6 @@ def _stream_kml_placemark_groups(raw: bytes) -> list[dict[str, list[dict[str, An
             })
             pending_non_folder["tracks"].clear()
             pending_non_folder["points"].clear()
-
-    def _release(el: Any) -> None:
-        el.clear()
-        if elem_stack:
-            try:
-                elem_stack[-1].remove(el)
-            except ValueError:
-                pass
 
     for event, elem in _iterparse_xml_events(raw):
         tag = _local_tag(elem)
@@ -700,13 +727,13 @@ def _stream_kml_placemark_groups(raw: bytes) -> list[dict[str, list[dict[str, An
                     pt_item = _parse_kml_point_placemark(elem)
                     if pt_item is not None:
                         target["points"].append(pt_item)
-                    _release(elem)
+                    _release_xml_elem(elem, elem_stack)
             elif tag == "folder" and in_placemark_depth == 0:
                 if folder_stack:
                     folder_stack.pop()
-                _release(elem)
+                _release_xml_elem(elem, elem_stack)
             elif in_placemark_depth == 0:
-                _release(elem)
+                _release_xml_elem(elem, elem_stack)
 
     flush_pending()
     return [g for g in groups if g["tracks"] or g["points"]]
@@ -921,14 +948,6 @@ def parse_tcx_bytes(raw: bytes, filename: str = "upload.tcx") -> dict[str, Any]:
     elem_stack: list[Any] = []
     in_trackpoint_depth = 0
 
-    def _release(el: Any) -> None:
-        el.clear()
-        if elem_stack:
-            try:
-                elem_stack[-1].remove(el)
-            except ValueError:
-                pass
-
     for event, elem in _iterparse_xml_events(raw):
         tag = _local_tag(elem)
         if event == "start":
@@ -948,7 +967,7 @@ def parse_tcx_bytes(raw: bytes, filename: str = "upload.tcx") -> dict[str, Any]:
                     total_calories = (total_calories or 0) + int(float(elem.text.strip()))
                 except ValueError:
                     pass
-            _release(elem)
+            _release_xml_elem(elem, elem_stack)
         elif tag == "trackpoint":
             in_trackpoint_depth = max(0, in_trackpoint_depth - 1)
             if in_trackpoint_depth == 0:
@@ -982,9 +1001,9 @@ def parse_tcx_bytes(raw: bytes, filename: str = "upload.tcx") -> dict[str, Any]:
                             "cadence": float(cad_el.text) if cad_el is not None and cad_el.text else None,
                             "power": None,
                         })
-                _release(elem)
+                _release_xml_elem(elem, elem_stack)
         elif in_trackpoint_depth == 0:
-            _release(elem)
+            _release_xml_elem(elem, elem_stack)
 
     enriched, stats = _enrich_points(points)
     act_name = Path(filename).stem.replace("_", " ")

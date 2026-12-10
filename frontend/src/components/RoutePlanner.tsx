@@ -458,7 +458,9 @@ export function RoutePlanner({ status, activities = [], onRefreshAll }: RoutePla
     const homeLat = status?.privacy_settings?.home_lat;
     const homeLon = status?.privacy_settings?.home_lon;
     const initCenter: [number, number] =
-      homeLat != null && homeLon != null ? [homeLon, homeLat] : [10.66, 60.0];
+      homeLat != null && homeLon != null
+        ? [Math.round(homeLon * 100) / 100, Math.round(homeLat * 100) / 100]
+        : [10.66, 60.0];
 
     const map = new maplibregl.Map({
       container: mapContainerRef.current,
@@ -521,7 +523,10 @@ export function RoutePlanner({ status, activities = [], onRefreshAll }: RoutePla
       const homeLon = status?.privacy_settings?.home_lon;
       if (homeLat != null && homeLon != null && canAutoCenter()) {
         initialCenteredRef.current = true;
-        map.jumpTo({ center: [homeLon, homeLat], zoom: 12 });
+        map.jumpTo({
+          center: [Math.round(homeLon * 100) / 100, Math.round(homeLat * 100) / 100],
+          zoom: 12,
+        });
         return;
       }
 

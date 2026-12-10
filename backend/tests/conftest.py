@@ -33,8 +33,11 @@ _ISOLATED_ENV_KEYS = (
 
 @pytest.fixture(autouse=True)
 def _restore_environment_after_test(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """Prevent any test from leaking environment mutations or reading the repo's real data/.frontend_port."""
+    """Prevent any test from leaking environment mutations or touching the repo's real .env/data files."""
+    import app.db as db_mod
+
     snapshot = dict(os.environ)
+    monkeypatch.setattr(db_mod, "BASE_DIR", tmp_path)
     monkeypatch.setenv("FRONTEND_PORT_FILE_PATH", str(tmp_path / ".frontend_port"))
     for key in (
         "MAX_UPLOAD_MB",
@@ -117,6 +120,7 @@ def make_app_client(
 
         importlib.reload(cfg_mod)
         importlib.reload(db_mod)
+        monkeypatch.setattr(db_mod, "BASE_DIR", tmp_path)
         importlib.reload(main_mod)
         return TestClient(main_mod.app, base_url="http://localhost"), db_mod
 

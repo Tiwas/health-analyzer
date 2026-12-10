@@ -11,9 +11,10 @@ Applikasjonen er bygget med full internasjonalisering (`frontend/src/i18n/`):
 
 ## Endre applikasjonsnavn
 
-Navnet ligger sentralisert i to konfigurasjonsvariabler:
-- Backend: `app_name` i `backend/app/config.py` (kan også overstyres via miljøvariabelen `APP_NAME`)
-- Frontend: `APP_CONFIG.appName` i `frontend/src/config/app.ts`
+Applikasjonsnavnet styres fra én felles kilde — miljøvariabelen `APP_NAME` (standard: `Health Analyzer`):
+- Backend leser `APP_NAME` inn i `settings.app_name` i `backend/app/config.py`.
+- Frontend injiserer den samme `APP_NAME`-variabelen ved oppstart/bygg via Vite (`__APP_NAME__` i `frontend/vite.config.ts`) inn i både HTML-tittelen og `APP_CONFIG.appName` i `frontend/src/config/app.ts`.
+- I Docker videreføres `APP_NAME` til både backend og frontend i `docker-compose.yml`.
 
 ## Arbeidsflyt for Pull Requests
 

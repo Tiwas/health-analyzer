@@ -29,12 +29,12 @@ def test_c1_storage_acl_protects_data_dir_and_env_file_on_windows_and_posix(tmp_
     ):
         db_mod.init_db(db_file)
 
-    assert any(cmd[0].lower() == "icacls" and str(db_file) in cmd for cmd in invoked)
+    assert any(Path(cmd[0]).name.lower() == "icacls.exe" and str(db_file) in cmd for cmd in invoked)
     assert any(
-        cmd[0].lower() == "icacls" and str(data_dir) in cmd and any("(OI)(CI)F" in arg for arg in cmd)
+        Path(cmd[0]).name.lower() == "icacls.exe" and str(data_dir) in cmd and any("(OI)(CI)F" in arg for arg in cmd)
         for cmd in invoked
     )
-    assert any(cmd[0].lower() == "icacls" and str(env_file) in cmd for cmd in invoked)
+    assert any(Path(cmd[0]).name.lower() == "icacls.exe" and str(env_file) in cmd for cmd in invoked)
 
     # 2) POSIX: chmod 0o700 on data dir and 0o600 on db file & .env
     chmods: list[tuple[str, int]] = []

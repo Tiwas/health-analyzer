@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from html import escape
 from typing import Any
 
@@ -22,6 +23,7 @@ from ..services.providers import (
 )
 
 router = APIRouter(prefix="/api/providers", tags=["providers"])
+logger = logging.getLogger(__name__)
 _SYNC_LOCKS: dict[str, asyncio.Lock] = {}
 
 
@@ -128,15 +130,22 @@ async def oauth_callback(
     try:
         frontend_origin = await exchange_oauth_code(provider, code=code, state=state)
     except OAuthCallbackError as exc:
-        return _oauth_error_response(exc.frontend_origin, provider, exc.code, exc.message)
+        return _oauth_error_response(
+            exc.frontend_origin,
+            provider,
+            exc.code,
+            f"Could not complete sign-in for {provider}.",
+        )
     except DomainError as exc:
+        logger.warning("OAuth callback domain error for %s (%s): %s", provider, exc.code, exc.message)
         return HTMLResponse(
-            f"<h3>Could not complete sign-in for {safe_provider}: {escape(exc.message)}</h3>",
+            f"<h3>Could not complete sign-in for {safe_provider}.</h3>",
             status_code=400,
         )
     except Exception as exc:
+        logger.warning("OAuth callback unexpected error for %s (%s): %s", provider, type(exc).__name__, exc)
         return HTMLResponse(
-            f"<h3>Could not complete sign-in for {safe_provider}: {escape(str(exc))}</h3>",
+            f"<h3>Could not complete sign-in for {safe_provider}.</h3>",
             status_code=400,
         )
 
@@ -157,13 +166,17 @@ async def trigger_provider_sync(provider: str, days_back: int = Query(default=30
     async with lock:
         try:
             return await sync_provider(provider, days_back=days_back)
+        except DomainError as exc:
+            raise api_error(exc.status_code, exc.code, exc.message, **exc.params) from exc
         except Exception as exc:
+            logger.warning("Provider sync failed for %s (%s): %s", provider, type(exc).__name__, str(exc)[:300])
+            exc_type = type(exc).__name__
             raise api_error(
                 502,
                 "PROVIDER_SYNC_FAILED",
-                f"Sync from {provider} failed: {exc}",
+                f"Sync from {provider} failed ({exc_type}).",
                 provider=provider,
-                reason=str(exc),
+                reason=exc_type,
             ) from exc
 
 

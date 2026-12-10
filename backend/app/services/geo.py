@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import math
 from datetime import datetime
 from typing import Any
@@ -122,13 +123,70 @@ def is_point_in_privacy_zone(
     return any(haversine_m(lat, lon, a_lat, a_lon) <= radius_m for a_lat, a_lon in anchors)
 
 
-def effective_privacy_radius(radius_m: float, seed_id: int | str | None = None) -> float:
-    """Return a deterministic jittered radius in [r, 1.5*r) per activity so cutoff circles cannot be triangulated."""
-    if radius_m <= 0 or seed_id is None:
+def _hmac_unit_float(salt: str, label: str) -> float:
+    if salt:
+        digest = hmac.new(salt.encode("utf-8"), label.encode("utf-8"), hashlib.sha256).digest()
+    else:
+        digest = hashlib.sha256(label.encode("utf-8")).digest()
+    return int.from_bytes(digest[:8], "big") / float(1 << 64)
+
+
+def shift_privacy_anchor(
+    lat: float,
+    lon: float,
+    radius_m: float,
+    salt: str,
+) -> tuple[tuple[float, float], float]:
+    """Deterministically shift an anchor by secret d in [0.15*r, 0.35*r] (<= r/2) in a secret direction."""
+    if radius_m <= 0 or not salt:
+        return (lat, lon), 0.0
+    key_prefix = f"center:{lat:.5f},{lon:.5f}"
+    u_dist = _hmac_unit_float(salt, f"{key_prefix}:dist")
+    u_angle = _hmac_unit_float(salt, f"{key_prefix}:angle")
+    offset_m = (0.15 + 0.20 * u_dist) * radius_m
+    theta = u_angle * 2.0 * math.pi
+    d_lat = (offset_m * math.cos(theta)) / 111_320.0
+    cos_lat = max(0.05, math.cos(math.radians(lat)))
+    d_lon = (offset_m * math.sin(theta)) / (111_320.0 * cos_lat)
+    shifted_lat = max(-90.0, min(90.0, lat + d_lat))
+    shifted_lon = ((lon + d_lon + 180.0) % 360.0) - 180.0
+    return (round(shifted_lat, 7), round(shifted_lon, 7)), offset_m
+
+
+def effective_privacy_radius(
+    radius_m: float,
+    seed_id: int | str | None = None,
+    salt: str = "",
+    min_offset_m: float = 0.0,
+) -> float:
+    """Return a deterministic HMAC-salted radius >= radius_m + min_offset_m so cutoffs cannot be predicted."""
+    if radius_m <= 0:
         return radius_m
-    digest = hashlib.sha256(f"privacy_zone:{seed_id}".encode("utf-8")).digest()
-    frac = int.from_bytes(digest[:8], "big") / float(1 << 64)
-    return round(radius_m + frac * (radius_m * 0.5), 2)
+    if seed_id is None and not salt:
+        return round(radius_m + min_offset_m, 2)
+    frac = _hmac_unit_float(salt, f"privacy_zone:{seed_id}")
+    return round(radius_m + min_offset_m + frac * (radius_m * 0.35), 2)
+
+
+def resolve_privacy_zone(
+    anchors: list[tuple[float, float]],
+    radius_m: float,
+    *,
+    seed_id: int | str,
+    salt: str,
+) -> tuple[list[tuple[float, float]], float]:
+    """Shift privacy anchors secretly and return an effective radius guaranteeing full base-radius coverage."""
+    if radius_m <= 0 or not anchors:
+        return anchors, 0.0
+    shifted: list[tuple[float, float]] = []
+    max_shift = 0.0
+    for a_lat, a_lon in anchors:
+        pt, d = shift_privacy_anchor(a_lat, a_lon, radius_m, salt)
+        shifted.append(pt)
+        if d > max_shift:
+            max_shift = d
+    eff_r = effective_privacy_radius(radius_m, seed_id=seed_id, salt=salt, min_offset_m=max_shift)
+    return shifted, eff_r
 
 
 def rezero_track_distances(points: list[dict[str, Any]]) -> list[dict[str, Any]]:

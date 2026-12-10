@@ -65,7 +65,7 @@ async def test_b2_garmin_token_errors_use_structured_domain_codes_without_body_o
         async with httpx.AsyncClient(transport=httpx.MockTransport(lambda req: httpx.Response(200))) as hc:
             with pytest.raises(DomainError) as exc_empty:
                 await svc_empty.obtain_bearer_token(hc)
-            assert exc_empty.value.code == "GARMIN_API_KEY_MISSING"
+            assert exc_empty.value.code == "GARMIN_KEY_NOT_CONFIGURED"
             assert not NORWEGIAN_LEAK_RE.search(exc_empty.value.message)
 
         # 2) Token endpoint HTTP 500 -> returns GARMIN_TOKEN_HTTP_ERROR with status=500 and NO upstream body
@@ -97,7 +97,7 @@ def test_b1_b2_b5_b6_b8_locales_config_and_docs():
     nb_text = (repo_root / "frontend" / "src" / "i18n" / "locales" / "nb.ts").read_text(encoding="utf-8")
     for code in (
         "OURA_ENDPOINT_ERROR",
-        "GARMIN_API_KEY_MISSING",
+        "GARMIN_KEY_NOT_CONFIGURED",
         "GARMIN_TOKEN_HTTP_ERROR",
         "GARMIN_TOKEN_EMPTY",
         "GARMIN_TOKEN_UNREADABLE",

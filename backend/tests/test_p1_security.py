@@ -220,9 +220,13 @@ def test_oauth_state_single_use_and_open_redirect_protection(tmp_path: Path):
             row = conn.execute("SELECT value FROM app_settings WHERE key = 'oauth_state_oura'").fetchone()
         state = json.loads(row["value"])["state"]
 
-        # Mismatched state must fail AND consume stored state (single-use)
-        r_wrong = client.get("/api/providers/oura/callback?code=abc&state=wrongstate")
-        assert r_wrong.status_code == 400
+        # Mismatched state must fail (redirect to allowed origin with OAUTH_STATE_INVALID) AND consume stored state (single-use)
+        r_wrong = client.get(
+            "/api/providers/oura/callback?code=abc&state=wrongstate",
+            follow_redirects=False,
+        )
+        assert r_wrong.status_code in (302, 307)
+        assert "oauth_error=OAUTH_STATE_INVALID" in r_wrong.headers["location"]
 
         r_replay_after_fail = client.get(f"/api/providers/oura/callback?code=abc&state={state}")
         assert r_replay_after_fail.status_code == 400
