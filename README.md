@@ -168,6 +168,6 @@ npm run build
 
 ---
 
-## Pull Requests & Code Review
+## Contributing & Code Review
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). All Pull Requests must be reviewed and approved via `@codex review` before merging.
+Contributions—including new translations, bug fixes, documentation improvements, and features—are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for a step-by-step guide to adding a new language, setting up local development, and submitting a Pull Request. All Pull Requests must be reviewed and approved via `@codex review` before merging.
