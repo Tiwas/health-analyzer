@@ -7,6 +7,7 @@ from typing import Any
 
 from ..config import settings
 from ..db import get_conn, replace_own_activity_tracks, upsert_activity
+from ..errors import structured_msg
 from .geo import compute_elevation_stats, haversine_m
 
 DEMO_ROUTE_NAME = "Eksempelrute: Frognerseteren – Kobberhaughytta"
@@ -133,6 +134,47 @@ def get_data_mode(conn: Any | None = None) -> str:
         return "demo" if demo_present else "personal"
     with get_conn() as c:
         return get_data_mode(c)
+
+
+def auto_switch_personal_notice() -> dict[str, Any]:
+    return structured_msg(
+        "AUTO_SWITCHED_TO_PERSONAL_MODE",
+        "Switched to personal data mode so your imported data is visible. Demo data is hidden and can be re-enabled in Settings.",
+    )
+
+
+def ensure_personal_mode_on_write(conn: Any) -> bool:
+    """Switch active mode from 'demo' to 'personal' on first personal data write without deleting demo rows."""
+    if get_data_mode(conn) != "demo":
+        return False
+    conn.execute(
+        "INSERT INTO app_settings(key, value) VALUES ('data_mode', 'personal') "
+        "ON CONFLICT(key) DO UPDATE SET value = 'personal'"
+    )
+    return True
+
+
+def set_data_mode(mode: str) -> dict[str, Any]:
+    """Explicitly switch between 'demo' and 'personal' views without deleting personal records."""
+    if mode not in ("demo", "personal"):
+        raise ValueError(f"Unsupported data mode: {mode}")
+    if mode == "demo":
+        if not has_demo_data():
+            seed_demo_data_if_empty(force=True)
+        else:
+            with get_conn() as conn:
+                conn.execute(
+                    "INSERT INTO app_settings(key, value) VALUES ('data_mode', 'demo') "
+                    "ON CONFLICT(key) DO UPDATE SET value = 'demo'"
+                )
+    else:
+        with get_conn() as conn:
+            conn.execute(
+                "INSERT INTO app_settings(key, value) VALUES ('data_mode', 'personal') "
+                "ON CONFLICT(key) DO UPDATE SET value = 'personal'"
+            )
+    with get_conn() as conn:
+        return {"data_mode": get_data_mode(conn), "has_demo_data": has_demo_data(conn)}
 
 
 def clear_demo_data() -> dict[str, int]:

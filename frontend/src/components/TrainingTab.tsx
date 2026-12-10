@@ -9,6 +9,7 @@ import {
   formatDuration,
   formatPace,
   formatSpeedKmh,
+  getDeviceBadgeClass,
   getDeviceCategory,
   translateActivityType,
   type DeviceCategory,
@@ -329,22 +330,24 @@ export function TrainingTab({
                       </div>
                     </td>
                     <td>
-                      <span
-                        className={`badge ${
-                          getDeviceCategory(act.device_type) === 'alpha_handheld' ? 'badge-alpha' : 'badge-watch'
-                        }`}
-                      >
+                      <span className={`badge ${getDeviceBadgeClass(act.device_type)}`}>
                         {act.device_name || act.device_type}
                       </span>
                     </td>
                     <td className="mono">{formatDistance(act.distance_m, locale)}</td>
                     <td className="mono">{formatDuration(act.duration_sec, locale)}</td>
                     <td className="mono">
-                      +{Math.round(act.corrected_gain_m ?? act.elevation_gain_m)} {t.common.meterUnit}
-                      {act.corrected_gain_m == null && (
-                        <span style={{ fontSize: 10.5, color: 'var(--muted)', marginLeft: 4 }}>
-                          ({t.route3d.rawPrefix})
-                        </span>
+                      {act.corrected_gain_m != null ? (
+                        <>+{Math.round(act.corrected_gain_m)} {t.common.meterUnit}</>
+                      ) : act.elevation_gain_m != null && act.elevation_gain_m > 0 ? (
+                        <>
+                          +{Math.round(act.elevation_gain_m)} {t.common.meterUnit}
+                          <span style={{ fontSize: 10.5, color: 'var(--muted)', marginLeft: 4 }}>
+                            ({t.route3d.rawPrefix})
+                          </span>
+                        </>
+                      ) : (
+                        '–'
                       )}
                     </td>
                     <td className="mono">
@@ -423,15 +426,24 @@ export function TrainingTab({
               <div className="kpi-card" style={{ padding: 11 }}>
                 <div className="kpi-label">{t.training.elevationRawVsCorr}</div>
                 <div className="kpi-value" style={{ fontSize: 18 }}>
-                  +{Math.round(selectedDetail.corrected_gain_m ?? selectedDetail.elevation_gain_m)} {t.common.meterUnit}
-                  {selectedDetail.corrected_gain_m == null && (
-                    <span style={{ fontSize: 11.5, color: 'var(--muted)', fontWeight: 400, marginLeft: 5 }}>
-                      ({t.route3d.rawPrefix})
-                    </span>
+                  {selectedDetail.corrected_gain_m != null ? (
+                    <>+{Math.round(selectedDetail.corrected_gain_m)} {t.common.meterUnit}</>
+                  ) : selectedDetail.elevation_gain_m != null && selectedDetail.elevation_gain_m > 0 ? (
+                    <>
+                      +{Math.round(selectedDetail.elevation_gain_m)} {t.common.meterUnit}
+                      <span style={{ fontSize: 11.5, color: 'var(--muted)', fontWeight: 400, marginLeft: 5 }}>
+                        ({t.route3d.rawPrefix})
+                      </span>
+                    </>
+                  ) : (
+                    '–'
                   )}
                 </div>
                 <div className="kpi-sub">
-                  {t.training.rawGps}: +{Math.round(selectedDetail.elevation_gain_m)} {t.common.meterUnit}
+                  {t.training.rawGps}:{' '}
+                  {selectedDetail.elevation_gain_m != null && selectedDetail.elevation_gain_m > 0
+                    ? `+${Math.round(selectedDetail.elevation_gain_m)} ${t.common.meterUnit}`
+                    : '–'}
                 </div>
               </div>
               <div className="kpi-card" style={{ padding: 11 }}>

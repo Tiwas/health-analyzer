@@ -1,29 +1,9 @@
-import importlib
-import os
-from pathlib import Path
-
 import pytest
-from fastapi.testclient import TestClient
 
 
-def _make_test_client(tmp_path: Path) -> TestClient:
-    db_file = tmp_path / "test_garmin.db"
-    os.environ["DATABASE_URL"] = f"sqlite:///{db_file}"
-    os.environ["SEED_DEMO_DATA"] = "true"
-    os.environ["ALPHA_IMPORT_DIR"] = str(tmp_path / "alpha")
-
-    import app.config as cfg_mod
-    import app.db as db_mod
-    import app.main as main_mod
-
-    importlib.reload(cfg_mod)
-    importlib.reload(db_mod)
-    importlib.reload(main_mod)
-    return TestClient(main_mod.app, base_url="http://localhost")
-
-
-def test_overview_activities_and_route_planner_crud(tmp_path: Path):
-    with _make_test_client(tmp_path) as client:
+def test_overview_activities_and_route_planner_crud(make_app_client):
+    client, _ = make_app_client(seed_demo=True)
+    with client:
         assert client.get("/api/ping").status_code == 200
 
         ov = client.get("/api/health/overview")
@@ -137,8 +117,9 @@ def test_overview_activities_and_route_planner_crud(tmp_path: Path):
         ),
     ],
 )
-def test_oauth_callback_escapes_reflected_input(tmp_path: Path, url: str, raw: str, escaped: str):
-    with _make_test_client(tmp_path) as client:
+def test_oauth_callback_escapes_reflected_input(make_app_client, url: str, raw: str, escaped: str):
+    client, _ = make_app_client(seed_demo=True)
+    with client:
         resp = client.get(url)
         assert resp.status_code == 400
         assert raw not in resp.text

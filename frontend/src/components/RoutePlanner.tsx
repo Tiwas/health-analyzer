@@ -32,7 +32,7 @@ import {
 } from 'recharts';
 import { api } from '../api/client';
 import { APP_CONFIG } from '../config/app';
-import { useI18n } from '../i18n';
+import { formatStructuredMessage, useI18n } from '../i18n';
 import type {
   ActivitySummary,
   PlannedRoute,
@@ -114,9 +114,10 @@ function closestPointOnSegment(
 interface RoutePlannerProps {
   status?: SystemStatus | null;
   activities?: ActivitySummary[];
+  onRefreshAll?: () => Promise<void>;
 }
 
-export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
+export function RoutePlanner({ status, activities = [], onRefreshAll }: RoutePlannerProps) {
   const { t, locale, fmt } = useI18n();
   const [savedRoutes, setSavedRoutes] = useState<PlannedRoute[]>([]);
   const [editingId, setEditingId] = useState<number | undefined>(undefined);
@@ -233,12 +234,18 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
     mode: SegmentMode,
     controlPoint: [number, number] | null = null,
     existingId?: string,
+    routeAnchors?: RouteAnchor[],
   ): Promise<RouteSegment> => {
     const p0: [number, number] = [fromAnchor.lon, fromAnchor.lat];
     const p1: [number, number] = [toAnchor.lon, toAnchor.lat];
 
     if (mode === 'trail' || mode === 'bicycle' || mode === 'road') {
-      const res = await api.snapSegment([p0, p1], mode);
+      const boundsSource = routeAnchors && routeAnchors.length >= 2 ? routeAnchors : stateRef.current.anchors;
+      const firstAnc = boundsSource[0] ?? fromAnchor;
+      const lastAnc = boundsSource[boundsSource.length - 1] ?? toAnchor;
+      const routeStart: [number, number] = [firstAnc.lon, firstAnc.lat];
+      const routeEnd: [number, number] = [lastAnc.lon, lastAnc.lat];
+      const res = await api.snapSegment([p0, p1], mode, routeStart, routeEnd);
       return {
         id: existingId || uid('seg'),
         from_anchor_id: fromAnchor.id,
@@ -300,7 +307,7 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
           prevSeg?.mode === 'curve' ? 'freehand' : prevSeg?.mode || 'freehand';
         setBusy(true);
         try {
-          const bridgeSeg = await buildSegmentBetween(prevAnc, nextAnc, bridgeMode);
+          const bridgeSeg = await buildSegmentBetween(prevAnc, nextAnc, bridgeMode, null, undefined, nextAnchors);
           nextSegments = [
             ...cur.segments.slice(0, idx - 1),
             bridgeSeg,
@@ -336,7 +343,7 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
     const prevAnchor = cur.anchors[cur.anchors.length - 1];
     setBusy(true);
     try {
-      const seg = await buildSegmentBetween(prevAnchor, newAnchor, activeMode);
+      const seg = await buildSegmentBetween(prevAnchor, newAnchor, activeMode, null, undefined, [...cur.anchors, newAnchor]);
       commitState({
         anchors: [...cur.anchors, newAnchor],
         segments: [...cur.segments, seg],
@@ -655,7 +662,7 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
               if (seg.from_anchor_id !== anc.id && seg.to_anchor_id !== anc.id) return seg;
               const aFrom = nextAnchors.find((x) => x.id === seg.from_anchor_id)!;
               const aTo = nextAnchors.find((x) => x.id === seg.to_anchor_id)!;
-              return buildSegmentBetween(aFrom, aTo, seg.mode, seg.control_point, seg.id);
+              return buildSegmentBetween(aFrom, aTo, seg.mode, seg.control_point, seg.id, nextAnchors);
             }),
           );
           commitState({ anchors: nextAnchors, segments: nextSegments });
@@ -823,6 +830,8 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
             revAnchors[i + 1],
             mode,
             origSeg?.control_point || null,
+            undefined,
+            revAnchors,
           ),
         );
       }
@@ -859,15 +868,27 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
         elevation_loss_m: elevStats.loss,
         estimated_duration_sec: estimatedDurationSec,
       };
+      let warnings: import('../i18n').StructuredMessage[] = [];
       if (editingId) {
-        await api.updatePlannedRoute(editingId, payload);
-        setStatusMsg(t.planner.routeUpdated);
+        const updated = await api.updatePlannedRoute(editingId, payload);
+        warnings = updated.warnings || [];
+        const warnSuffix = warnings.length
+          ? ` (${warnings.map((w) => formatStructuredMessage(w, locale)).join('; ')})`
+          : '';
+        setStatusMsg(t.planner.routeUpdated + warnSuffix);
       } else {
         const created = await api.createPlannedRoute(payload);
+        warnings = created.warnings || [];
+        const warnSuffix = warnings.length
+          ? ` (${warnings.map((w) => formatStructuredMessage(w, locale)).join('; ')})`
+          : '';
         setEditingId(created.id);
-        setStatusMsg(t.planner.routeSaved);
+        setStatusMsg(t.planner.routeSaved + warnSuffix);
       }
       await loadSaved();
+      if (warnings.length && onRefreshAll) {
+        await onRefreshAll();
+      }
     } finally {
       setBusy(false);
     }
@@ -1307,8 +1328,8 @@ export function RoutePlanner({ status, activities = [] }: RoutePlannerProps) {
                     }))}
                   >
                     <CartesianGrid stroke="#233140" strokeDasharray="3 3" />
-                    <XAxis dataKey="km" stroke="#8b9bb0" fontSize={11} unit=" km" />
-                    <YAxis stroke="#8b9bb0" fontSize={11} unit=" m" domain={['auto', 'auto']} />
+                    <XAxis dataKey="km" stroke="#8b9bb0" fontSize={11} unit={` ${t.common.kmUnit}`} />
+                    <YAxis stroke="#8b9bb0" fontSize={11} unit={` ${t.common.meterUnit}`} domain={['auto', 'auto']} />
                     <Tooltip
                       contentStyle={{ background: '#111921', border: '1px solid #233140', borderRadius: 10 }}
                     />

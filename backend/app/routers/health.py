@@ -154,8 +154,8 @@ def get_correlations(days: int = Query(default=30, ge=7, le=180)) -> list[dict[s
             for r in conn.execute(
                 f"""
                 SELECT substr(start_time, 1, 10) AS act_date,
-                       SUM(distance_m) AS day_distance_m,
-                       SUM(duration_sec) AS day_duration_sec
+                       COALESCE(SUM(distance_m), 0) AS day_distance_m,
+                       COALESCE(SUM(duration_sec), 0) AS day_duration_sec
                 FROM activities
                 WHERE COALESCE(is_duplicate_hidden, 0) = 0 AND {src_clause} AND substr(start_time, 1, 10) >= ?
                 GROUP BY substr(start_time, 1, 10)

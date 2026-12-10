@@ -1,4 +1,4 @@
-import { interpolate, LOCALES, type LocaleCode, type StructuredMessage } from '../i18n';
+import { formatStructuredMessage, LOCALES, type LocaleCode, type StructuredMessage } from '../i18n';
 import type {
   ActivityDetail,
   ActivitySummary,
@@ -19,12 +19,7 @@ function resolveActiveLocale(): LocaleCode {
 
 function formatApiErrorDetail(detail: unknown, status: number): string {
   if (detail && typeof detail === 'object' && 'code' in detail) {
-    const errObj = detail as { code: string; params?: Record<string, string | number>; message?: string };
-    const dict = LOCALES[resolveActiveLocale()].dict.errors as Record<string, string>;
-    const tpl = dict[errObj.code];
-    if (tpl) return interpolate(tpl, errObj.params);
-    if (errObj.message) return errObj.message;
-    return errObj.code;
+    return formatStructuredMessage(detail as StructuredMessage, resolveActiveLocale());
   }
   if (typeof detail === 'string' && detail.trim()) return detail;
   return `HTTP ${status}`;
@@ -76,7 +71,7 @@ export const api = {
     const pageSize = 500;
     const all: ActivitySummary[] = [];
     let offset = 0;
-    for (let page = 0; page < 40; page++) {
+    while (true) {
       const resp = await fetch(buildUrl(pageSize, offset), {
         headers: { 'Content-Type': 'application/json' },
       });
@@ -87,7 +82,7 @@ export const api = {
       all.push(...batch);
       const totalHeader = Number(resp.headers.get('X-Total-Count') || '0');
       offset += batch.length;
-      if (batch.length < pageSize || (totalHeader > 0 && all.length >= totalHeader)) {
+      if (batch.length === 0 || batch.length < pageSize || (totalHeader > 0 && all.length >= totalHeader)) {
         break;
       }
     }
@@ -168,9 +163,15 @@ export const api = {
 
   listPlannedRoutes: () => request<PlannedRoute[]>('/api/routes'),
   createPlannedRoute: (route: PlannedRoute) =>
-    request<PlannedRoute>('/api/routes', { method: 'POST', body: JSON.stringify(route) }),
+    request<PlannedRoute & { warnings?: StructuredMessage[] }>('/api/routes', {
+      method: 'POST',
+      body: JSON.stringify(route),
+    }),
   updatePlannedRoute: (id: number, route: PlannedRoute) =>
-    request<PlannedRoute>(`/api/routes/${id}`, { method: 'PUT', body: JSON.stringify(route) }),
+    request<PlannedRoute & { warnings?: StructuredMessage[] }>(`/api/routes/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(route),
+    }),
   deletePlannedRoute: (id: number) => request<{ deleted: boolean }>(`/api/routes/${id}`, { method: 'DELETE' }),
   exportPreviewGpx: async (route: PlannedRoute): Promise<Blob> => {
     const resp = await fetch('/api/routes/export-preview-gpx', {
@@ -221,10 +222,23 @@ export const api = {
     >;
   },
 
-  snapSegment: (points: [number, number][], mode: 'trail' | 'bicycle' | 'road') =>
+  snapSegment: (
+    points: [number, number][],
+    mode: 'trail' | 'bicycle' | 'road',
+    route_start?: [number, number],
+    route_end?: [number, number],
+  ) =>
     request<{ coordinates: number[][]; distance_m: number; snapped: boolean; message: StructuredMessage }>(
       '/api/routes/snap-segment',
-      { method: 'POST', body: JSON.stringify({ points, mode }) },
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          points,
+          mode,
+          ...(route_start ? { route_start } : {}),
+          ...(route_end ? { route_end } : {}),
+        }),
+      },
     ),
 
   geocode: (q: string) =>
@@ -276,6 +290,11 @@ export const api = {
     request<SystemStatus['privacy_settings']>('/api/settings/privacy', {
       method: 'POST',
       body: JSON.stringify(cfg),
+    }),
+  setDataMode: (mode: 'demo' | 'personal') =>
+    request<{ data_mode: 'demo' | 'personal'; has_demo_data: boolean }>('/api/settings/data-mode', {
+      method: 'PUT',
+      body: JSON.stringify({ mode }),
     }),
   resetDemo: () => request<{ seeded: boolean }>('/api/settings/reset-demo', { method: 'POST' }),
   clearDemo: () => request<Record<string, number>>('/api/settings/clear-demo', { method: 'POST' }),

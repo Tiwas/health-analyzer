@@ -9,6 +9,7 @@ import sys
 import unicodedata
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from defusedxml import ElementTree as ET
 
@@ -201,10 +202,22 @@ _TRANSLIT_TABLE = str.maketrans({
 })
 
 
-def _sanitize_gpx_stem(route_name: str) -> str:
+def sanitize_gpx_filename_stem(route_name: str) -> str:
     translit = (route_name or "").translate(_TRANSLIT_TABLE)
     ascii_str = unicodedata.normalize("NFKD", translit).encode("ascii", "ignore").decode("ascii")
     return re.sub(r"[^A-Za-z0-9_-]+", "_", ascii_str).strip("_")[:64] or "route"
+
+
+_sanitize_gpx_stem = sanitize_gpx_filename_stem
+
+
+def build_gpx_content_disposition(route_name: str) -> str:
+    """Build an RFC 5987 Content-Disposition header with ASCII fallback and UTF-8 filename*."""
+    raw_name = (route_name or "").strip() or "route"
+    ascii_stem = sanitize_gpx_filename_stem(raw_name)
+    safe_utf8_stem = re.sub(r'[\\/:*?"<>|\r\n]+', "_", raw_name).strip(" ._") or "route"
+    encoded = quote(f"{safe_utf8_stem}.gpx", safe="")
+    return f'attachment; filename="{ascii_stem}.gpx"; filename*=UTF-8\'\'{encoded}'
 
 
 def write_gpx_to_garmin_device(target_dir_str: str, route_name: str, gpx_xml: str) -> dict[str, Any]:

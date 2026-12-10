@@ -12,9 +12,10 @@ import httpx
 
 from .. import config
 from ..db import get_conn, replace_own_activity_tracks, upsert_activity
-from ..errors import DomainError, structured_msg
+from ..errors import DomainError, OAuthCallbackError, structured_msg
 from .geo import haversine_m
 from .priority import detect_and_resolve_overlaps, normalize_utc_iso
+from .sample_data import auto_switch_personal_notice, ensure_personal_mode_on_write
 
 logger = logging.getLogger(__name__)
 
@@ -179,23 +180,26 @@ def disconnect_provider(provider: str) -> None:
         conn.execute("DELETE FROM provider_tokens WHERE provider = ?", (provider,))
 
 
-def clear_oauth_state(provider: str) -> None:
-    with get_conn() as conn:
-        conn.execute("DELETE FROM app_settings WHERE key = ?", (f"oauth_state_{provider}",))
-
-
-def pop_oauth_state_frontend(provider: str) -> str:
-    """Read and delete the stored OAuth state for provider, returning its saved frontend_origin."""
+def _pop_oauth_state(provider: str) -> dict[str, Any] | None:
+    """Atomically read and delete the stored OAuth state JSON for provider."""
     with get_conn() as conn:
         st_row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (f"oauth_state_{provider}",)).fetchone()
         conn.execute("DELETE FROM app_settings WHERE key = ?", (f"oauth_state_{provider}",))
     if not st_row:
-        return ""
+        return None
     try:
-        st_data = json.loads(st_row["value"])
-        return (st_data.get("frontend") or "").strip().rstrip("/")
+        parsed = json.loads(st_row["value"])
+        return parsed if isinstance(parsed, dict) else None
     except Exception:
+        return None
+
+
+def pop_oauth_state_frontend(provider: str) -> str:
+    """Read and delete the stored OAuth state for provider, returning its saved frontend_origin."""
+    st_data = _pop_oauth_state(provider)
+    if not st_data:
         return ""
+    return (st_data.get("frontend") or "").strip().rstrip("/")
 
 
 def build_authorize_url(provider: str, redirect_uri: str, frontend_origin: str = "") -> str:
@@ -237,12 +241,9 @@ async def exchange_oauth_code(provider: str, code: str, state: str | None) -> st
         raise DomainError("OAUTH_NOT_SUPPORTED", f"Invalid OAuth2 provider: {provider}.", provider=provider)
 
     rec = get_provider_record(provider)
-    with get_conn() as conn:
-        st_row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (f"oauth_state_{provider}",)).fetchone()
-        conn.execute("DELETE FROM app_settings WHERE key = ?", (f"oauth_state_{provider}",))
-    if not st_row:
+    st_data = _pop_oauth_state(provider)
+    if not st_data:
         raise DomainError("OAUTH_STATE_MISSING", "Missing or expired OAuth state in session.")
-    st_data = json.loads(st_row["value"])
     expected_state = st_data.get("state")
     if not expected_state or not state or not secrets.compare_digest(state, expected_state):
         raise DomainError("OAUTH_STATE_INVALID", "Invalid OAuth state parameter.")
@@ -260,20 +261,41 @@ async def exchange_oauth_code(provider: str, code: str, state: str | None) -> st
         **(meta.get("extra_token_params") or {}),
     }
 
-    async with httpx.AsyncClient(timeout=25.0) as client:
-        resp = await client.post(meta["token_url"], data=form)
-        resp.raise_for_status()
-        payload = resp.json()
+    try:
+        async with httpx.AsyncClient(timeout=25.0) as client:
+            resp = await client.post(meta["token_url"], data=form)
+            resp.raise_for_status()
+            payload = resp.json()
+    except Exception as exc:
+        logger.warning("OAuth token exchange HTTP/JSON failed for %s: %s", provider, exc)
+        raise OAuthCallbackError(
+            "OAUTH_TOKEN_EXCHANGE_FAILED",
+            f"Could not exchange authorization code for {meta['label']}.",
+            frontend_origin=frontend_origin,
+            provider=meta["label"],
+        ) from exc
 
     if meta.get("unwrap_body"):
         if payload.get("status") != 0:
-            raise RuntimeError(f"{meta['label']} token error: {payload}")
+            logger.warning("OAuth token error body for %s: status=%s", provider, payload.get("status"))
+            raise OAuthCallbackError(
+                "OAUTH_TOKEN_EXCHANGE_FAILED",
+                f"Token error from {meta['label']}.",
+                frontend_origin=frontend_origin,
+                provider=meta["label"],
+            )
         payload = payload.get("body") or {}
 
     access_token = payload.get("access_token")
     refresh_token = payload.get("refresh_token", "")
     if not access_token:
-        raise RuntimeError(f"Missing access_token from {meta['label']}.")
+        logger.warning("OAuth token response missing access_token for %s", provider)
+        raise OAuthCallbackError(
+            "OAUTH_TOKEN_EXCHANGE_FAILED",
+            f"Missing access_token from {meta['label']}.",
+            frontend_origin=frontend_origin,
+            provider=meta["label"],
+        )
 
     exp_dt = _resolve_token_expiry(payload, provider)
 
@@ -377,6 +399,12 @@ async def sync_provider(provider: str, days_back: int = 14) -> dict[str, Any]:
             (datetime.now(timezone.utc).isoformat(), provider),
         )
         overlaps = detect_and_resolve_overlaps(conn)
+        wrote_any = any(
+            int(res.get(k) or 0) > 0
+            for k in ("activities", "workouts", "sleep_days", "health_days", "days")
+        )
+        if wrote_any and ensure_personal_mode_on_write(conn):
+            res.setdefault("warnings", []).append(auto_switch_personal_notice())
     res["overlap_groups"] = overlaps
     return res
 
@@ -433,7 +461,14 @@ async def _sync_oura(client: httpx.AsyncClient, token: str, start_s: str, end_s:
             r.raise_for_status()
             return r.json().get("data") or []
         except Exception as exc:
-            summary["errors"].append(f"{ep}: {exc}")
+            summary["errors"].append(
+                structured_msg(
+                    "OURA_ENDPOINT_ERROR",
+                    f"Oura {ep}: {exc}",
+                    endpoint=ep,
+                    reason=str(exc),
+                )
+            )
             return []
 
     daily_sleep = await _fetch("daily_sleep")
@@ -533,10 +568,10 @@ async def _sync_oura(client: httpx.AsyncClient, token: str, start_s: str, end_s:
             conn.execute(
                 """
                 INSERT INTO daily_health (
-                    date, source, steps, resting_hr, hrv_ms, temp_deviation_c,
+                    date, source, steps, step_goal, resting_hr, hrv_ms, temp_deviation_c,
                     readiness_score, resilience_level, vascular_age,
                     calories_active, calories_total, respiration_avg, tags_json
-                ) VALUES (?, 'oura', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, 'oura', ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(date, source) DO UPDATE SET
                     steps = COALESCE(excluded.steps, daily_health.steps),
                     resting_hr = COALESCE(excluded.resting_hr, daily_health.resting_hr),
@@ -577,15 +612,24 @@ async def _sync_oura(client: httpx.AsyncClient, token: str, start_s: str, end_s:
             else:
                 st = f"{w.get('day', start_s)}T12:00:00+00:00"
                 start_estimated = True
-                summary["warnings"].append(f"Oura {wid}: mangler starttid – bruker estimert tid.")
-            dur = 0.0
+                summary["warnings"].append(
+                    structured_msg(
+                        "MISSING_START_TIME",
+                        f"Oura {wid}: Missing start time – using estimated timestamp.",
+                        name=f"Oura {wid}",
+                        provider="oura",
+                        activity_id=wid,
+                    )
+                )
+            dur: float | None = None
             if st_raw and en:
                 try:
                     dur = max(0.0, (datetime.fromisoformat(en) - datetime.fromisoformat(st_raw)).total_seconds())
                 except ValueError:
                     pass
-            dist = float(w.get("distance") or 0.0)
-            avg_spd = dist / dur if dur > 0 else 0.0
+            raw_dist = w.get("distance")
+            dist: float | None = float(raw_dist) if raw_dist is not None else None
+            avg_spd: float | None = round(dist / dur, 3) if (dist is not None and dur is not None and dur > 0) else None
             upsert_activity(
                 conn,
                 external_id=wid,
@@ -599,7 +643,7 @@ async def _sync_oura(client: httpx.AsyncClient, token: str, start_s: str, end_s:
                 duration_sec=dur,
                 moving_duration_sec=dur,
                 distance_m=dist,
-                avg_speed_mps=round(avg_spd, 3),
+                avg_speed_mps=avg_spd,
                 calories=int(w["calories"]) if w.get("calories") else None,
                 has_gps=False,
                 raw_metadata=w,
@@ -962,8 +1006,8 @@ async def _sync_intervals(client: httpx.AsyncClient, api_key: str, start_s: str,
                 continue
             conn.execute(
                 """
-                INSERT INTO daily_health (date, source, steps, resting_hr, hrv_ms, weight_kg, spo2_avg, vo2_max)
-                VALUES (?, 'intervals', ?, ?, ?, ?, ?, ?)
+                INSERT INTO daily_health (date, source, steps, step_goal, resting_hr, hrv_ms, weight_kg, spo2_avg, vo2_max)
+                VALUES (?, 'intervals', ?, NULL, ?, ?, ?, ?, ?)
                 ON CONFLICT(date, source) DO UPDATE SET
                     steps = COALESCE(excluded.steps, daily_health.steps),
                     resting_hr = COALESCE(excluded.resting_hr, daily_health.resting_hr),

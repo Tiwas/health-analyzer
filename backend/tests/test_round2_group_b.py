@@ -1,6 +1,5 @@
 import importlib
 import json
-import os
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -8,51 +7,10 @@ from unittest.mock import patch
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
 
 
-def _make_client(
-    tmp_path: Path,
-    *,
-    max_xml_elements: int | None = None,
-    max_upload_mb: int | None = None,
-    enable_api_docs: bool | None = None,
-) -> tuple[TestClient, object]:
-    db_file = tmp_path / "test_r2_b.db"
-    os.environ["DATABASE_URL"] = f"sqlite:///{db_file}"
-    os.environ["SEED_DEMO_DATA"] = "false"
-    os.environ["ALPHA_IMPORT_DIR"] = str(tmp_path / "alpha")
-    os.environ["FRONTEND_PORT_FILE_PATH"] = str(tmp_path / ".frontend_port")
-    os.environ.pop("ALLOWED_HOSTS", None)
-    os.environ.pop("CORS_ORIGINS", None)
-
-    if max_xml_elements is None:
-        os.environ.pop("MAX_XML_ELEMENTS", None)
-    else:
-        os.environ["MAX_XML_ELEMENTS"] = str(max_xml_elements)
-
-    if max_upload_mb is None:
-        os.environ.pop("MAX_UPLOAD_MB", None)
-    else:
-        os.environ["MAX_UPLOAD_MB"] = str(max_upload_mb)
-
-    if enable_api_docs is None:
-        os.environ.pop("ENABLE_API_DOCS", None)
-    else:
-        os.environ["ENABLE_API_DOCS"] = "true" if enable_api_docs else "false"
-
-    import app.config as cfg_mod
-    import app.db as db_mod
-    import app.main as main_mod
-
-    importlib.reload(cfg_mod)
-    importlib.reload(db_mod)
-    importlib.reload(main_mod)
-    return TestClient(main_mod.app, base_url="http://localhost"), db_mod
-
-
-def test_b1_raw_metadata_strips_coordinates_when_privacy_enabled(tmp_path: Path):
-    client, db_mod = _make_client(tmp_path)
+def test_b1_raw_metadata_strips_coordinates_when_privacy_enabled(make_app_client):
+    client, db_mod = make_app_client()
     with client:
         client.post(
             "/api/settings/privacy",
@@ -104,22 +62,20 @@ def test_b1_raw_metadata_strips_coordinates_when_privacy_enabled(tmp_path: Path)
             )
 
         masked = client.get(f"/api/activities/{act_id}").json()
-        meta_json = json.dumps(masked["raw_metadata"])
-        assert "60.0001" not in meta_json
-        assert "10.0001" not in meta_json
-        assert "abcd_secret_poly" not in meta_json
-        assert "Home Street 1" not in meta_json
-        assert masked["raw_metadata"]["activityName"] == "Morning Run"
-        assert masked["raw_metadata"]["calories"] == 420
-        assert masked["raw_metadata"]["nested"]["elevationGain"] == 120
+        assert "raw_metadata" not in masked
+        masked_json = json.dumps(masked)
+        assert "60.0001" not in masked_json
+        assert "10.0001" not in masked_json
+        assert "abcd_secret_poly" not in masked_json
+        assert "Home Street 1" not in masked_json
 
         unmasked = client.get(f"/api/activities/{act_id}?apply_privacy=false").json()
-        assert unmasked["raw_metadata"]["start_latlng"] == [60.0001, 10.0001]
-        assert unmasked["raw_metadata"]["map"]["summary_polyline"] == "abcd_secret_poly"
+        assert "raw_metadata" not in unmasked
+        assert "abcd_secret_poly" not in json.dumps(unmasked)
 
 
-def test_b2_route_planner_respects_privacy_zone_for_snap_and_elevation(tmp_path: Path):
-    client, _ = _make_client(tmp_path)
+def test_b2_route_planner_respects_privacy_zone_for_snap_and_elevation(make_app_client):
+    client, _ = make_app_client()
     with client:
         client.post(
             "/api/settings/privacy",
@@ -181,8 +137,8 @@ def test_b2_route_planner_respects_privacy_zone_for_snap_and_elevation(tmp_path:
             assert prof[1]["ele"] == pytest.approx(205.0, abs=0.2)
 
 
-def test_b4_xml_element_limit_enforced_and_streaming_preserves_data(tmp_path: Path):
-    client, _ = _make_client(tmp_path, max_xml_elements=40)
+def test_b4_xml_element_limit_enforced_and_streaming_preserves_data(make_app_client):
+    client, _ = make_app_client(max_xml_elements=40)
     with client:
         # KML with > 40 elements should fail with 400 + XML_TOO_MANY_ELEMENTS
         big_kml = (
@@ -219,7 +175,7 @@ def test_b4_xml_element_limit_enforced_and_streaming_preserves_data(tmp_path: Pa
         assert r_tcx.json()["detail"]["code"] == "XML_TOO_MANY_ELEMENTS"
 
     # Normal files under default limit still parse cleanly
-    client_ok, _ = _make_client(tmp_path, max_xml_elements=2_000_000)
+    client_ok, _ = make_app_client(max_xml_elements=2_000_000)
     with client_ok:
         good_tcx = """<?xml version="1.0" encoding="UTF-8"?>
 <TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2">
@@ -255,8 +211,8 @@ def test_b4_xml_element_limit_enforced_and_streaming_preserves_data(tmp_path: Pa
         assert len(act["tracks"][0]["points"]) == 2
 
 
-def test_b5_gpx_dtd_entities_rejected_on_upload_and_route_import(tmp_path: Path):
-    client, _ = _make_client(tmp_path)
+def test_b5_gpx_dtd_entities_rejected_on_upload_and_route_import(make_app_client):
+    client, _ = make_app_client()
     evil_gpx = b"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE gpx [
   <!ENTITY lol "lol">
@@ -280,8 +236,10 @@ def test_b5_gpx_dtd_entities_rejected_on_upload_and_route_import(tmp_path: Path)
         assert r_route.status_code == 400
 
 
-def test_b6_arbitrary_localhost_port_blocked_and_frontend_port_file_allowed(tmp_path: Path):
-    client, _ = _make_client(tmp_path)
+def test_b6_arbitrary_localhost_port_blocked_and_frontend_port_file_allowed(
+    make_app_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    client, _ = make_app_client()
     with client:
         # Arbitrary localhost port must be rejected on POST and receive no ACAO on GET
         r_post = client.post(
@@ -313,7 +271,7 @@ def test_b6_arbitrary_localhost_port_blocked_and_frontend_port_file_allowed(tmp_
     # Even when DATABASE_URL points outside <repo>/data, default frontend_port_file resolves to BASE_DIR/data/.frontend_port
     import app.config as cfg_mod
 
-    os.environ.pop("FRONTEND_PORT_FILE_PATH", None)
+    monkeypatch.delenv("FRONTEND_PORT_FILE_PATH", raising=False)
     importlib.reload(cfg_mod)
     assert cfg_mod.settings.frontend_port_file == cfg_mod.BASE_DIR / "data" / ".frontend_port"
 
@@ -336,10 +294,11 @@ def test_b7_windows_db_acl_called_on_nt(tmp_path: Path):
         db_mod.init_db(db_file)
 
     assert any(cmd and cmd[0].lower() == "icacls" and str(db_file) in cmd for cmd in invoked)
+    assert any(cmd and cmd[0].lower() == "icacls" and str(db_file.parent) in cmd for cmd in invoked)
 
 
-def test_b8_oauth_state_deleted_on_error_and_missing_code(tmp_path: Path):
-    client, db_mod = _make_client(tmp_path)
+def test_b8_oauth_state_deleted_on_error_and_missing_code(make_app_client):
+    client, db_mod = make_app_client()
     with client:
         client.post(
             "/api/providers/oura/credentials",
@@ -364,8 +323,8 @@ def test_b8_oauth_state_deleted_on_error_and_missing_code(tmp_path: Path):
             assert conn.execute("SELECT value FROM app_settings WHERE key = 'oauth_state_oura'").fetchone() is None
 
 
-def test_b8_early_content_length_413_and_docs_disabled_and_key_masking(tmp_path: Path):
-    client, _ = _make_client(tmp_path, max_upload_mb=1, enable_api_docs=False)
+def test_b8_early_content_length_413_and_docs_disabled_and_key_masking(make_app_client):
+    client, _ = make_app_client(max_upload_mb=1, enable_api_docs=False)
     with client:
         # /docs and /openapi.json disabled by default
         assert client.get("/docs").status_code == 404
@@ -392,36 +351,32 @@ def test_b8_early_content_length_413_and_docs_disabled_and_key_masking(tmp_path:
         assert masked.endswith("CDEF")
 
     # Opt-in ENABLE_API_DOCS=true enables /docs
-    client_docs, _ = _make_client(tmp_path, enable_api_docs=True)
+    client_docs, _ = make_app_client(enable_api_docs=True)
     with client_docs:
         assert client_docs.get("/openapi.json").status_code == 200
 
 
 @pytest.mark.anyio
-async def test_b8_garmin_pagination_and_bytes_capped(tmp_path: Path):
-    os.environ["DATABASE_URL"] = f"sqlite:///{tmp_path / 'garmin_cap.db'}"
-    os.environ["MAX_UPLOAD_MB"] = "1"
-    import app.config as cfg_mod
-    import app.db as db_mod
-    import app.services.garmin_api as garmin_mod
+async def test_b8_garmin_pagination_and_bytes_capped(make_app_client):
+    client, _ = make_app_client(max_upload_mb=1)
+    with client:
+        from app.errors import DomainError
+        import app.services.garmin_api as garmin_mod
 
-    importlib.reload(cfg_mod)
-    importlib.reload(db_mod)
-    importlib.reload(garmin_mod)
-    db_mod.init_db()
+        importlib.reload(garmin_mod)
+        svc = garmin_mod.GarminPersonalApiService()
+        svc.api_key = "test_key"
 
-    svc = garmin_mod.GarminPersonalApiService()
-    svc.api_key = "test_key"
+        # _get_bytes must reject responses larger than max_upload_mb with GARMIN_DOWNLOAD_TOO_LARGE
+        def handler(request: httpx.Request) -> httpx.Response:
+            if "oauth" in str(request.url) or "token" in str(request.url):
+                return httpx.Response(200, json={"access_token": "tok", "expires_in": 3600})
+            return httpx.Response(200, content=b"A" * (1024 * 1024 + 10))
 
-    # _get_bytes must reject responses larger than max_upload_mb
-    def handler(request: httpx.Request) -> httpx.Response:
-        if "oauth" in str(request.url) or "token" in str(request.url):
-            return httpx.Response(200, json={"access_token": "tok", "expires_in": 3600})
-        return httpx.Response(200, content=b"A" * (1024 * 1024 + 10))
-
-    transport = httpx.MockTransport(handler)
-    async with httpx.AsyncClient(transport=transport) as client:
-        svc._bearer_token = "tok"
-        svc._token_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
-        with pytest.raises(RuntimeError):
-            await svc._get_bytes(client, "/download-service/files/activity/1")
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport) as hc:
+            svc._bearer_token = "tok"
+            svc._token_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+            with pytest.raises(DomainError) as exc_info:
+                await svc._get_bytes(hc, "/download-service/files/activity/1")
+            assert exc_info.value.code == "GARMIN_DOWNLOAD_TOO_LARGE"

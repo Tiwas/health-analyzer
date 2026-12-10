@@ -9,10 +9,19 @@ from starlette.concurrency import run_in_threadpool
 from .. import config
 from ..db import get_conn, replace_own_activity_tracks, upsert_parsed_activity
 from ..errors import DomainError, api_error, structured_msg
-from ..models import ApiKeyUpdateIn, PrivacySettingsIn, SyncRequest
+from ..models import ApiKeyUpdateIn, DataModeUpdateIn, PrivacySettingsIn, SyncRequest
 from ..services.garmin_api import GarminPersonalApiService
+from ..services.privacy import load_privacy_settings
 from ..services.priority import detect_and_resolve_overlaps, get_source_priorities, save_source_priorities
-from ..services.sample_data import clear_demo_data, get_data_mode, has_demo_data, seed_demo_data_if_empty
+from ..services.sample_data import (
+    auto_switch_personal_notice,
+    clear_demo_data,
+    ensure_personal_mode_on_write,
+    get_data_mode,
+    has_demo_data,
+    seed_demo_data_if_empty,
+    set_data_mode,
+)
 from ..uploads import parse_activity_path_async
 from .providers import _get_sync_lock
 
@@ -32,7 +41,7 @@ def get_status() -> dict[str, Any]:
     svc = GarminPersonalApiService()
     with get_conn() as conn:
         last_sync_row = conn.execute("SELECT value FROM app_settings WHERE key = 'last_sync_at'").fetchone()
-        priv_row = conn.execute("SELECT value FROM app_settings WHERE key = 'privacy_settings'").fetchone()
+        privacy = load_privacy_settings(conn)
         demo_active = has_demo_data(conn)
         data_mode = get_data_mode(conn)
         src_clause = "source = 'demo'" if data_mode == "demo" else "source != 'demo'"
@@ -41,7 +50,6 @@ def get_status() -> dict[str, Any]:
             f"SELECT COUNT(*) FROM activities WHERE device_type = 'alpha' AND {src_clause}"
         ).fetchone()[0]
 
-    privacy = json.loads(priv_row["value"]) if priv_row else {"enabled": False, "home_lat": None, "home_lon": None, "radius_m": 300.0}
     return {
         "garmin_api_configured": svc.is_configured(),
         "garmin_api_key_masked": _mask_key(svc.api_key),
@@ -88,6 +96,8 @@ async def trigger_garmin_sync(req: SyncRequest) -> dict[str, Any]:
     async with lock:
         try:
             result = await svc.sync_recent_data(days_back=req.days_back, include_fit_files=req.include_fit_files)
+        except DomainError as exc:
+            raise api_error(exc.status_code, exc.code, exc.message, **exc.params) from exc
         except Exception as exc:
             raise api_error(502, "GARMIN_SYNC_FAILED", f"Garmin sync failed: {exc}", reason=str(exc)) from exc
     return result
@@ -169,6 +179,8 @@ async def scan_alpha_folder(force: bool = False) -> dict[str, Any]:
     if imported:
         with get_conn() as conn:
             detect_and_resolve_overlaps(conn)
+            if ensure_personal_mode_on_write(conn):
+                warnings.append(auto_switch_personal_notice())
 
     return {"folder": str(alpha_dir), "imported": imported, "skipped": skipped, "errors": errors, "warnings": warnings}
 
@@ -183,6 +195,11 @@ def update_privacy_settings(cfg: PrivacySettingsIn) -> dict[str, Any]:
             (json.dumps(payload),),
         )
     return payload
+
+
+@router.put("/data-mode")
+def update_data_mode(body: DataModeUpdateIn) -> dict[str, Any]:
+    return set_data_mode(body.mode)
 
 
 @router.post("/reset-demo")

@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-from .config import settings
+from .config import BASE_DIR, settings
 
 logger = logging.getLogger(__name__)
 
@@ -175,11 +175,14 @@ CREATE TABLE IF NOT EXISTS app_settings (
 """
 
 
-def _restrict_db_permissions(db_path: Path) -> None:
-    if not db_path.exists():
+def _restrict_path_permissions(path: Path, *, is_dir: bool = False) -> None:
+    if not path.exists():
         return
     if os.name == "posix":
-        os.chmod(db_path, 0o600)
+        try:
+            os.chmod(path, 0o700 if is_dir else 0o600)
+        except OSError as exc:
+            logger.warning("Could not restrict POSIX permissions for %s: %s", path, exc)
     elif os.name == "nt":
         try:
             user = os.environ.get("USERNAME") or getpass.getuser()
@@ -195,14 +198,28 @@ def _restrict_db_permissions(db_path: Path) -> None:
             }
             if hasattr(subprocess, "CREATE_NO_WINDOW"):
                 kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+            grant = f"{principal}:(OI)(CI)F" if is_dir else f"{principal}:(F)"
             res = subprocess.run(
-                ["icacls", str(db_path), "/inheritance:r", "/grant:r", f"{principal}:(F)"],
+                ["icacls", str(path), "/inheritance:r", "/grant:r", grant],
                 **kwargs,
             )
             if res.returncode != 0:
-                logger.warning("Could not restrict Windows ACL for %s: %s", db_path, res.stderr.strip())
+                logger.warning("Could not restrict Windows ACL for %s: %s", path, res.stderr.strip())
         except Exception as exc:
-            logger.warning("Could not restrict Windows ACL for %s: %s", db_path, exc)
+            logger.warning("Could not restrict Windows ACL for %s: %s", path, exc)
+
+
+def _restrict_db_permissions(db_path: Path) -> None:
+    _restrict_path_permissions(db_path, is_dir=False)
+
+
+def _restrict_storage_permissions(db_path: Path) -> None:
+    """Restrict permissions on the data directory, SQLite database file, and optional .env file."""
+    _restrict_path_permissions(db_path.parent, is_dir=True)
+    _restrict_path_permissions(db_path, is_dir=False)
+    env_file = BASE_DIR / ".env"
+    if env_file.is_file():
+        _restrict_path_permissions(env_file, is_dir=False)
 
 
 def _connect(db_path: Path) -> sqlite3.Connection:
@@ -358,13 +375,106 @@ def _migrate_existing_tables(conn: sqlite3.Connection) -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sleep_date ON sleep_records(date DESC);")
 
     # 4. E1: Clear fabricated 0/10000 steps on sources that do not supply step counts (Withings)
-    conn.execute("UPDATE daily_health SET steps = NULL, step_goal = NULL WHERE source = 'withings'")
+    _migrate_withings_steps_null(conn)
 
     # 5. E5: Mark legacy unmodified demo routes as is_demo = 1 only when BOTH name and coordinates match
     _migrate_demo_routes(conn)
 
     # 6. E4: Normalize existing activity start_time values to UTC ISO-8601 (+00:00)
     _migrate_activity_timestamps_to_utc(conn)
+
+    # 7. A5: Remove legacy DEFAULT 0 / DEFAULT 10000 on daily_health and clear fabricated step_goal
+    _migrate_daily_health_step_goal(conn)
+
+
+def _migrate_withings_steps_null(conn: sqlite3.Connection) -> None:
+    done = conn.execute(
+        "SELECT value FROM app_settings WHERE key = 'migration_withings_steps_null_v1'"
+    ).fetchone()
+    if done and done["value"] == "1":
+        return
+    conn.execute("UPDATE daily_health SET steps = NULL, step_goal = NULL WHERE source = 'withings'")
+    conn.execute(
+        "INSERT INTO app_settings(key, value) VALUES ('migration_withings_steps_null_v1', '1') "
+        "ON CONFLICT(key) DO UPDATE SET value = '1'"
+    )
+
+
+def _migrate_daily_health_step_goal(conn: sqlite3.Connection) -> None:
+    done = conn.execute(
+        "SELECT value FROM app_settings WHERE key = 'migration_step_goal_null_v1'"
+    ).fetchone()
+    if done and done["value"] == "1":
+        return
+
+    info = conn.execute("PRAGMA table_info(daily_health)").fetchall()
+    needs_rebuild = any(
+        r["name"] in ("steps", "step_goal") and r["dflt_value"] is not None
+        for r in info
+    )
+    if needs_rebuild:
+        target_cols = [
+            "date", "source", "steps", "step_goal", "resting_hr", "min_hr", "max_hr",
+            "hrv_ms", "hrv_status", "body_battery_high", "body_battery_low",
+            "body_battery_charged", "body_battery_drained", "stress_avg", "stress_max",
+            "spo2_avg", "respiration_avg", "calories_active", "calories_total",
+            "hydration_ml", "weight_kg", "body_fat_pct", "muscle_mass_kg", "bmi",
+            "bp_systolic", "bp_diastolic", "temp_deviation_c", "readiness_score",
+            "resilience_level", "vascular_age", "vo2_max", "fitness_age", "tags_json",
+        ]
+        existing_cols = {r["name"] for r in info}
+        copy_cols = [c for c in target_cols if c in existing_cols]
+        cols_csv = ", ".join(copy_cols)
+        conn.execute(
+            """
+            CREATE TABLE daily_health_v3 (
+                date TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'garmin_api',
+                steps INTEGER,
+                step_goal INTEGER,
+                resting_hr INTEGER,
+                min_hr INTEGER,
+                max_hr INTEGER,
+                hrv_ms REAL,
+                hrv_status TEXT,
+                body_battery_high INTEGER,
+                body_battery_low INTEGER,
+                body_battery_charged INTEGER,
+                body_battery_drained INTEGER,
+                stress_avg INTEGER,
+                stress_max INTEGER,
+                spo2_avg REAL,
+                respiration_avg REAL,
+                calories_active INTEGER,
+                calories_total INTEGER,
+                hydration_ml INTEGER,
+                weight_kg REAL,
+                body_fat_pct REAL,
+                muscle_mass_kg REAL,
+                bmi REAL,
+                bp_systolic INTEGER,
+                bp_diastolic INTEGER,
+                temp_deviation_c REAL,
+                readiness_score INTEGER,
+                resilience_level TEXT,
+                vascular_age INTEGER,
+                vo2_max REAL,
+                fitness_age INTEGER,
+                tags_json TEXT DEFAULT '[]',
+                PRIMARY KEY (date, source)
+            );
+            """
+        )
+        conn.execute(f"INSERT INTO daily_health_v3 ({cols_csv}) SELECT {cols_csv} FROM daily_health;")
+        conn.execute("DROP TABLE daily_health;")
+        conn.execute("ALTER TABLE daily_health_v3 RENAME TO daily_health;")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_daily_health_date ON daily_health(date DESC);")
+
+    conn.execute("UPDATE daily_health SET step_goal = NULL WHERE source IN ('oura', 'intervals', 'withings')")
+    conn.execute(
+        "INSERT INTO app_settings(key, value) VALUES ('migration_step_goal_null_v1', '1') "
+        "ON CONFLICT(key) DO UPDATE SET value = '1'"
+    )
 
 
 def _migrate_demo_routes(conn: sqlite3.Connection) -> None:
@@ -395,6 +505,12 @@ def _migrate_demo_routes(conn: sqlite3.Connection) -> None:
 
 
 def _migrate_activity_timestamps_to_utc(conn: sqlite3.Connection) -> None:
+    done = conn.execute(
+        "SELECT value FROM app_settings WHERE key = 'migration_activity_utc_v1'"
+    ).fetchone()
+    if done and done["value"] == "1":
+        return
+
     from datetime import datetime, timezone
 
     rows = conn.execute("SELECT id, start_time, raw_metadata_json FROM activities").fetchall()
@@ -423,6 +539,11 @@ def _migrate_activity_timestamps_to_utc(conn: sqlite3.Connection) -> None:
         except ValueError:
             continue
 
+    conn.execute(
+        "INSERT INTO app_settings(key, value) VALUES ('migration_activity_utc_v1', '1') "
+        "ON CONFLICT(key) DO UPDATE SET value = '1'"
+    )
+
 
 def init_db(db_path: Path | None = None) -> None:
     path = db_path or settings.sqlite_path
@@ -430,7 +551,7 @@ def init_db(db_path: Path | None = None) -> None:
         conn.executescript(SCHEMA_SQL)
         _migrate_existing_tables(conn)
         conn.commit()
-    _restrict_db_permissions(path)
+    _restrict_storage_permissions(path)
 
 
 @contextmanager
@@ -455,15 +576,15 @@ def upsert_activity(
     activity_type: str,
     start_time: str,
     start_time_estimated: bool = False,
-    duration_sec: float = 0.0,
-    moving_duration_sec: float = 0.0,
-    distance_m: float = 0.0,
-    elevation_gain_m: float = 0.0,
-    elevation_loss_m: float = 0.0,
+    duration_sec: float | None = 0.0,
+    moving_duration_sec: float | None = 0.0,
+    distance_m: float | None = 0.0,
+    elevation_gain_m: float | None = 0.0,
+    elevation_loss_m: float | None = 0.0,
     corrected_gain_m: float | None = None,
     corrected_loss_m: float | None = None,
-    avg_speed_mps: float = 0.0,
-    max_speed_mps: float = 0.0,
+    avg_speed_mps: float | None = 0.0,
+    max_speed_mps: float | None = 0.0,
     avg_hr: int | None = None,
     max_hr: int | None = None,
     calories: int | None = None,
@@ -478,11 +599,12 @@ def upsert_activity(
     preserve_name_on_update: bool = False,
     preserve_device_on_update: bool = False,
     reset_corrections_on_update: bool = False,
+    allow_file_source_update: bool = False,
 ) -> int:
     """Insert or update an activity row cleanly without losing merged tracks or manual edits."""
     existing = (
         conn.execute(
-            "SELECT id, name, device_name, device_type, raw_metadata_json FROM activities WHERE external_id = ?",
+            "SELECT id, source, name, device_name, device_type, raw_metadata_json FROM activities WHERE external_id = ?",
             (external_id,),
         ).fetchone()
         if external_id
@@ -497,101 +619,79 @@ def upsert_activity(
             conn.execute("SELECT 1 FROM activity_tracks WHERE activity_id = ? LIMIT 1", (act_id,)).fetchone()
         )
         gps_int = 1 if (has_gps or has_retained) else 0
+        eff_source = (
+            source
+            if (allow_file_source_update and existing["source"] in ("alpha_gpx", "manual_upload"))
+            else existing["source"]
+        )
         eff_name = existing["name"] if preserve_name_on_update else name
         eff_device_name = (existing["device_name"] or device_name) if preserve_device_on_update else device_name
         eff_device_type = (existing["device_type"] or device_type) if preserve_device_on_update else device_type
         eff_meta = meta_json if raw_metadata is not None else (existing["raw_metadata_json"] or "{}")
+
+        set_clauses = [
+            "source = ?",
+            "device_name = COALESCE(NULLIF(?, ''), device_name)",
+            "device_type = ?",
+            "name = ?",
+            "activity_type = ?",
+            "start_time = ?",
+            "start_time_estimated = ?",
+            "duration_sec = ?",
+            "moving_duration_sec = ?",
+            "distance_m = ?",
+            "elevation_gain_m = ?",
+            "elevation_loss_m = ?",
+            "avg_speed_mps = ?",
+            "max_speed_mps = ?",
+            "avg_hr = COALESCE(?, avg_hr)",
+            "max_hr = COALESCE(?, max_hr)",
+            "calories = COALESCE(?, calories)",
+            "avg_cadence = COALESCE(?, avg_cadence)",
+            "avg_power = COALESCE(?, avg_power)",
+            "training_effect_aerobic = COALESCE(?, training_effect_aerobic)",
+            "training_effect_anaerobic = COALESCE(?, training_effect_anaerobic)",
+            "has_gps = ?",
+            "raw_metadata_json = ?",
+        ]
         if reset_corrections_on_update:
-            conn.execute(
-                """
-                UPDATE activities SET
-                    device_name = COALESCE(NULLIF(?, ''), device_name),
-                    device_type = ?, name = ?, activity_type = ?,
-                    start_time = ?, start_time_estimated = ?, duration_sec = ?, moving_duration_sec = ?,
-                    distance_m = ?, elevation_gain_m = ?, elevation_loss_m = ?,
-                    avg_speed_mps = ?, max_speed_mps = ?,
-                    avg_hr = COALESCE(?, avg_hr), max_hr = COALESCE(?, max_hr),
-                    calories = COALESCE(?, calories),
-                    avg_cadence = COALESCE(?, avg_cadence),
-                    avg_power = COALESCE(?, avg_power),
-                    training_effect_aerobic = COALESCE(?, training_effect_aerobic),
-                    training_effect_anaerobic = COALESCE(?, training_effect_anaerobic),
-                    has_gps = ?,
-                    corrected_gain_m = NULL, corrected_loss_m = NULL,
-                    is_elevation_corrected = 0, elevation_provider = NULL, is_snapped = 0,
-                    raw_metadata_json = ?
-                WHERE id = ?
-                """,
-                (
-                    eff_device_name,
-                    eff_device_type,
-                    eff_name,
-                    activity_type,
-                    start_time,
-                    est_int,
-                    duration_sec,
-                    moving_duration_sec,
-                    distance_m,
-                    elevation_gain_m,
-                    elevation_loss_m,
-                    avg_speed_mps,
-                    max_speed_mps,
-                    avg_hr,
-                    max_hr,
-                    calories,
-                    avg_cadence,
-                    avg_power,
-                    training_effect_aerobic,
-                    training_effect_anaerobic,
-                    gps_int,
-                    eff_meta,
-                    act_id,
-                ),
-            )
-        else:
-            conn.execute(
-                """
-                UPDATE activities SET
-                    device_name = COALESCE(NULLIF(?, ''), device_name),
-                    device_type = ?, name = ?, activity_type = ?,
-                    start_time = ?, start_time_estimated = ?, duration_sec = ?, moving_duration_sec = ?,
-                    distance_m = ?, elevation_gain_m = ?, elevation_loss_m = ?,
-                    avg_speed_mps = ?, max_speed_mps = ?,
-                    avg_hr = COALESCE(?, avg_hr), max_hr = COALESCE(?, max_hr),
-                    calories = COALESCE(?, calories),
-                    avg_cadence = COALESCE(?, avg_cadence),
-                    avg_power = COALESCE(?, avg_power),
-                    training_effect_aerobic = COALESCE(?, training_effect_aerobic),
-                    training_effect_anaerobic = COALESCE(?, training_effect_anaerobic),
-                    has_gps = ?, raw_metadata_json = ?
-                WHERE id = ?
-                """,
-                (
-                    eff_device_name,
-                    eff_device_type,
-                    eff_name,
-                    activity_type,
-                    start_time,
-                    est_int,
-                    duration_sec,
-                    moving_duration_sec,
-                    distance_m,
-                    elevation_gain_m,
-                    elevation_loss_m,
-                    avg_speed_mps,
-                    max_speed_mps,
-                    avg_hr,
-                    max_hr,
-                    calories,
-                    avg_cadence,
-                    avg_power,
-                    training_effect_aerobic,
-                    training_effect_anaerobic,
-                    gps_int,
-                    eff_meta,
-                    act_id,
-                ),
-            )
+            set_clauses.extend([
+                "corrected_gain_m = NULL",
+                "corrected_loss_m = NULL",
+                "is_elevation_corrected = 0",
+                "elevation_provider = NULL",
+                "is_snapped = 0",
+            ])
+
+        conn.execute(
+            f"UPDATE activities SET {', '.join(set_clauses)} WHERE id = ?",
+            (
+                eff_source,
+                eff_device_name,
+                eff_device_type,
+                eff_name,
+                activity_type,
+                start_time,
+                est_int,
+                duration_sec,
+                moving_duration_sec,
+                distance_m,
+                elevation_gain_m,
+                elevation_loss_m,
+                avg_speed_mps,
+                max_speed_mps,
+                avg_hr,
+                max_hr,
+                calories,
+                avg_cadence,
+                avg_power,
+                training_effect_aerobic,
+                training_effect_anaerobic,
+                gps_int,
+                eff_meta,
+                act_id,
+            ),
+        )
         return act_id
 
     cur = conn.execute(
@@ -678,6 +778,7 @@ def upsert_parsed_activity(
         raw_metadata=parsed.get("raw_metadata", {}),
         preserve_name_on_update=preserve_name_on_update,
         reset_corrections_on_update=reset_corrections_on_update,
+        allow_file_source_update=True,
     )
 
 

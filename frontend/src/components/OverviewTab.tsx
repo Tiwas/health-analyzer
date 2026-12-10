@@ -18,7 +18,7 @@ import {
   formatDuration,
   formatHours,
   formatSpeedKmh,
-  getDeviceCategory,
+  getDeviceBadgeClass,
   translateActivityType,
 } from '../utils/format';
 
@@ -239,11 +239,7 @@ export function OverviewTab({ data, onOpenActivity3D, onGoToTab }: OverviewTabPr
                 >
                   <td style={{ fontWeight: 600 }}>{act.name}</td>
                   <td>
-                    <span
-                      className={`badge ${
-                        getDeviceCategory(act.device_type) === 'alpha_handheld' ? 'badge-alpha' : 'badge-watch'
-                      }`}
-                    >
+                    <span className={`badge ${getDeviceBadgeClass(act.device_type)}`}>
                       {act.device_name || act.device_type}
                     </span>
                   </td>
@@ -251,11 +247,17 @@ export function OverviewTab({ data, onOpenActivity3D, onGoToTab }: OverviewTabPr
                   <td className="mono">{formatDistance(act.distance_m, locale)}</td>
                   <td className="mono">{formatDuration(act.duration_sec, locale)}</td>
                   <td className="mono">
-                    +{Math.round(act.corrected_gain_m ?? act.elevation_gain_m)} {t.common.meterUnit}
-                    {act.corrected_gain_m == null && (
-                      <span style={{ fontSize: 10.5, color: 'var(--muted)', marginLeft: 4 }}>
-                        ({t.route3d.rawPrefix})
-                      </span>
+                    {act.corrected_gain_m != null ? (
+                      <>+{Math.round(act.corrected_gain_m)} {t.common.meterUnit}</>
+                    ) : act.elevation_gain_m != null && act.elevation_gain_m > 0 ? (
+                      <>
+                        +{Math.round(act.elevation_gain_m)} {t.common.meterUnit}
+                        <span style={{ fontSize: 10.5, color: 'var(--muted)', marginLeft: 4 }}>
+                          ({t.route3d.rawPrefix})
+                        </span>
+                      </>
+                    ) : (
+                      '–'
                     )}
                   </td>
                   <td className="mono">{formatSpeedKmh(act.avg_speed_mps, locale)}</td>

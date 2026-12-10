@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import math
 from datetime import datetime
 from typing import Any
@@ -119,6 +120,37 @@ def is_point_in_privacy_zone(
     if radius_m <= 0 or not anchors:
         return False
     return any(haversine_m(lat, lon, a_lat, a_lon) <= radius_m for a_lat, a_lon in anchors)
+
+
+def effective_privacy_radius(radius_m: float, seed_id: int | str | None = None) -> float:
+    """Return a deterministic jittered radius in [r, 1.5*r) per activity so cutoff circles cannot be triangulated."""
+    if radius_m <= 0 or seed_id is None:
+        return radius_m
+    digest = hashlib.sha256(f"privacy_zone:{seed_id}".encode("utf-8")).digest()
+    frac = int.from_bytes(digest[:8], "big") / float(1 << 64)
+    return round(radius_m + frac * (radius_m * 0.5), 2)
+
+
+def rezero_track_distances(points: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Re-zero dist_m starting at 0.0 on the first visible point so masked prefix length is not leaked."""
+    if not points:
+        return []
+    out = [dict(p) for p in points]
+    first_raw = out[0].get("dist_m")
+    base = float(first_raw) if first_raw is not None else 0.0
+    out[0]["dist_m"] = 0.0
+    cum_dist = 0.0
+    for i in range(1, len(out)):
+        raw_d = out[i].get("dist_m")
+        if raw_d is not None and float(raw_d) >= base and (first_raw is not None):
+            cum_dist = round(float(raw_d) - base, 2)
+        else:
+            cum_dist = round(
+                cum_dist + haversine_m(out[i - 1]["lat"], out[i - 1]["lon"], out[i]["lat"], out[i]["lon"]),
+                2,
+            )
+        out[i]["dist_m"] = cum_dist
+    return out
 
 
 def apply_privacy_mask(

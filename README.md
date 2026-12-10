@@ -17,7 +17,7 @@ Licensed under the [MIT License](LICENSE).
 - **Training Log & Column Sorting:**
   - Filter by device category (`All`, `Fitness Watch`, `Alpha & handheld`, `Other`), search activities/devices, toggle overlapping duplicates, and sort across all columns (name, date, device, distance, duration, ascent, speed/pace). Optional custom dog-collar track names can be configured via `ALPHA_DOG_NAMES`.
 - **Source Priorities & Overlapping Workouts:**
-  - Configure source priority per category (*Sleep*, *Recovery/HRV/Temp*, *Weight & Blood Pressure*, *Steps & Stress*, *Workouts & GPS*) without overwriting raw source data. Activity timestamps are stored in UTC so concurrent workouts across timezones are matched reliably (existing records from earlier syncs are corrected on next sync).
+  - Configure source priority per category (*Sleep*, *Recovery/HRV/Temp*, *Weight & Blood Pressure*, *Steps & Stress*, *Workouts & GPS*) without overwriting raw source data. Activity timestamps are stored in UTC so concurrent workouts across timezones are matched reliably (existing records from earlier versions are migrated automatically on startup, including file imports).
   - Concurrent workouts recorded across multiple devices are automatically detected; lower-priority duplicates are hidden from aggregate totals and can be inspected, promoted, or **merged** (for example combining Garmin Alpha dog tracks with a watch activity).
 - **3D Topographic Route Analysis & Replay:**
   - **MapLibre GL JS** with 3D terrain (`raster-dem`), **Kartverket Topo / Hiking / Grayscale**, **Carto Voyager** (lightweight overview map), **OpenTopoMap**, and **Satellite (World Imagery / Hybrid)**.
@@ -30,14 +30,14 @@ Licensed under the [MIT License](LICENSE).
 - **Privacy, i18n & Demo vs. Personal Data:**
   - Built from the ground up with i18n (`frontend/src/i18n/`) for English and Norwegian Bokmål.
   - Optional **Privacy Zone** masking start/end points near your home location.
-  - Switch between synthetic demo data and your own synced/imported data at any time.
+  - Automatically switches from demo mode to personal mode the first time you import or sync your own data, and lets you switch freely between synthetic demo data and personal data at any time under **Settings**.
 
 ---
 
 ## Prerequisites
 
 - **Python 3.11+** (3.12 or 3.13 recommended)
-- **Node.js 20+** and **npm**
+- **Node.js 22+** and **npm**
 - Optional: **Docker** and **Docker Compose**
 
 ---
@@ -95,17 +95,17 @@ cp .env.example .env
 docker compose up --build
 ```
 
-Both ports (`8000` and `5173`) are published on `127.0.0.1` only. The API has no authentication, so do not change the bindings to `0.0.0.0` unless the machine is on a network you fully trust. The `data-init` service automatically prepares `./data` ownership for the non-root `appuser` (`10001:10001`) before starting the backend; if you run the backend container standalone with a host bind mount, ensure the mounted data directory is writable by UID/GID `10001`.
+Both ports (`8000` and `5173`) are published on `127.0.0.1` only. The API has no authentication, so do not change the bindings to `0.0.0.0` unless the machine is on a network you fully trust. The `data-init` service automatically prepares `./data` ownership using `APP_UID`/`APP_GID` (default `10001:10001`) before starting the backend. On Linux and macOS, if you also run the app locally outside Docker, set `APP_UID=$(id -u)` and `APP_GID=$(id -g)` in `.env` so `./data` remains readable and writable by your host user (on Windows with Docker Desktop this has no effect). If you run the backend container standalone with a host bind mount, ensure the mounted data directory is writable by the configured UID/GID.
 
 ---
 
 ## Security & Configuration
 
-- **Local credential storage:** Garmin API keys, OAuth 2.0 client secrets, and access/refresh tokens configured via the UI are stored in your local SQLite database (`data/garmin_dashboard.db`). On creation, file permissions are restricted to the current user (`0600` on POSIX; owner-only ACL via `icacls` on Windows). On Windows shared machines, also verify folder permissions on `data/`, as secrets are **not encrypted at rest** — treat `data/garmin_dashboard.db` and `.env` as sensitive files and keep `data/` out of version control or shared backups.
+- **Local credential storage:** Garmin API keys, OAuth 2.0 client secrets, and access/refresh tokens configured via the UI are stored in your local SQLite database (`data/garmin_dashboard.db`). On startup, permissions are automatically restricted to the current user for `data/` (`0700` on POSIX; owner-only inherited ACL `(OI)(CI)F` via `icacls` on Windows), `data/garmin_dashboard.db`, and `.env` (`0600` on POSIX; owner-only `icacls` on Windows). Because secrets are **not encrypted at rest**, treat `data/` and `.env` as sensitive files and keep them out of version control or shared backups.
 - **Host & CSRF protection (`ALLOWED_HOSTS`, `CORS_ORIGINS`):** Requests with unrecognized `Host` headers (`TrustedHostMiddleware`) or mutating requests (`POST`/`PUT`/`PATCH`/`DELETE`) from disallowed `Origin` headers are rejected (`403`). Only origins listed in `CORS_ORIGINS` (plus the active Vite dev port written to `data/.frontend_port`) are allowed — arbitrary `localhost` ports are blocked. Add custom hostnames/origins to `.env` if you run behind a local reverse proxy.
-- **Upload, archive & XML limits (`MAX_UPLOAD_MB`, `MAX_UNZIPPED_MB`, `MAX_XML_MB`, `MAX_XML_ELEMENTS`):** Defaults are `50` MB per upload, `150` MB extracted archive size, `50` MB per XML document, and `2,000,000` XML elements. GPX/KML/TCX files are validated/streamed with `defusedxml` (rejecting DTDs and entity expansion) and parsed with bounded concurrency.
+- **Upload, archive & XML limits (`MAX_UPLOAD_MB`, `MAX_UNZIPPED_MB`, `MAX_XML_MB`, `MAX_XML_ELEMENTS`):** Defaults are `50` MB per upload, `150` MB total extracted archive size (`.FIT` inside `.ZIP`), `50` MB per XML document, and `2,000,000` XML elements. Because `.KMZ` archives contain KML XML, their extracted KML limit is `min(MAX_UNZIPPED_MB, MAX_XML_MB)` (`50` MB by default). GPX/KML/TCX files are validated/streamed with `defusedxml` (rejecting DTDs and entity expansion) and parsed with bounded concurrency.
 - **API Docs (`ENABLE_API_DOCS`):** Interactive Swagger UI (`/docs`, `/redoc`, `/openapi.json`) is disabled by default so no external CDN assets are loaded. Set `ENABLE_API_DOCS=true` in `.env` to opt in during local API development.
-- **Privacy Zone:** When enabled under **Settings**, points, waypoints, and location/polyline metadata inside `raw_metadata` are masked by default on activity detail and segment-stats responses, and in-zone coordinates are excluded from external elevation/map-matching API calls (Kartverket, OpenTopoData, Valhalla) across both activity corrections and the route planner.
+- **Privacy Zone:** When enabled under **Settings**, points and waypoints near your home location (or route start/end when home coordinates are unset) are masked with a deterministic per-activity jittered radius and re-zeroed `dist_m`, raw provider metadata (`raw_metadata`) is omitted from activity detail API responses, and in-zone coordinates are excluded from external elevation/map-matching API calls (Kartverket, OpenTopoData, Valhalla) across both activity corrections and the route planner.
 
 ### Environment Variables (`.env`)
 
@@ -113,7 +113,7 @@ All configuration options in [`.env.example`](.env.example):
 
 | Variable | Default | Description |
 |---|---|---|
-| `APP_NAME` | `Health Analyzer` | Application display name used by backend and Vite HTML title |
+| `APP_NAME` | `Health Analyzer` | Application display name used by backend, Vite HTML title, and frontend UI (single source of truth) |
 | `GARMIN_PERSONAL_API_KEY` | *(empty)* | Garmin Connect Personal API token (can also be configured in the UI) |
 | `GARMIN_API_BASE_URL` | `https://personal.connectapi.garmin.com` | Base URL for Garmin Personal API |
 | `OURA_CLIENT_ID` / `OURA_CLIENT_SECRET` | *(empty)* | Optional Oura OAuth 2.0 credentials |
@@ -136,12 +136,15 @@ All configuration options in [`.env.example`](.env.example):
 | `VITE_PORT` | `5173` | Preferred Vite dev server port (auto-increments if busy) |
 | `VITE_API_PROXY` | *(auto)* | Explicit backend URL for Vite `/api` proxy (otherwise read from `data/.backend_port`) |
 | `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Explicit comma-separated allowed browser origins |
+| `FRONTEND_PORT_FILE_PATH` | `./data/.frontend_port` | Shared file where Vite writes its active dev port so the backend allows that localhost origin |
 | `ALLOWED_HOSTS` | `localhost,127.0.0.1` | Allowed `Host` headers enforced by `TrustedHostMiddleware` |
 | `MAX_UPLOAD_MB` | `50` | Maximum uploaded file size in MB |
 | `MAX_UNZIPPED_MB` | `150` | Maximum total extracted size for `.KMZ` / zipped `.FIT` archives in MB |
 | `MAX_XML_MB` | `50` | Maximum XML document size (`.GPX`, `.KML`, `.TCX`) in MB |
 | `MAX_XML_ELEMENTS` | `2000000` | Maximum number of XML elements parsed per file |
 | `ENABLE_API_DOCS` | `false` | Set `true` to enable `/docs`, `/redoc`, and `/openapi.json` |
+| `APP_UID` / `APP_GID` | `10001` | UID/GID used by Docker Compose (`data-init` and `backend`); on Linux/macOS set to `id -u` / `id -g` if also running locally |
+| `RUNNING_IN_DOCKER` | `false` | Set `true` in container environments without `/.dockerenv` to disable host USB drive scanning for Garmin devices |
 
 ---
 

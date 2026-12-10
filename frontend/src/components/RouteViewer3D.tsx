@@ -403,7 +403,7 @@ export function RouteViewer3D({
       const title = String(props.label || t.route3d.defaultWaypointLabel);
       const details: string[] = [];
       if (props.ele !== undefined && props.ele !== null && props.ele !== '') {
-        details.push(`${Math.round(Number(props.ele))} m`);
+        details.push(`${Math.round(Number(props.ele))} ${t.common.meterUnit}`);
       }
       if (props.time) {
         details.push(String(props.time));
@@ -844,7 +844,7 @@ export function RouteViewer3D({
         idx,
         distKm: Number((p.dist_m / 1000).toFixed(2)),
         eleRaw: p.ele_raw,
-        eleCorr: p.ele_corrected ?? p.ele_raw,
+        eleCorr: p.ele_corrected,
         speedKmh: p.speed_mps != null ? Number((p.speed_mps * 3.6).toFixed(1)) : null,
         hr: p.hr,
       });

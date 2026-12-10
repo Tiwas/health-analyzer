@@ -13,11 +13,14 @@ from starlette.concurrency import run_in_threadpool
 from .. import config
 from ..config import settings
 from ..db import get_conn, replace_own_activity_tracks, upsert_activity
-from ..errors import structured_msg
+from ..errors import DomainError, structured_msg
 from .parsers import parse_fit_bytes
 from .priority import detect_and_resolve_overlaps, normalize_utc_iso
+from .sample_data import auto_switch_personal_notice, ensure_personal_mode_on_write
 
 logger = logging.getLogger(__name__)
+
+MAX_ACTIVITY_PAGES = 100
 
 
 def _decode_jwt_exp(jwt_token: str) -> datetime:
@@ -60,7 +63,11 @@ class GarminPersonalApiService:
             return self._bearer_token
 
         if not self.api_key:
-            raise RuntimeError("GARMIN_PERSONAL_API_KEY er ikke konfigurert.")
+            raise DomainError(
+                "GARMIN_API_KEY_MISSING",
+                "GARMIN_PERSONAL_API_KEY is not configured.",
+                status_code=400,
+            )
 
         # Use official garmin_personal_api package if available
         try:
@@ -78,7 +85,7 @@ class GarminPersonalApiService:
         except ImportError:
             pass
         except Exception as exc:
-            logger.warning("garmin_personal_api authenticator feilet, prøver direkte HTTP: %s", exc)
+            logger.warning("garmin_personal_api authenticator failed, falling back to direct HTTP: %s", exc)
 
         resp = await client.post(
             f"{self.base_url}/personalapitoken-service/personal-api/personal-api-key/token",
@@ -86,19 +93,41 @@ class GarminPersonalApiService:
             timeout=25.0,
         )
         if not resp.is_success:
-            raise RuntimeError(f"Token-feil HTTP {resp.status_code}: {resp.text[:300]}")
+            logger.warning("Garmin token endpoint returned HTTP %s: %s", resp.status_code, resp.text[:300])
+            raise DomainError(
+                "GARMIN_TOKEN_HTTP_ERROR",
+                f"Garmin token endpoint returned HTTP {resp.status_code}.",
+                status_code=502,
+                status=resp.status_code,
+            )
 
         raw_text = resp.text.strip()
         if not raw_text:
-            raise RuntimeError("Tom respons fra Garmins token-endepunkt.")
+            raise DomainError(
+                "GARMIN_TOKEN_EMPTY",
+                "Empty response from Garmin token endpoint.",
+                status_code=502,
+            )
 
         # Garmin Personal API returns a raw JWT string (not JSON), but accept JSON too just in case.
         token = raw_text
         if raw_text.startswith("{"):
-            payload = json.loads(raw_text)
+            try:
+                payload = json.loads(raw_text)
+            except json.JSONDecodeError as exc:
+                logger.warning("Garmin token endpoint returned malformed JSON: %s", exc)
+                raise DomainError(
+                    "GARMIN_TOKEN_UNREADABLE",
+                    "Could not read Bearer token from Garmin Personal API.",
+                    status_code=502,
+                ) from exc
             token = payload.get("access_token") or payload.get("token") or payload.get("jwt") or ""
         if not token:
-            raise RuntimeError("Kunne ikke lese Bearer-token fra Garmin Personal API.")
+            raise DomainError(
+                "GARMIN_TOKEN_UNREADABLE",
+                "Could not read Bearer token from Garmin Personal API.",
+                status_code=502,
+            )
 
         self._bearer_token = token
         self._token_expires_at = _decode_jwt_exp(token)
@@ -115,11 +144,13 @@ class GarminPersonalApiService:
         if resp.status_code == 204 or not resp.content or not resp.text.strip():
             return None
         if not resp.is_success:
-            raise RuntimeError(f"HTTP {resp.status_code} fra {path}: {resp.text[:250]}")
+            logger.warning("Garmin API HTTP %s from %s: %s", resp.status_code, path, resp.text[:250])
+            raise RuntimeError(f"HTTP {resp.status_code} from {path}")
         try:
             return resp.json()
         except ValueError as exc:
-            raise RuntimeError(f"Ugyldig JSON fra {path}: {resp.text[:160]}") from exc
+            logger.warning("Invalid JSON from Garmin %s: %s", path, resp.text[:160])
+            raise RuntimeError(f"Invalid JSON from {path}") from exc
 
     async def _get_bytes(self, client: httpx.AsyncClient, path: str) -> bytes:
         token = await self.obtain_bearer_token(client)
@@ -141,13 +172,22 @@ class GarminPersonalApiService:
             async for chunk in resp.aiter_bytes():
                 total += len(chunk)
                 if total > max_bytes:
-                    raise RuntimeError(f"Download from {path} exceeded {max_upload_mb} MB limit")
+                    raise DomainError(
+                        "GARMIN_DOWNLOAD_TOO_LARGE",
+                        f"Download from {path} exceeded {max_upload_mb} MB limit.",
+                        status_code=413,
+                        max_mb=max_upload_mb,
+                    )
                 chunks.append(chunk)
             return b"".join(chunks)
 
     async def sync_recent_data(self, days_back: int = 14, include_fit_files: bool = True) -> dict[str, Any]:
         if not self.is_configured():
-            raise RuntimeError("Ingen Garmin Personal API-nøkkel er satt. Legg inn nøkkel i .env eller under Innstillinger.")
+            raise DomainError(
+                "GARMIN_API_KEY_MISSING",
+                "GARMIN_PERSONAL_API_KEY is not configured.",
+                status_code=400,
+            )
 
         end_d = date.today()
         start_d = end_d - timedelta(days=max(1, days_back))
@@ -176,9 +216,8 @@ class GarminPersonalApiService:
             try:
                 page_start = 0
                 page_size = 100
-                max_pages = 100
                 pages_fetched = 0
-                while pages_fetched < max_pages:
+                while pages_fetched < MAX_ACTIVITY_PAGES:
                     acts = await self._get_json(
                         client,
                         "/activitylist-service/activities/search/activities",
@@ -213,7 +252,14 @@ class GarminPersonalApiService:
                         break
                     page_start += page_size
                 else:
-                    logger.warning("Garmin activity pagination reached safety cap of %d pages.", max_pages)
+                    logger.warning("Garmin activity pagination reached safety cap of %d pages.", MAX_ACTIVITY_PAGES)
+                    summary["warnings"].append(
+                        structured_msg(
+                            "GARMIN_PAGE_CAP_REACHED",
+                            f"Activity sync stopped at the {MAX_ACTIVITY_PAGES}-page safety cap. Narrow the date range to fetch older activities.",
+                            pages=MAX_ACTIVITY_PAGES,
+                        )
+                    )
             except Exception as exc:
                 summary["errors"].append(
                     structured_msg(
@@ -225,6 +271,7 @@ class GarminPersonalApiService:
 
             # 2. Range health metrics in <= 28-day chunks so multi-month / multi-year syncs succeed
             daily_map: dict[str, dict[str, Any]] = {}
+            synced_sleep_dates: set[str] = set()
 
             def ensure_day(d_str: str) -> dict[str, Any]:
                 return daily_map.setdefault(d_str, {"date": d_str, "source": "garmin_api"})
@@ -274,8 +321,9 @@ class GarminPersonalApiService:
                             inner = dto.get("dailySleepDTO") or dto
                             c_date = inner.get("calendarDate")
                             if c_date and int(inner.get("sleepTimeSeconds") or 0) > 0:
-                                self._upsert_sleep(str(c_date)[:10], dto)
-                                summary["sleep_days_synced"] += 1
+                                sleep_d = str(c_date)[:10]
+                                self._upsert_sleep(sleep_d, dto)
+                                synced_sleep_dates.add(sleep_d)
                 except Exception as exc:
                     logger.warning("Sleep summary %s..%s skipped: %s", cs, ce, exc)
                     summary["warnings"].append(
@@ -314,6 +362,7 @@ class GarminPersonalApiService:
                         inner = sl.get("dailySleepDTO") or sl
                         if int(inner.get("sleepTimeSeconds") or 0) > 0:
                             self._upsert_sleep(d_str, sl)
+                            synced_sleep_dates.add(d_str)
                 except Exception as exc:
                     logger.warning("Sleep details %s skipped: %s", d_str, exc)
                     summary["warnings"].append(
@@ -325,6 +374,8 @@ class GarminPersonalApiService:
                         )
                     )
                 cur += timedelta(days=1)
+
+            summary["sleep_days_synced"] = len(synced_sleep_dates)
 
             with get_conn() as conn:
                 for d_str, row in daily_map.items():
@@ -344,6 +395,13 @@ class GarminPersonalApiService:
                     (datetime.now(timezone.utc).isoformat(),),
                 )
                 detect_and_resolve_overlaps(conn)
+                if (
+                    summary["activities_synced"] > 0
+                    or summary["health_days_synced"] > 0
+                    or summary["sleep_days_synced"] > 0
+                ):
+                    if ensure_personal_mode_on_write(conn):
+                        summary["warnings"].append(auto_switch_personal_notice())
         return summary
 
     @staticmethod
@@ -372,8 +430,8 @@ class GarminPersonalApiService:
                 continue
             row = ensure_day(str(d_str)[:10])
             if kind == "steps":
-                row["steps"] = entry.get("totalSteps", row.get("steps", 0))
-                row["step_goal"] = entry.get("stepGoal", 10000)
+                row["steps"] = entry.get("totalSteps", row.get("steps"))
+                row["step_goal"] = entry.get("stepGoal", row.get("step_goal"))
             elif kind == "stress":
                 row["stress_avg"] = entry.get("overallStressLevel") or entry.get("avgStressLevel")
                 row["stress_max"] = entry.get("maxStressLevel")
@@ -416,8 +474,8 @@ class GarminPersonalApiService:
                 steps_val = steps_obj.get("value") if steps_obj else (steps_raw if isinstance(steps_raw, (int, float)) else None)
                 step_goal_val = steps_obj.get("goal") if steps_obj else None
 
-                row["steps"] = steps_val if steps_val is not None else entry.get("totalSteps", row.get("steps", 0))
-                row["step_goal"] = step_goal_val if step_goal_val is not None else entry.get("dailyStepGoal", row.get("step_goal", 10000))
+                row["steps"] = steps_val if steps_val is not None else entry.get("totalSteps", row.get("steps"))
+                row["step_goal"] = step_goal_val if step_goal_val is not None else entry.get("dailyStepGoal", row.get("step_goal"))
                 row["resting_hr"] = hr_obj.get("restingValue", entry.get("restingHeartRate", row.get("resting_hr")))
                 row["min_hr"] = hr_obj.get("minValue", entry.get("minHeartRate", row.get("min_hr")))
                 row["max_hr"] = hr_obj.get("maxValue", entry.get("maxHeartRate", row.get("max_hr")))
@@ -470,8 +528,8 @@ class GarminPersonalApiService:
             (
                 d_str,
                 row.get("source", "garmin_api"),
-                row.get("steps", 0),
-                row.get("step_goal", 10000),
+                row.get("steps"),
+                row.get("step_goal"),
                 row.get("resting_hr"),
                 row.get("min_hr"),
                 row.get("max_hr"),

@@ -76,11 +76,21 @@ export function formatDateTime(iso: string | null | undefined, locale: LocaleCod
 
 export type DeviceCategory = 'watch' | 'alpha_handheld' | 'other';
 
+export const DEVICE_BADGE_CLASS: Record<DeviceCategory, string> = {
+  alpha_handheld: 'badge-alpha',
+  watch: 'badge-watch',
+  other: 'badge-other',
+};
+
 export function getDeviceCategory(deviceType: string | null | undefined): DeviceCategory {
   const dt = (deviceType || '').toLowerCase();
   if (dt === 'watch') return 'watch';
   if (dt === 'alpha' || dt === 'handheld') return 'alpha_handheld';
   return 'other';
+}
+
+export function getDeviceBadgeClass(deviceType: string | null | undefined): string {
+  return DEVICE_BADGE_CLASS[getDeviceCategory(deviceType)];
 }
 
 export function translateActivityType(t: string, locale: LocaleCode = 'nb'): string {

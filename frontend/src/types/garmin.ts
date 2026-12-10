@@ -131,15 +131,15 @@ export interface ActivitySummary {
   name: string;
   activity_type: string;
   start_time: string;
-  duration_sec: number;
-  moving_duration_sec: number;
-  distance_m: number;
-  elevation_gain_m: number;
-  elevation_loss_m: number;
+  duration_sec: number | null;
+  moving_duration_sec: number | null;
+  distance_m: number | null;
+  elevation_gain_m: number | null;
+  elevation_loss_m: number | null;
   corrected_gain_m: number | null;
   corrected_loss_m: number | null;
-  avg_speed_mps: number;
-  max_speed_mps: number;
+  avg_speed_mps: number | null;
+  max_speed_mps: number | null;
   avg_hr: number | null;
   max_hr: number | null;
   calories: number | null;
@@ -171,7 +171,6 @@ export type SourcePriorities = Record<string, SourceId[]>;
 
 export interface ActivityDetail extends ActivitySummary {
   tracks: ActivityTrack[];
-  raw_metadata: Record<string, unknown>;
 }
 
 export interface OverviewResponse {

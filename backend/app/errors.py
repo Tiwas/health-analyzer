@@ -16,6 +16,22 @@ class DomainError(Exception):
         self.params = params
 
 
+class OAuthCallbackError(DomainError):
+    """OAuth callback failure carrying the validated frontend origin for localized error redirects."""
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        frontend_origin: str = "",
+        status_code: int = 400,
+        **params: Any,
+    ) -> None:
+        super().__init__(code, message, status_code=status_code, **params)
+        self.frontend_origin = frontend_origin
+
+
 def structured_msg(
     code: str,
     message: str,
@@ -28,6 +44,15 @@ def structured_msg(
     return payload
 
 
+def error_payload(
+    code: str,
+    message: str,
+    **params: Any,
+) -> dict[str, Any]:
+    """Build a canonical JSON error response body matching FastAPI HTTPException detail format."""
+    return {"detail": {"code": code, "params": params, "message": message}}
+
+
 def api_error(
     status_code: int,
     code: str,
@@ -37,5 +62,5 @@ def api_error(
     """Return an HTTPException carrying a structured i18n error code, params, and English fallback."""
     return HTTPException(
         status_code=status_code,
-        detail={"code": code, "params": params, "message": message},
+        detail=error_payload(code, message, **params)["detail"],
     )

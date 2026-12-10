@@ -657,6 +657,7 @@ def _stream_kml_placemark_groups(raw: bytes) -> list[dict[str, list[dict[str, An
     pending_non_folder: dict[str, list[dict[str, Any]]] = {"tracks": [], "points": []}
     folder_stack: list[dict[str, list[dict[str, Any]]]] = []
     elem_stack: list[Any] = []
+    in_placemark_depth = 0
 
     def flush_pending() -> None:
         if pending_non_folder["tracks"] or pending_non_folder["points"]:
@@ -667,11 +668,21 @@ def _stream_kml_placemark_groups(raw: bytes) -> list[dict[str, list[dict[str, An
             pending_non_folder["tracks"].clear()
             pending_non_folder["points"].clear()
 
+    def _release(el: Any) -> None:
+        el.clear()
+        if elem_stack:
+            try:
+                elem_stack[-1].remove(el)
+            except ValueError:
+                pass
+
     for event, elem in _iterparse_xml_events(raw):
         tag = _local_tag(elem)
         if event == "start":
             elem_stack.append(elem)
-            if tag == "folder":
+            if tag == "placemark":
+                in_placemark_depth += 1
+            elif tag == "folder" and in_placemark_depth == 0:
                 flush_pending()
                 bucket: dict[str, list[dict[str, Any]]] = {"tracks": [], "points": []}
                 groups.append(bucket)
@@ -680,28 +691,22 @@ def _stream_kml_placemark_groups(raw: bytes) -> list[dict[str, list[dict[str, An
             if elem_stack:
                 elem_stack.pop()
             if tag == "placemark":
-                target = folder_stack[-1] if folder_stack else pending_non_folder
-                trk_data = _extract_kml_track_placemark(elem)
-                if trk_data is not None:
-                    target["tracks"].append(trk_data)
-                pt_item = _parse_kml_point_placemark(elem)
-                if pt_item is not None:
-                    target["points"].append(pt_item)
-                elem.clear()
-                if elem_stack:
-                    try:
-                        elem_stack[-1].remove(elem)
-                    except ValueError:
-                        pass
-            elif tag == "folder":
+                in_placemark_depth = max(0, in_placemark_depth - 1)
+                if in_placemark_depth == 0:
+                    target = folder_stack[-1] if folder_stack else pending_non_folder
+                    trk_data = _extract_kml_track_placemark(elem)
+                    if trk_data is not None:
+                        target["tracks"].append(trk_data)
+                    pt_item = _parse_kml_point_placemark(elem)
+                    if pt_item is not None:
+                        target["points"].append(pt_item)
+                    _release(elem)
+            elif tag == "folder" and in_placemark_depth == 0:
                 if folder_stack:
                     folder_stack.pop()
-                elem.clear()
-                if elem_stack:
-                    try:
-                        elem_stack[-1].remove(elem)
-                    except ValueError:
-                        pass
+                _release(elem)
+            elif in_placemark_depth == 0:
+                _release(elem)
 
     flush_pending()
     return [g for g in groups if g["tracks"] or g["points"]]
@@ -914,66 +919,72 @@ def parse_tcx_bytes(raw: bytes, filename: str = "upload.tcx") -> dict[str, Any]:
     start_time = None
     total_calories: int | None = None
     elem_stack: list[Any] = []
+    in_trackpoint_depth = 0
+
+    def _release(el: Any) -> None:
+        el.clear()
+        if elem_stack:
+            try:
+                elem_stack[-1].remove(el)
+            except ValueError:
+                pass
 
     for event, elem in _iterparse_xml_events(raw):
         tag = _local_tag(elem)
         if event == "start":
             elem_stack.append(elem)
-            if tag == "activity" and sport == "other":
+            if tag == "trackpoint":
+                in_trackpoint_depth += 1
+            elif tag == "activity" and sport == "other":
                 sport = (elem.attrib.get("Sport") or "other").lower()
             continue
 
         if elem_stack:
             elem_stack.pop()
 
-        if tag == "calories" and elem.text:
-            try:
-                total_calories = (total_calories or 0) + int(float(elem.text.strip()))
-            except ValueError:
-                pass
-            elem.clear()
-            if elem_stack:
+        if tag == "calories" and in_trackpoint_depth == 0:
+            if elem.text:
                 try:
-                    elem_stack[-1].remove(elem)
+                    total_calories = (total_calories or 0) + int(float(elem.text.strip()))
                 except ValueError:
                     pass
+            _release(elem)
         elif tag == "trackpoint":
-            pos = next((c for c in elem if _local_tag(c) == "position"), None)
-            if pos is not None:
-                lat_el = next((c for c in pos if _local_tag(c) == "latitudedegrees"), None)
-                lon_el = next((c for c in pos if _local_tag(c) == "longitudedegrees"), None)
-                if lat_el is not None and lon_el is not None and lat_el.text and lon_el.text:
-                    time_el = next((c for c in elem if _local_tag(c) == "time"), None)
-                    alt_el = next((c for c in elem if _local_tag(c) == "altitudemeters"), None)
-                    cad_el = next((c for c in elem if _local_tag(c) == "cadence"), None)
-                    hr_val = None
-                    hr_el = next((c for c in elem if _local_tag(c) == "heartratebpm"), None)
-                    if hr_el is not None:
-                        v_el = next((c for c in hr_el if _local_tag(c) == "value"), None)
-                        if v_el is not None and v_el.text:
-                            hr_val = int(float(v_el.text))
+            in_trackpoint_depth = max(0, in_trackpoint_depth - 1)
+            if in_trackpoint_depth == 0:
+                pos = next((c for c in elem if _local_tag(c) == "position"), None)
+                if pos is not None:
+                    lat_el = next((c for c in pos if _local_tag(c) == "latitudedegrees"), None)
+                    lon_el = next((c for c in pos if _local_tag(c) == "longitudedegrees"), None)
+                    if lat_el is not None and lon_el is not None and lat_el.text and lon_el.text:
+                        time_el = next((c for c in elem if _local_tag(c) == "time"), None)
+                        alt_el = next((c for c in elem if _local_tag(c) == "altitudemeters"), None)
+                        cad_el = next((c for c in elem if _local_tag(c) == "cadence"), None)
+                        hr_val = None
+                        hr_el = next((c for c in elem if _local_tag(c) == "heartratebpm"), None)
+                        if hr_el is not None:
+                            v_el = next((c for c in hr_el if _local_tag(c) == "value"), None)
+                            if v_el is not None and v_el.text:
+                                hr_val = int(float(v_el.text))
 
-                    t_str = _parse_iso_time(time_el.text) if time_el is not None and time_el.text else None
-                    if start_time is None and t_str:
-                        start_time = t_str
+                        t_str = _parse_iso_time(time_el.text) if time_el is not None and time_el.text else None
+                        if start_time is None and t_str:
+                            start_time = t_str
 
-                    points.append({
-                        "lat": round(float(lat_el.text), 7),
-                        "lon": round(float(lon_el.text), 7),
-                        "ele_raw": round(float(alt_el.text), 2) if alt_el is not None and alt_el.text else None,
-                        "ele_corrected": None,
-                        "time": t_str,
-                        "speed_mps": None,
-                        "hr": hr_val,
-                        "cadence": float(cad_el.text) if cad_el is not None and cad_el.text else None,
-                        "power": None,
-                    })
-            elem.clear()
-            if elem_stack:
-                try:
-                    elem_stack[-1].remove(elem)
-                except ValueError:
-                    pass
+                        points.append({
+                            "lat": round(float(lat_el.text), 7),
+                            "lon": round(float(lon_el.text), 7),
+                            "ele_raw": round(float(alt_el.text), 2) if alt_el is not None and alt_el.text else None,
+                            "ele_corrected": None,
+                            "time": t_str,
+                            "speed_mps": None,
+                            "hr": hr_val,
+                            "cadence": float(cad_el.text) if cad_el is not None and cad_el.text else None,
+                            "power": None,
+                        })
+                _release(elem)
+        elif in_trackpoint_depth == 0:
+            _release(elem)
 
     enriched, stats = _enrich_points(points)
     act_name = Path(filename).stem.replace("_", " ")
