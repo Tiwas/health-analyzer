@@ -83,6 +83,10 @@ function portLoggerPlugin(rootDir: string, appName: string, requestedPort: numbe
   };
 }
 
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function resolveBackendTarget(rootDir: string, env: Record<string, string>): Promise<string> {
   if (env.VITE_API_PROXY) return env.VITE_API_PROXY;
   if (process.env.VITE_API_PROXY) return process.env.VITE_API_PROXY;
@@ -91,8 +95,30 @@ async function resolveBackendTarget(rootDir: string, env: Record<string, string>
     const portStr = fs.readFileSync(portFile, 'utf8').trim();
     if (/^\d+$/.test(portStr)) {
       const candidatePort = Number(portStr);
-      if (candidatePort >= 1 && candidatePort <= 65535 && (await isPortOpen('127.0.0.1', candidatePort))) {
-        return `http://127.0.0.1:${candidatePort}`;
+      if (candidatePort >= 1 && candidatePort <= 65535) {
+        if (await isPortOpen('127.0.0.1', candidatePort)) {
+          return `http://127.0.0.1:${candidatePort}`;
+        }
+        // If .backend_port was just written, the backend may still be initializing its DB before listening.
+        // Wait briefly for the advertised port before deciding whether the file is stale.
+        let ageMs = Infinity;
+        try {
+          ageMs = Date.now() - fs.statSync(portFile).mtimeMs;
+        } catch {
+          ageMs = Infinity;
+        }
+        if (ageMs >= 0 && ageMs < 15_000) {
+          for (let attempt = 0; attempt < 20; attempt++) {
+            await delay(250);
+            if (await isPortOpen('127.0.0.1', candidatePort)) {
+              return `http://127.0.0.1:${candidatePort}`;
+            }
+          }
+          // Still starting: only fall back to 8000 if 8000 is actually listening
+          if (!(await isPortOpen('127.0.0.1', 8000))) {
+            return `http://127.0.0.1:${candidatePort}`;
+          }
+        }
       }
     }
   }

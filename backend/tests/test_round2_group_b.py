@@ -22,6 +22,7 @@ def _make_client(
     os.environ["DATABASE_URL"] = f"sqlite:///{db_file}"
     os.environ["SEED_DEMO_DATA"] = "false"
     os.environ["ALPHA_IMPORT_DIR"] = str(tmp_path / "alpha")
+    os.environ["FRONTEND_PORT_FILE_PATH"] = str(tmp_path / ".frontend_port")
     os.environ.pop("ALLOWED_HOSTS", None)
     os.environ.pop("CORS_ORIGINS", None)
 
@@ -298,7 +299,7 @@ def test_b6_arbitrary_localhost_port_blocked_and_frontend_port_file_allowed(tmp_
         r_5173 = client.get("/api/ping", headers={"Origin": "http://localhost:5173"})
         assert r_5173.headers.get("access-control-allow-origin") == "http://localhost:5173"
 
-        # Writing active Vite port to .frontend_port next to DB allows that specific port
+        # Writing active Vite port to shared .frontend_port allows that specific port
         (tmp_path / ".frontend_port").write_text("5199", encoding="utf-8")
         r_5199_get = client.get("/api/ping", headers={"Origin": "http://localhost:5199"})
         assert r_5199_get.headers.get("access-control-allow-origin") == "http://localhost:5199"
@@ -308,6 +309,13 @@ def test_b6_arbitrary_localhost_port_blocked_and_frontend_port_file_allowed(tmp_
             headers={"Origin": "http://localhost:5199"},
         )
         assert r_5199_post.status_code == 200
+
+    # Even when DATABASE_URL points outside <repo>/data, default frontend_port_file resolves to BASE_DIR/data/.frontend_port
+    import app.config as cfg_mod
+
+    os.environ.pop("FRONTEND_PORT_FILE_PATH", None)
+    importlib.reload(cfg_mod)
+    assert cfg_mod.settings.frontend_port_file == cfg_mod.BASE_DIR / "data" / ".frontend_port"
 
 
 def test_b7_windows_db_acl_called_on_nt(tmp_path: Path):

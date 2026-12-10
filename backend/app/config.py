@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     dev_reload: bool = False
     frontend_url: str = "http://localhost:5173"
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    frontend_port_file_path: str = ""
     allowed_hosts: str = "localhost,127.0.0.1"
     max_upload_mb: int = 50
     max_unzipped_mb: int = 150
@@ -81,7 +82,11 @@ class Settings(BaseSettings):
 
     @property
     def frontend_port_file(self) -> Path:
-        return self.sqlite_path.parent / ".frontend_port"
+        raw = (self.frontend_port_file_path or "").strip()
+        if raw:
+            p = Path(raw)
+            return p if p.is_absolute() else (BASE_DIR / p).resolve()
+        return BASE_DIR / "data" / ".frontend_port"
 
     @property
     def effective_cors_origins(self) -> list[str]:
