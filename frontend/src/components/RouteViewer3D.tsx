@@ -1744,6 +1744,7 @@ export function RouteViewer3D({
   useTrackReplay({
     playing,
     pointCount: primaryPoints.length,
+    hoverIdx,
     replaySpeed,
     setHoverIdx,
     setPlaying,

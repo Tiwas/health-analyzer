@@ -406,10 +406,31 @@ export function useTerrainFollowCamera({
         shouldFollowCenter = trackLargerThanView || nearEdge;
       }
 
+      let targetCameraEle: number | undefined;
+      if (is3D) {
+        const sampledEle = map.queryTerrainElevation(nextCenter);
+        const prevCamEle = map.getCenterElevation();
+        const trackEle = Number.isFinite(targetEle) && targetEle !== 0 ? targetEle * exaggeration : null;
+        const fallbackEle = trackEle ?? (Number.isFinite(prevCamEle) ? prevCamEle : 0);
+        // MapLibre's jumpTo queries DEM elevation at the target zoom tile and silently falls back to 0 m
+        // (sea level) whenever that zoom level's DEM tile is not yet cached, plunging the camera under
+        // high-altitude terrain. Pass elevation sampled from currently loaded DEM tiles (or track fallback).
+        if (
+          sampledEle !== null &&
+          Number.isFinite(sampledEle) &&
+          !(sampledEle === 0 && Math.abs(fallbackEle) > 25)
+        ) {
+          targetCameraEle = sampledEle;
+        } else if (Number.isFinite(fallbackEle)) {
+          targetCameraEle = fallbackEle;
+        }
+      }
+
       autoCameraMoveRef.current = true;
       try {
         map.jumpTo({
           ...(shouldFollowCenter ? { center: nextCenter } : {}),
+          ...(targetCameraEle !== undefined ? { elevation: targetCameraEle } : {}),
           bearing: nextBearing,
           ...(is3D || isParallel ? { zoom: nextZoom } : {}),
           ...(is3D ? { pitch: nextPitch } : {}),
