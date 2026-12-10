@@ -45,13 +45,19 @@ def load_privacy_settings(conn: Any | None = None) -> dict[str, Any]:
 
     raw_radius = raw.get("radius_m", DEFAULT_PRIVACY_RADIUS_M)
     radius_m = _parse_finite_float(raw_radius)
-    if radius_m is None or radius_m <= 0.0 or radius_m > MAX_PRIVACY_RADIUS_M:
+    if radius_m is None or radius_m <= 0.0:
         logger.warning(
             "Invalid stored privacy radius_m=%r; falling back to default %.1f m.",
             raw_radius,
             DEFAULT_PRIVACY_RADIUS_M,
         )
         radius_m = DEFAULT_PRIVACY_RADIUS_M
+    elif radius_m > MAX_PRIVACY_RADIUS_M:
+        logger.warning(
+            "Stored privacy radius_m=%.1f exceeds new write limit %.1f m; preserving stored radius to avoid weakening protection.",
+            radius_m,
+            MAX_PRIVACY_RADIUS_M,
+        )
 
     raw_lat = raw.get("home_lat")
     raw_lon = raw.get("home_lon")

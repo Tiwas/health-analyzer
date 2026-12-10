@@ -73,6 +73,17 @@ def test_a1_privacy_validation_and_corrupt_stored_values_fallback(make_app_clien
         assert len(pts) == 1
         assert pts[0]["lat"] == pytest.approx(60.015, abs=1e-4)
 
+        # 4) Previously stored radius > 10,000 m must NOT be downgraded to 300 m (preserve existing protection)
+        from app.services.privacy import load_privacy_settings
+
+        with db_mod.get_conn() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO app_settings(key, value) VALUES ('privacy_settings', ?)",
+                (json.dumps({"enabled": True, "home_lat": 60.0, "home_lon": 10.0, "radius_m": 15000.0}),),
+            )
+            loaded = load_privacy_settings(conn)
+        assert loaded["radius_m"] == 15000.0
+
 
 def test_a2_oauth_state_preserved_on_wrong_code_non_ascii_safe_and_authorize_is_post(make_app_client):
     client, db_mod = make_app_client()
