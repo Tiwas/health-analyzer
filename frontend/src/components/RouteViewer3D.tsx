@@ -649,14 +649,19 @@ export function RouteViewer3D({
     setManualOffsets((prev) => {
       const shift = hasOwnKey(prev, offsetAnchorTrack.key) ? prev[offsetAnchorTrack.key] : 0;
       if (shift === 0) return prev;
+      const allKeys = new Set<string>([
+        ...Object.keys(prev),
+        ...comparableTracks.map((trk) => trk.key),
+      ]);
       const next: Record<string, number> = {};
-      for (const k of Object.keys(prev)) {
-        const val = prev[k] - shift;
+      for (const k of allKeys) {
+        const cur = hasOwnKey(prev, k) ? prev[k] : 0;
+        const val = cur - shift;
         if (val !== 0) next[k] = val;
       }
       return next;
     });
-  }, [offsetAnchorTrack]);
+  }, [offsetAnchorTrack, comparableTracks]);
 
   // Effective per-track offsets = automatic base offset + manual visual alignment adjustment
   const trackOffsets = useMemo(() => {
