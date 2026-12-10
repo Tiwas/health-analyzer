@@ -397,8 +397,6 @@ export function RouteViewer3D({
   const refTimeSecRef = useRef<number>(0);
   const primaryTrackKeyRef = useRef<string | null>(null);
   const offsetAnchorKeyRef = useRef<string | null>(null);
-  const selectedAlignKeyRef = useRef<string | null>(null);
-  selectedAlignKeyRef.current = selectedAlignKey;
   const autoCameraMoveRef = useRef(false);
   const scrubFollowRef = useRef(false);
   const prevAvoidOffsetRef = useRef<AvoidOffset>({ bearingOffset: 0, zoomDelta: 0, pitch: 52 });
@@ -1853,6 +1851,10 @@ export function RouteViewer3D({
     }
   };
 
+  const intlLocale = LOCALES[locale].intlLocale;
+  const formatLocalizedNumber = (val: number, digits = 0) =>
+    val.toLocaleString(intlLocale, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+
   const legendSummary = useMemo(() => {
     const counts: Record<WaypointCategory, number> = {
       start: 0,
@@ -1877,7 +1879,7 @@ export function RouteViewer3D({
 
     let scaleLabel: string | null = null;
     if (colorBy === 'deviation' && deviationSummary) {
-      scaleLabel = `≤ ${corridorM} ${t.common.meterUnit} / ${corridorM * 2}+ ${t.common.meterUnit}`;
+      scaleLabel = `≤ ${formatLocalizedNumber(corridorM, 0)} ${t.common.meterUnit} / ${formatLocalizedNumber(corridorM * 2, 0)}+ ${t.common.meterUnit}`;
     } else if (primaryPoints.length >= 2 && colorBy !== 'track') {
       const vals = primaryPoints
         .map((p) => metricForColorBy(p, colorBy))
@@ -1885,19 +1887,20 @@ export function RouteViewer3D({
       if (vals.length) {
         const { min: minV, max: maxV } = computeMinMax(vals);
         if (maxV - minV > 0.001) {
-          const intl = LOCALES[locale].intlLocale;
-          const fmtNum = (n: number, digits: number) =>
-            n.toLocaleString(intl, { minimumFractionDigits: digits, maximumFractionDigits: digits });
-          if (colorBy === 'speed') scaleLabel = `${fmtNum(minV, 1)} – ${fmtNum(maxV, 1)} ${t.common.speedUnit}`;
-          else if (colorBy === 'elevation') scaleLabel = `${Math.round(minV)} – ${Math.round(maxV)} ${t.common.meterUnit}`;
-          else if (colorBy === 'hr') scaleLabel = `${Math.round(minV)} – ${Math.round(maxV)} ${t.common.bpmUnit}`;
-          else if (colorBy === 'grade') scaleLabel = `${fmtNum(minV, 1)}% – ${fmtNum(maxV, 1)}%`;
+          if (colorBy === 'speed')
+            scaleLabel = `${formatLocalizedNumber(minV, 1)} – ${formatLocalizedNumber(maxV, 1)} ${t.common.speedUnit}`;
+          else if (colorBy === 'elevation')
+            scaleLabel = `${formatLocalizedNumber(Math.round(minV), 0)} – ${formatLocalizedNumber(Math.round(maxV), 0)} ${t.common.meterUnit}`;
+          else if (colorBy === 'hr')
+            scaleLabel = `${formatLocalizedNumber(Math.round(minV), 0)} – ${formatLocalizedNumber(Math.round(maxV), 0)} ${t.common.bpmUnit}`;
+          else if (colorBy === 'grade')
+            scaleLabel = `${formatLocalizedNumber(minV, 1)}% – ${formatLocalizedNumber(maxV, 1)}%`;
         }
       }
     }
 
     return { counts, scaleLabel };
-  }, [detail, hiddenTracks, useSnapped, primaryPoints, colorBy, deviationSummary, corridorM, locale, t]);
+  }, [detail, hiddenTracks, useSnapped, primaryPoints, colorBy, deviationSummary, corridorM, intlLocale, t]);
 
   return (
     <>
@@ -2157,7 +2160,7 @@ export function RouteViewer3D({
                 >
                   {[5, 10, 15, 25, 50].map((m) => (
                     <option key={m} value={m}>
-                      {m} {t.common.meterUnit}
+                      {formatLocalizedNumber(m, 0)} {t.common.meterUnit}
                     </option>
                   ))}
                 </select>
@@ -2191,7 +2194,7 @@ export function RouteViewer3D({
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, alignItems: 'center' }}>
                 <div>
                   <span style={{ color: 'var(--muted)', fontSize: 11.5 }}>
-                    {fmt(t.route3d.withinCorridor, { tol: corridorM })}
+                    {fmt(t.route3d.withinCorridor, { tol: formatLocalizedNumber(corridorM, 0) })}
                   </span>
                   <div
                     className="mono"
@@ -2205,14 +2208,16 @@ export function RouteViewer3D({
                             : '#fca5a5',
                     }}
                   >
-                    {fmt(t.common.percentValue, { val: deviationSummary.withinCorridorPct })}
+                    {fmt(t.common.percentValue, {
+                      val: formatLocalizedNumber(deviationSummary.withinCorridorPct, 0),
+                    })}
                   </div>
                 </div>
                 <div>
                   <span style={{ color: 'var(--muted)', fontSize: 11.5 }}>{t.route3d.avgMaxDeviation}</span>
                   <div className="mono" style={{ fontWeight: 700 }}>
-                    {deviationSummary.avgDeviationM} {t.common.meterUnit} / {deviationSummary.maxDeviationM}{' '}
-                    {t.common.meterUnit}
+                    {formatLocalizedNumber(deviationSummary.avgDeviationM, 1)} {t.common.meterUnit} /{' '}
+                    {formatLocalizedNumber(deviationSummary.maxDeviationM, 1)} {t.common.meterUnit}
                   </div>
                 </div>
                 <div>
@@ -2384,7 +2389,7 @@ export function RouteViewer3D({
                 <span>{t.route3d.offsetControlHint}</span>
                 {followCamera && activeUnits.length >= 2 && (
                   <span style={{ color: '#86efac' }}>
-                    {fmt(t.route3d.parallelAutoZoomHint, { count: activeUnits.length })}
+                    {fmt(t.route3d.parallelAutoZoomHint, { count: formatLocalizedNumber(activeUnits.length, 0) })}
                   </span>
                 )}
               </div>
@@ -2851,10 +2856,36 @@ export function RouteViewer3D({
               <YAxis yAxisId="ele" stroke="#8b9bb0" fontSize={11} unit={` ${t.common.meterUnit}`} domain={['auto', 'auto']} />
               <YAxis yAxisId="spd" orientation="right" stroke="#38bdf8" fontSize={11} unit={` ${t.common.speedUnit}`} />
               {deviationSummary && deviationSubjectTrack?.key === primaryTrackKey && (
-                <YAxis yAxisId="dev" orientation="right" stroke="#f97316" fontSize={11} unit={` ${t.common.meterUnit}`} />
+                <YAxis
+                  yAxisId="dev"
+                  orientation="right"
+                  stroke="#f97316"
+                  fontSize={11}
+                  unit={` ${t.common.meterUnit}`}
+                  tickFormatter={(v: number) => formatLocalizedNumber(v, 0)}
+                />
               )}
               <Tooltip
                 contentStyle={{ background: '#111921', border: '1px solid #233140', borderRadius: 10 }}
+                labelFormatter={(label) =>
+                  typeof label === 'number' ? `${formatLocalizedNumber(label, 2)} ${t.common.kmUnit}` : String(label)
+                }
+                formatter={(value, name, item) => {
+                  if (typeof value === 'number' && Number.isFinite(value)) {
+                    const key = item?.dataKey;
+                    if (key === 'deviationM') {
+                      return [`${formatLocalizedNumber(value, 1)} ${t.common.meterUnit}`, name];
+                    }
+                    if (key === 'speedKmh') {
+                      return [`${formatLocalizedNumber(value, 1)} ${t.common.speedUnit}`, name];
+                    }
+                    if (key === 'eleCorr' || key === 'eleRaw') {
+                      return [`${formatLocalizedNumber(value, 1)} ${t.common.meterUnit}`, name];
+                    }
+                    return [formatLocalizedNumber(value, 1), name];
+                  }
+                  return [value, name];
+                }}
               />
               {segEnd > segStart && primaryPoints[segStart] && primaryPoints[segEnd] && (
                 <ReferenceArea
