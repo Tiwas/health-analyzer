@@ -30,6 +30,18 @@ async function parseErrorResponse(resp: Response): Promise<Error> {
   return new Error(formatApiErrorDetail(body.detail, resp.status));
 }
 
+/**
+ * Encode a provider name as a single URL path segment. Provider names can come from the address bar
+ * (the OAuth return), and an unencoded `../settings/...` would let the request reach another endpoint.
+ * Encoding stops `/`, `?` and `#`; `.` and `..` stay dot segments after encoding, so they are refused.
+ */
+function providerSegment(provider: string): string {
+  if (provider === '.' || provider === '..') {
+    throw new Error(formatStructuredMessage({ code: 'UNKNOWN_PROVIDER', params: { provider } }, resolveActiveLocale()));
+  }
+  return encodeURIComponent(provider);
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(url, {
     headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
@@ -310,18 +322,18 @@ export const api = {
     provider: string,
     payload: { client_id?: string; client_secret?: string; api_key?: string },
   ) =>
-    request<ProviderStatus>(`/api/providers/${provider}/credentials`, {
+    request<ProviderStatus>(`/api/providers/${providerSegment(provider)}/credentials`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
   getProviderAuthorizeUrl: (provider: string) =>
     request<{ authorize_url: string; redirect_uri: string }>(
-      `/api/providers/${provider}/authorize?frontend_origin=${encodeURIComponent(window.location.origin)}`,
+      `/api/providers/${providerSegment(provider)}/authorize?frontend_origin=${encodeURIComponent(window.location.origin)}`,
     ),
   syncProvider: (provider: string, days_back = 14) =>
-    request<Record<string, unknown>>(`/api/providers/${provider}/sync?days_back=${days_back}`, {
+    request<Record<string, unknown>>(`/api/providers/${providerSegment(provider)}/sync?days_back=${days_back}`, {
       method: 'POST',
     }),
   disconnectProvider: (provider: string) =>
-    request<{ disconnected: boolean }>(`/api/providers/${provider}`, { method: 'DELETE' }),
+    request<{ disconnected: boolean }>(`/api/providers/${providerSegment(provider)}`, { method: 'DELETE' }),
 };
