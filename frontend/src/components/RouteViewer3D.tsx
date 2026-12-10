@@ -296,6 +296,7 @@ export function RouteViewer3D({
   const activeId = selectedActivityId ?? gpsActivities[0]?.id ?? null;
 
   const [detail, setDetail] = useState<ActivityDetail | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(null);
   const [layerKey, setLayerKey] = useState<MapLayerKey>('kartverket_topo');
   const [is3D, setIs3D] = useState(true);
   const [exaggeration, setExaggeration] = useState(1.3);
@@ -336,6 +337,14 @@ export function RouteViewer3D({
   const plannedRoutesRef = useRef(plannedRoutes);
   plannedRoutesRef.current = plannedRoutes;
   const privacyCacheKey = privacyMode === null ? 'default' : privacyMode ? '1' : '0';
+  // Current privacy mode / activity, read by async loaders so a late response never applies to a newer selection
+  const privacyModeRef = useRef(privacyMode);
+  privacyModeRef.current = privacyMode;
+  const activeIdRef = useRef(activeId);
+  activeIdRef.current = activeId;
+  // Overlay activity fetches still in flight, keyed like overlayDetails, so quick successive adds never refetch them
+  const overlayInFlightRef = useRef<Set<string>>(new Set());
+  const neededExternalKeysRef = useRef<Set<string>>(new Set());
 
   // Correction controls
   const [correctEle, setCorrectEle] = useState(true);
@@ -406,29 +415,46 @@ export function RouteViewer3D({
   is3DRef.current = is3D;
 
   const detailReqSeqRef = useRef(0);
+  // Privacy mode the currently shown detail was fetched with (undefined = nothing loaded yet)
+  const detailPrivacyModeRef = useRef<boolean | null | undefined>(undefined);
 
-  const loadDetail = async (id: number, shouldApply?: () => boolean) => {
+  // Always fetches with the *current* privacy mode, and applies the result only if it is still the newest
+  // request and neither the selected activity nor the privacy mode changed while it was in flight.
+  const loadDetail = async (id: number) => {
     const reqSeq = ++detailReqSeqRef.current;
-    const d = await api.getActivity(id, privacyMode);
-    if (detailReqSeqRef.current !== reqSeq || (shouldApply && !shouldApply())) {
-      return;
+    const mode = privacyModeRef.current;
+    const isCurrent = () =>
+      detailReqSeqRef.current === reqSeq && activeIdRef.current === id && privacyModeRef.current === mode;
+    try {
+      const d = await api.getActivity(id, mode);
+      if (!isCurrent()) return;
+      detailPrivacyModeRef.current = mode;
+      setDetail(d);
+      setDetailError(null);
+      setHiddenTracks({});
+      setHoverIdx(0);
+      setPlaying(false);
+      const primaryPts = d.tracks[0]?.snapped_points || d.tracks[0]?.points || [];
+      setSegStart(0);
+      setSegEnd(Math.max(0, primaryPts.length - 1));
+      setSegStats(null);
+    } catch (e) {
+      if (!isCurrent()) return;
+      setDetailError((e as Error).message || String(e));
     }
-    setDetail(d);
-    setHiddenTracks({});
-    setHoverIdx(0);
-    setPlaying(false);
-    const primaryPts = d.tracks[0]?.snapped_points || d.tracks[0]?.points || [];
-    setSegStart(0);
-    setSegEnd(Math.max(0, primaryPts.length - 1));
-    setSegStats(null);
   };
 
   useEffect(() => {
+    // Fail closed: a track fetched under another privacy mode is dropped at once instead of lingering
+    // on screen until (or, if the request fails, after) the newly masked response arrives.
+    if (detailPrivacyModeRef.current !== undefined && detailPrivacyModeRef.current !== privacyMode) {
+      detailPrivacyModeRef.current = undefined;
+      setDetail(null);
+    }
+    setDetailError(null);
     if (!activeId) return;
-    let cancelled = false;
-    loadDetail(activeId, () => !cancelled).catch(() => {});
+    void loadDetail(activeId);
     return () => {
-      cancelled = true;
       detailReqSeqRef.current += 1;
     };
   }, [activeId, privacyMode]);
@@ -568,9 +594,9 @@ export function RouteViewer3D({
   }, [selectedPlanRefId, privacyMode, privacyCacheKey, compareRetryTick]);
 
   useEffect(() => {
-    let cancelled = false;
     const prefix = `${privacyCacheKey}:`;
     const neededKeys = new Set(neededExternalActivityIds.map((id) => `${prefix}${id}`));
+    neededExternalKeysRef.current = neededKeys;
 
     // Prune cached activities and activity failure entries that are no longer needed
     setOverlayDetails((prev) => {
@@ -607,18 +633,24 @@ export function RouteViewer3D({
       const cacheKey = `${prefix}${id}`;
       return (
         !hasOwnKey(overlayDetailsRef.current, cacheKey) &&
-        !hasOwnKey(failedExternalLoadsRef.current, cacheKey)
+        !hasOwnKey(failedExternalLoadsRef.current, cacheKey) &&
+        !overlayInFlightRef.current.has(cacheKey)
       );
     });
     if (missingIds.length === 0) return;
+    for (const id of missingIds) overlayInFlightRef.current.add(`${prefix}${id}`);
 
+    // Not cancelled on re-run: a request still in flight when another overlay is added keeps going and is
+    // stored if its key is still needed. Keys carry the privacy prefix, so after a privacy toggle (which
+    // empties the needed set for the old prefix) a late response from the old mode is always discarded.
     Promise.allSettled(
       missingIds.map(async (id) => {
         const d = await api.getActivity(id, privacyMode);
         return [id, d] as const;
       }),
     ).then((results) => {
-      if (cancelled) return;
+      for (const id of missingIds) overlayInFlightRef.current.delete(`${prefix}${id}`);
+      const stillNeeded = neededExternalKeysRef.current;
       const fetched: [number, ActivityDetail][] = [];
       const failed: [number, string][] = [];
       results.forEach((r, idx) => {
@@ -634,11 +666,11 @@ export function RouteViewer3D({
         setOverlayDetails((prev) => {
           const next: Record<string, ActivityDetail> = {};
           for (const k of Object.keys(prev)) {
-            if (neededKeys.has(k)) next[k] = prev[k];
+            if (stillNeeded.has(k)) next[k] = prev[k];
           }
           for (const [id, d] of fetched) {
             const key = `${prefix}${id}`;
-            if (neededKeys.has(key)) next[key] = d;
+            if (stillNeeded.has(key)) next[key] = d;
           }
           overlayDetailsRef.current = next;
           return next;
@@ -658,7 +690,7 @@ export function RouteViewer3D({
           }
           for (const [id, error] of failed) {
             const key = `${prefix}${id}`;
-            if (neededKeys.has(key)) {
+            if (stillNeeded.has(key)) {
               const name = gpsActivitiesRef.current.find((a) => a.id === id)?.name ?? `#${id}`;
               next[key] = { name, error };
               changed = true;
@@ -670,10 +702,6 @@ export function RouteViewer3D({
         });
       }
     });
-
-    return () => {
-      cancelled = true;
-    };
   }, [neededExternalActivityIds, privacyMode, privacyCacheKey, compareRetryTick]);
 
   const primaryTrack = detail?.tracks.find((trk) => !hiddenTracks[trk.id]) ?? detail?.tracks[0];
@@ -1159,7 +1187,7 @@ export function RouteViewer3D({
   // Draw tracks + waypoints whenever detail/style/options update
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !detail || !styleReadyRef.current) return;
+    if (!map || !styleReadyRef.current) return;
 
     const isValidCoord = (lon: number, lat: number) =>
       Number.isFinite(lon) &&
@@ -1190,6 +1218,9 @@ export function RouteViewer3D({
     popupRef.current?.remove();
     labelMarkersRef.current.forEach((m) => m.remove());
     labelMarkersRef.current = [];
+
+    // No detail (e.g. dropped after a privacy toggle): leave the map without any track layers
+    if (!detail) return;
 
     const bounds = new maplibregl.LngLatBounds();
     const fallbackBounds = new maplibregl.LngLatBounds();
@@ -1953,6 +1984,12 @@ export function RouteViewer3D({
           </button>
         </div>
       </div>
+
+      {detailError && (
+        <div className="alert alert-error" role="alert">
+          {fmt(t.common.errorPrefix, { error: detailError })}
+        </div>
+      )}
 
       {/* Correction & Snapping Panel */}
       <div className="card" style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center' }}>
