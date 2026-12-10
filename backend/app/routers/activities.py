@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -29,48 +28,6 @@ from ..services.routing import snap_gps_track_valhalla
 from ..services.sample_data import auto_switch_personal_notice, ensure_personal_mode_on_write, get_data_mode
 
 router = APIRouter(prefix="/api/activities", tags=["activities"])
-
-_PRIVACY_SENSITIVE_TOKENS = frozenset({
-    "lat",
-    "lon",
-    "lng",
-    "latitude",
-    "longitude",
-    "latlng",
-    "lonlat",
-    "polyline",
-    "coordinates",
-    "coordinate",
-    "coords",
-    "geohash",
-    "bbox",
-    "bounds",
-    "location",
-    "geojson",
-    "geometry",
-})
-_CAMEL_SPLIT_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\d|$)|[A-Z]?[a-z]+|\d+")
-
-
-def _is_sensitive_metadata_key(key: str) -> bool:
-    lowered = key.strip().lower()
-    if lowered == "map":
-        return True
-    tokens = {tok.lower() for tok in _CAMEL_SPLIT_RE.findall(key)}
-    return bool(tokens & _PRIVACY_SENSITIVE_TOKENS)
-
-
-def _sanitize_raw_metadata(value: Any) -> Any:
-    """Recursively strip coordinate, polyline, and location fields from raw_metadata."""
-    if isinstance(value, dict):
-        return {
-            k: _sanitize_raw_metadata(v)
-            for k, v in value.items()
-            if not _is_sensitive_metadata_key(str(k))
-        }
-    if isinstance(value, list):
-        return [_sanitize_raw_metadata(item) for item in value]
-    return value
 
 
 def _row_to_summary(r: Any) -> dict[str, Any]:
@@ -181,15 +138,7 @@ def get_activity_detail(
         privacy_cfg = _load_privacy_config(conn)
 
     summary = _row_to_summary(act)
-    raw_meta = {}
-    try:
-        raw_meta = json.loads(summary.pop("raw_metadata_json", "{}") or "{}")
-    except Exception:
-        pass
-
-    privacy_active = bool(privacy_cfg.get("enabled")) and (apply_privacy is not False)
-    if privacy_active:
-        raw_meta = _sanitize_raw_metadata(raw_meta)
+    summary.pop("raw_metadata_json", None)
 
     tracks = []
     for tr in track_rows:
@@ -208,7 +157,7 @@ def get_activity_detail(
             "stats": json.loads(tr["stats_json"] or "{}"),
         })
 
-    return {**summary, "raw_metadata": raw_meta, "tracks": tracks}
+    return {**summary, "tracks": tracks}
 
 
 @router.post("/upload")

@@ -171,7 +171,6 @@ export type SourcePriorities = Record<string, SourceId[]>;
 
 export interface ActivityDetail extends ActivitySummary {
   tracks: ActivityTrack[];
-  raw_metadata: Record<string, unknown>;
 }
 
 export interface OverviewResponse {

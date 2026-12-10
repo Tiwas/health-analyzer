@@ -83,7 +83,6 @@ class ActivitySummary(BaseModel):
 
 class ActivityDetail(ActivitySummary):
     tracks: list[ActivityTrackOut] = Field(default_factory=list)
-    raw_metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class CorrectionRequest(BaseModel):

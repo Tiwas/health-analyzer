@@ -162,6 +162,10 @@ export default defineConfig(async ({ mode }) => {
     server: {
       port,
       strictPort: false,
+      headers: {
+        'X-Frame-Options': 'DENY',
+        'Content-Security-Policy': "frame-ancestors 'none'",
+      },
       proxy: {
         '/api': {
           target: apiTarget,

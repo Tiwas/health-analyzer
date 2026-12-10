@@ -104,18 +104,16 @@ def test_b1_raw_metadata_strips_coordinates_when_privacy_enabled(tmp_path: Path)
             )
 
         masked = client.get(f"/api/activities/{act_id}").json()
-        meta_json = json.dumps(masked["raw_metadata"])
-        assert "60.0001" not in meta_json
-        assert "10.0001" not in meta_json
-        assert "abcd_secret_poly" not in meta_json
-        assert "Home Street 1" not in meta_json
-        assert masked["raw_metadata"]["activityName"] == "Morning Run"
-        assert masked["raw_metadata"]["calories"] == 420
-        assert masked["raw_metadata"]["nested"]["elevationGain"] == 120
+        assert "raw_metadata" not in masked
+        masked_json = json.dumps(masked)
+        assert "60.0001" not in masked_json
+        assert "10.0001" not in masked_json
+        assert "abcd_secret_poly" not in masked_json
+        assert "Home Street 1" not in masked_json
 
         unmasked = client.get(f"/api/activities/{act_id}?apply_privacy=false").json()
-        assert unmasked["raw_metadata"]["start_latlng"] == [60.0001, 10.0001]
-        assert unmasked["raw_metadata"]["map"]["summary_polyline"] == "abcd_secret_poly"
+        assert "raw_metadata" not in unmasked
+        assert "abcd_secret_poly" not in json.dumps(unmasked)
 
 
 def test_b2_route_planner_respects_privacy_zone_for_snap_and_elevation(tmp_path: Path):
@@ -336,6 +334,7 @@ def test_b7_windows_db_acl_called_on_nt(tmp_path: Path):
         db_mod.init_db(db_file)
 
     assert any(cmd and cmd[0].lower() == "icacls" and str(db_file) in cmd for cmd in invoked)
+    assert any(cmd and cmd[0].lower() == "icacls" and str(db_file.parent) in cmd for cmd in invoked)
 
 
 def test_b8_oauth_state_deleted_on_error_and_missing_code(tmp_path: Path):

@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-from .config import settings
+from .config import BASE_DIR, settings
 
 logger = logging.getLogger(__name__)
 
@@ -175,11 +175,14 @@ CREATE TABLE IF NOT EXISTS app_settings (
 """
 
 
-def _restrict_db_permissions(db_path: Path) -> None:
-    if not db_path.exists():
+def _restrict_path_permissions(path: Path, *, is_dir: bool = False) -> None:
+    if not path.exists():
         return
     if os.name == "posix":
-        os.chmod(db_path, 0o600)
+        try:
+            os.chmod(path, 0o700 if is_dir else 0o600)
+        except OSError as exc:
+            logger.warning("Could not restrict POSIX permissions for %s: %s", path, exc)
     elif os.name == "nt":
         try:
             user = os.environ.get("USERNAME") or getpass.getuser()
@@ -195,14 +198,28 @@ def _restrict_db_permissions(db_path: Path) -> None:
             }
             if hasattr(subprocess, "CREATE_NO_WINDOW"):
                 kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+            grant = f"{principal}:(OI)(CI)F" if is_dir else f"{principal}:(F)"
             res = subprocess.run(
-                ["icacls", str(db_path), "/inheritance:r", "/grant:r", f"{principal}:(F)"],
+                ["icacls", str(path), "/inheritance:r", "/grant:r", grant],
                 **kwargs,
             )
             if res.returncode != 0:
-                logger.warning("Could not restrict Windows ACL for %s: %s", db_path, res.stderr.strip())
+                logger.warning("Could not restrict Windows ACL for %s: %s", path, res.stderr.strip())
         except Exception as exc:
-            logger.warning("Could not restrict Windows ACL for %s: %s", db_path, exc)
+            logger.warning("Could not restrict Windows ACL for %s: %s", path, exc)
+
+
+def _restrict_db_permissions(db_path: Path) -> None:
+    _restrict_path_permissions(db_path, is_dir=False)
+
+
+def _restrict_storage_permissions(db_path: Path) -> None:
+    """Restrict permissions on the data directory, SQLite database file, and optional .env file."""
+    _restrict_path_permissions(db_path.parent, is_dir=True)
+    _restrict_path_permissions(db_path, is_dir=False)
+    env_file = BASE_DIR / ".env"
+    if env_file.is_file():
+        _restrict_path_permissions(env_file, is_dir=False)
 
 
 def _connect(db_path: Path) -> sqlite3.Connection:
@@ -510,7 +527,7 @@ def init_db(db_path: Path | None = None) -> None:
         conn.executescript(SCHEMA_SQL)
         _migrate_existing_tables(conn)
         conn.commit()
-    _restrict_db_permissions(path)
+    _restrict_storage_permissions(path)
 
 
 @contextmanager
